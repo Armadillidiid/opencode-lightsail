@@ -7,13 +7,21 @@ import {
   COMMON_HELPERS_PLACEHOLDER,
   FILE_MARKER,
   FILES_PLACEHOLDER,
+  TAILSCALE_BOOTSTRAP_ASSET,
 } from "./constants.ts";
 import { writeHeredoc } from "./heredoc.ts";
-import { INSTALLED_FILES, resolveInstalledAsset } from "./manifest.ts";
+import {
+  INSTALLED_FILES,
+  isInstalled,
+  resolveInstalledAsset,
+} from "./manifest.ts";
 import { assertNoResidualTokens, substituteTokens } from "./template.ts";
 import type { InstalledFile, UserDataValues } from "./types.ts";
 
-const renderInstalledFile = (file: InstalledFile, values: UserDataValues): string => {
+const renderInstalledFile = (
+  file: InstalledFile,
+  values: UserDataValues,
+): string => {
   const asset = resolveInstalledAsset(file, values.tlsMode);
   const content = substituteTokens(readAsset(asset), values);
   return writeHeredoc({
@@ -44,21 +52,31 @@ const wrapForLightsail = (bashScript: string): string =>
 
 /**
  * Pure renderer: requires both bootstrap placeholders, inlines opencode-common.sh,
- * injects heredoc installs from INSTALLED_FILES using the TLS-selected Caddyfile,
- * substitutes public config/deployment tokens, rejects residual tokens, then wraps
- * the bash bootstrap for Lightsail's prepended sh prefix. No secrets are accepted
- * or embedded.
+ * injects heredoc installs from INSTALLED_FILES filtered by exposure mode using
+ * the TLS-selected Caddyfile, substitutes public config/deployment tokens,
+ * rejects residual tokens, then wraps the bash bootstrap for Lightsail's
+ * prepended sh prefix. No secrets are accepted or embedded.
  */
 export const renderUserData = (values: UserDataValues): string => {
-  const bootstrapSource = readAsset(BOOTSTRAP_ASSET);
+  const bootstrapAsset =
+    values.exposure === "tailscale"
+      ? TAILSCALE_BOOTSTRAP_ASSET
+      : BOOTSTRAP_ASSET;
+  const bootstrapSource = readAsset(bootstrapAsset);
   if (!bootstrapSource.includes(FILES_PLACEHOLDER)) {
-    throw new Error("bootstrap.sh is missing the file placeholder");
+    throw new Error(`${bootstrapAsset} is missing the file placeholder`);
   }
   if (!bootstrapSource.includes(COMMON_HELPERS_PLACEHOLDER)) {
-    throw new Error("bootstrap.sh is missing the common helpers placeholder");
+    throw new Error(
+      `${bootstrapAsset} is missing the common helpers placeholder`,
+    );
   }
   const commonHelpers = readAsset(COMMON_HELPER_ASSET);
-  const files = INSTALLED_FILES.map((file) => renderInstalledFile(file, values)).join("\n");
+  const files = INSTALLED_FILES.filter((file) =>
+    isInstalled(file, values.exposure),
+  )
+    .map((file) => renderInstalledFile(file, values))
+    .join("\n");
   const rendered = substituteTokens(
     bootstrapSource
       .replace(COMMON_HELPERS_PLACEHOLDER, () => commonHelpers)

@@ -1,10 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { DEPLOYMENT } from "../../lib/deployment/constants.ts";
+import type { TailscaleConfig } from "../../lib/config/types.ts";
 import {
   assertShellSyntax,
   extractInstalledFile,
   readAsset,
   renderFixture,
+  renderTailscaleFixture,
+  TAILSCALE_FIXTURE,
 } from "../helpers.ts";
 
 const MOTD_TARGET = "/etc/update-motd.d/99-opencode-lightsail";
@@ -66,6 +79,258 @@ describe("motd", () => {
 
   it("passes shell syntax checks", () => {
     assertShellSyntax("bash", readAsset("motd"));
+    assertShellSyntax("bash", motd);
+  });
+});
+
+const tempDirs: string[] = [];
+const tempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+const runTailscaleMotd = (options: {
+  tailscale?: Partial<TailscaleConfig>;
+  state?: string;
+  live?: string;
+  password?: string;
+}) => {
+  const dir = tempDir("opencode-motd-");
+  const ts: TailscaleConfig = {
+    ...TAILSCALE_FIXTURE.tailscale!,
+    ...options.tailscale,
+  };
+  const script = renderTailscaleFixture({
+    tailscale: ts,
+    exposure: "tailscale",
+  });
+  const setup = extractInstalledFile(
+    script,
+    DEPLOYMENT.tailscaleSetupScriptPath,
+  );
+  let motd = extractInstalledFile(script, MOTD_TARGET);
+  const statePath = join(dir, "tailscale-serve.state");
+  const secretsPath = join(dir, "secrets.env");
+  const setupPath = join(dir, "tailscale-setup.sh");
+  const { hostname, access, httpsPort } = ts;
+  const hostport = hostname + ":" + httpsPort;
+  const state =
+    options.state ??
+    JSON.stringify({
+      version: 1,
+      hostname,
+      hostport,
+      port: httpsPort,
+      access,
+      target: "http://127.0.0.1:49374",
+    });
+  if (options.state !== "") writeFileSync(statePath, state);
+  writeFileSync(
+    secretsPath,
+    "OPENCODE_PASSWORD=" + (options.password ?? "password123") + "\n",
+  );
+  writeFileSync(
+    setupPath,
+    setup.replaceAll("/opt/opencode/tailscale-serve.state", statePath),
+  );
+  motd = motd
+    .replaceAll("/opt/opencode/tailscale-serve.state", statePath)
+    .replaceAll("/opt/opencode/secrets.env", secretsPath)
+    .replace(
+      'source "/opt/opencode/bin/tailscale-setup.sh"',
+      'source "' + setupPath + '"',
+    );
+  const live = options.live;
+  const livePath = join(dir, "serve-status.json");
+  if (live !== undefined) writeFileSync(livePath, live);
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  writeFileSync(
+    join(binDir, "tailscale"),
+    [
+      "#!/bin/bash",
+      'if [ "$1" = "serve" ] && [ "$2" = "status" ] && [ "$3" = "--json" ]; then',
+      '  if [ -f "' + livePath + '" ]; then cat "' + livePath + '"; exit 0; fi',
+      "  exit 1",
+      "fi",
+      "exit 1",
+    ].join("\n") + "\n",
+  );
+  writeFileSync(join(binDir, "systemctl"), "#!/bin/bash\necho active\n");
+  chmodSync(join(binDir, "tailscale"), 0o755);
+  chmodSync(join(binDir, "systemctl"), 0o755);
+  const motdPath = join(dir, "motd.sh");
+  writeFileSync(motdPath, motd);
+  const result = spawnSync("bash", [motdPath], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: binDir + ":" + (process.env.PATH ?? ""),
+    },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  return { stdout: result.stdout, stderr: result.stderr, motd };
+};
+
+const liveFor = (
+  hostport: string,
+  options: { funnel?: boolean; proxy?: string } = {},
+) =>
+  JSON.stringify({
+    Web: {
+      [hostport]: {
+        Handlers: {
+          "/": { Proxy: options.proxy ?? "http://127.0.0.1:49374" },
+        },
+      },
+    },
+    TCP: { [hostport.split(":")[1]]: { HTTPS: true } },
+    AllowFunnel: options.funnel ? { [hostport]: true } : {},
+  });
+
+describe("tailscale motd", () => {
+  const script = renderTailscaleFixture();
+  const motd = extractInstalledFile(script, MOTD_TARGET);
+
+  it("reads the state file and live serve status only when visibility matches", () => {
+    expect(motd).toContain("state_matches_desired");
+    expect(motd).toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
+    expect(motd).toContain("timeout 3 tailscale serve status --json");
+    expect(motd).toContain("normalize_serve_status");
+    expect(motd).toContain("classify_live_state");
+    expect(motd).toContain("funnel_enabled");
+    expect(motd).toContain("systemctl is-active opencode.service");
+    expect(motd).toContain("systemctl is-active tailscaled.service");
+    expect(motd).toContain('URL+=":${P}"');
+    expect(motd).toContain("OPENCODE_PASSWORD='<server-password>'");
+    expect(motd).toContain("opencode pair --url");
+  });
+
+  it("reads the password at login and embeds no secret values", () => {
+    expect(motd).toContain(
+      "awk '/^OPENCODE_PASSWORD=/{sub(/^OPENCODE_PASSWORD=/, \"\"); print; exit}'",
+    );
+    expect(motd).not.toMatch(/OPENCODE_PASSWORD=[0-9a-f]{16,}/);
+    expect(motd).not.toContain("tskey-auth-SENTINEL");
+    expect(motd).not.toMatch(/caddy/i);
+    expect(motd).not.toContain("Caddyfile");
+  });
+
+  it("prints upload and apply instructions without a dead URL when unconfigured", () => {
+    const result = runTailscaleMotd({ state: "" });
+    expect(result.stdout).toContain("Tailscale Serve not configured");
+    expect(result.stdout).toContain(
+      "aws s3 cp <key> s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2",
+    );
+    expect(result.stdout).toContain(
+      "sudo /opt/opencode/bin/tailscale-setup.sh apply",
+    );
+    expect(result.stdout).not.toContain("https://");
+    expect(result.stdout).not.toContain("OpenCode URL:");
+    expect(result.stdout).not.toContain("WARNING:");
+    expect(result.stdout).toContain("password123");
+  });
+
+  it("prints the configured URL with a non-443 port and pairing commands", () => {
+    const hostname = "box.tail1234.ts.net";
+    const hostport = hostname + ":8443";
+    const result = runTailscaleMotd({
+      tailscale: { access: "serve", httpsPort: 8443 },
+      live: liveFor(hostport),
+    });
+    expect(result.stdout).toContain("https://box.tail1234.ts.net:8443");
+    expect(result.stdout).toContain("OpenCode URL:");
+    expect(result.stdout).toContain(
+      "opencode pair --url https://box.tail1234.ts.net:8443",
+    );
+    expect(result.stdout).toContain(
+      "OPENCODE_PASSWORD='<server-password>' opencode --server https://box.tail1234.ts.net:8443",
+    );
+    expect(result.stdout).not.toContain("Tailscale Serve not configured");
+    expect(result.stdout).not.toContain("WARNING:");
+  });
+
+  it("prints the Funnel warning only when configured funnel and live visibility allow it", () => {
+    const hostname = "box.tail1234.ts.net";
+    const hostport = hostname + ":443";
+    const allowed = runTailscaleMotd({
+      tailscale: { access: "funnel", httpsPort: 443 },
+      live: liveFor(hostport, { funnel: true }),
+    });
+    expect(allowed.stdout).toContain("https://box.tail1234.ts.net");
+    expect(allowed.stdout).toContain(
+      "WARNING: Tailscale Funnel is public; anyone with the URL can reach OpenCode.",
+    );
+    expect(allowed.stdout).not.toContain("Tailscale Serve not configured");
+
+    const notAllowed = runTailscaleMotd({
+      tailscale: { access: "funnel", httpsPort: 443 },
+      live: liveFor(hostport, { funnel: false }),
+    });
+    expect(notAllowed.stdout).toContain("Tailscale Serve not configured");
+    expect(notAllowed.stdout).not.toContain("WARNING:");
+    expect(notAllowed.stdout).not.toContain("https://");
+  });
+
+  it("hides the URL when state, handler, or visibility does not match", () => {
+    const hostname = "box.tail1234.ts.net";
+    const hostport = hostname + ":443";
+    const wrongState = runTailscaleMotd({
+      state: JSON.stringify({
+        version: 1,
+        hostname,
+        hostport,
+        port: 443,
+        access: "funnel",
+        target: "http://127.0.0.1:49374",
+      }),
+      live: liveFor(hostport),
+    });
+    expect(wrongState.stdout).toContain("Tailscale Serve not configured");
+    expect(wrongState.stdout).not.toContain("https://");
+
+    const driftedHandler = runTailscaleMotd({
+      live: liveFor(hostport, { proxy: "http://127.0.0.1:9999" }),
+    });
+    expect(driftedHandler.stdout).toContain("Tailscale Serve not configured");
+    expect(driftedHandler.stdout).not.toContain("https://");
+
+    const publicServe = runTailscaleMotd({
+      live: liveFor(hostport, { funnel: true }),
+    });
+    expect(publicServe.stdout).toContain("Tailscale Serve not configured");
+    expect(publicServe.stdout).not.toContain("WARNING:");
+    expect(publicServe.stdout).not.toContain("https://");
+  });
+
+  it("requires live AllowFunnel to be boolean true before showing a Funnel URL", () => {
+    const hostname = "box.tail1234.ts.net";
+    const hostport = hostname + ":443";
+    const live = JSON.stringify({
+      Web: {
+        [hostport]: {
+          Handlers: { "/": { Proxy: "http://127.0.0.1:49374" } },
+        },
+      },
+      TCP: { "443": { HTTPS: true } },
+      AllowFunnel: { [hostport]: "false" },
+    });
+    const result = runTailscaleMotd({
+      tailscale: { access: "funnel", httpsPort: 443 },
+      live,
+    });
+    expect(result.stdout).toContain("Tailscale Serve not configured");
+    expect(result.stdout).not.toContain("WARNING:");
+    expect(result.stdout).not.toContain("https://");
+  });
+
+  it("passes shell syntax checks for the asset and rendered script", () => {
+    assertShellSyntax("bash", readAsset("motd-tailscale.sh"));
     assertShellSyntax("bash", motd);
   });
 });

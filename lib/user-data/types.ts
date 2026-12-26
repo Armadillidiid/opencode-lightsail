@@ -1,9 +1,16 @@
-import type { ResolvedConfig, TlsMode } from "../config/types.ts";
+import type { ExposureMode, ResolvedConfig, TlsMode } from "../config/types.ts";
 
 /** Public values allowed in user-data tokens; deliberately excludes secrets. */
 export type UserDataValues = Pick<
   ResolvedConfig,
-  "hostname" | "bucketName" | "region" | "opencodeVersion" | "backupRetentionDays" | "tlsMode"
+  | "hostname"
+  | "bucketName"
+  | "region"
+  | "opencodeVersion"
+  | "backupRetentionDays"
+  | "tlsMode"
+  | "exposure"
+  | "tailscale"
 >;
 
 /** Maps a token name to its string value for substitution. */
@@ -18,4 +25,5 @@ export interface InstalledFile {
   readonly target: string;
   readonly mode: string;
   readonly tlsVariant?: Partial<Record<TlsMode, string>>;
+  readonly exposures?: readonly ExposureMode[];
 }

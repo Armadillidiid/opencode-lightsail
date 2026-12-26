@@ -1,10 +1,30 @@
-import { DNS_MODES, TLS_MODES } from "./constants.ts";
+import {
+  DNS_MODES,
+  EXPOSURE_MODES,
+  TAILSCALE_ACCESS_MODES,
+  TAILSCALE_HTTPS_PORTS,
+  TLS_MODES,
+} from "./constants.ts";
 
 /** `manual` creates no DNS resources; `route53` creates only an A record. */
 export type DnsMode = (typeof DNS_MODES)[number];
 
 /** `auto` serves hostname HTTPS via Caddy; `http` serves plain HTTP on port 80. */
 export type TlsMode = (typeof TLS_MODES)[number];
+
+/** `caddy` exposes public TLS/HTTP ports; `tailscale` exposes via Tailscale Serve or Funnel. */
+export type ExposureMode = (typeof EXPOSURE_MODES)[number];
+
+export type TailscaleAccess = (typeof TAILSCALE_ACCESS_MODES)[number];
+
+export type TailscaleHttpsPort = (typeof TAILSCALE_HTTPS_PORTS)[number];
+
+export interface TailscaleConfig {
+  hostname: string;
+  access: TailscaleAccess;
+  httpsPort: TailscaleHttpsPort;
+  authKeyObject: string;
+}
 
 export interface DnsManual {
   mode: "manual";
@@ -32,4 +52,6 @@ export interface ResolvedConfig {
   recordName: string;
   bucketName: string;
   backupRetentionDays: number;
+  exposure: ExposureMode;
+  tailscale: TailscaleConfig | undefined;
 }

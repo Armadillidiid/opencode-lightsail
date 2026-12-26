@@ -2,6 +2,9 @@ import { PROJECT, SHARED_DOMAIN } from "./environment.ts";
 
 export const DNS_MODES = ["manual", "route53"] as const;
 export const TLS_MODES = ["auto", "http"] as const;
+export const EXPOSURE_MODES = ["caddy", "tailscale"] as const;
+export const TAILSCALE_ACCESS_MODES = ["serve", "funnel"] as const;
+export const TAILSCALE_HTTPS_PORTS = [443, 8443, 10000] as const;
 
 export const MAX_BACKUP_RETENTION_DAYS = 3650;
 
@@ -15,6 +18,9 @@ export const DEFAULTS = {
   dnsMode: "manual",
   tlsMode: "auto",
   backupRetentionDays: 30,
+  exposure: "caddy",
+  tailscaleAccess: "serve",
+  tailscaleHttpsPort: 443,
 } as const;
 
 /** Exact CDK context keys read by loadConfig. */
@@ -31,12 +37,22 @@ export const CONFIG_CONTEXT_KEYS = [
   "recordName",
   "bucketName",
   "backupRetentionDays",
+  "exposure",
+  "tailscaleHostname",
+  "tailscaleAccess",
+  "tailscaleHttpsPort",
 ] as const;
 
-export const HOSTNAME_PATTERN = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+export const HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 export const INSTANCE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const IMAGE_ID_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 export const HOSTED_ZONE_ID_PATTERN = /^Z[A-Z0-9]{1,31}$/;
 export const BUCKET_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 export const OPENCODE_VERSION_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+export const TAILSCALE_HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
+export const TAILSCALE_AUTH_KEY_PREFIX = "tailscale";
+export const tailscaleAuthKeyObject = (instanceName: string): string =>
+  `${TAILSCALE_AUTH_KEY_PREFIX}/${instanceName}/auth-key`;

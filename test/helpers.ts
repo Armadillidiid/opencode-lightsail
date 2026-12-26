@@ -13,11 +13,30 @@ export const USER_DATA_FIXTURE: UserDataValues = {
   opencodeVersion: "2.6.4",
   backupRetentionDays: 30,
   tlsMode: "auto",
+  exposure: "caddy",
+  tailscale: undefined,
 };
+
+export const TAILSCALE_FIXTURE: UserDataValues = {
+  ...USER_DATA_FIXTURE,
+  exposure: "tailscale",
+  tailscale: {
+    hostname: "box.tail1234.ts.net",
+    access: "serve",
+    httpsPort: 443,
+    authKeyObject: "tailscale/opencode-lightsail/auth-key",
+  },
+};
+
+export const USER_DATA_BUDGET_BYTES = 15 * 1024;
 
 export const renderFixture = (
   overrides: Partial<UserDataValues> = {},
 ): string => renderUserData({ ...USER_DATA_FIXTURE, ...overrides });
+
+export const renderTailscaleFixture = (
+  overrides: Partial<UserDataValues> = {},
+): string => renderUserData({ ...TAILSCALE_FIXTURE, ...overrides });
 
 export const readAsset = (name: string): string =>
   readFileSync(

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONFIG_CONTEXT_KEYS } from "../../lib/config/constants.ts";
 import { ENVIRONMENT, envConfig } from "../../lib/config/environment.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
 
@@ -6,6 +7,15 @@ const TEST_ACCOUNT = "123456789012";
 
 const reader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
+
+const loadErrorMessage = (values: Record<string, unknown>): string => {
+  try {
+    loadConfig(reader(values));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error("expected loadConfig to throw");
+};
 
 describe("loadConfig", () => {
   beforeEach(() => {
@@ -32,6 +42,8 @@ describe("loadConfig", () => {
       recordName: "opencode.example.com",
       bucketName: "opencode-lightsail-123456789012",
       backupRetentionDays: 30,
+      exposure: "caddy",
+      tailscale: undefined,
     });
   });
 
@@ -93,6 +105,8 @@ describe("loadConfig", () => {
       recordName: "test.example.com",
       bucketName: "opencode-lightsail-123456789012",
       backupRetentionDays: 30,
+      exposure: "caddy",
+      tailscale: undefined,
     });
   });
 
@@ -399,5 +413,311 @@ describe("loadConfig", () => {
       loadConfig(reader({ instanceName, bucketName: "custom-bucket-123" }))
         .bucketName,
     ).toBe("custom-bucket-123");
+  });
+
+  it("declares exactly the config context keys with Tailscale keys appended", () => {
+    expect(CONFIG_CONTEXT_KEYS).toEqual([
+      "hostname",
+      "instanceName",
+      "bundleId",
+      "blueprintId",
+      "availabilityZone",
+      "opencodeVersion",
+      "dnsMode",
+      "hostedZoneId",
+      "tlsMode",
+      "recordName",
+      "bucketName",
+      "backupRetentionDays",
+      "exposure",
+      "tailscaleHostname",
+      "tailscaleAccess",
+      "tailscaleHttpsPort",
+    ]);
+  });
+
+  it("reads only CONFIG_CONTEXT_KEYS and ignores unknown auth-key context", () => {
+    const read = vi.fn(
+      reader({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAuthKey: "tskey-auth-SENTINEL",
+      }),
+    );
+    const config = loadConfig(read);
+
+    expect(read.mock.calls).toEqual(CONFIG_CONTEXT_KEYS.map((key) => [key]));
+    expect(read).toHaveBeenCalledTimes(CONFIG_CONTEXT_KEYS.length);
+    expect(config.tailscale).toEqual({
+      hostname: "box.tail1234.ts.net",
+      access: "serve",
+      httpsPort: 443,
+      authKeyObject: "tailscale/opencode-lightsail/auth-key",
+    });
+    expect("tailscaleAuthKey" in config).toBe(false);
+    expect(JSON.stringify(config)).not.toContain("SENTINEL");
+    expect(JSON.stringify(config)).not.toContain("tailscaleAuthKey");
+  });
+
+  it("resolves Tailscale exposure with Serve and the default HTTPS port", () => {
+    const config = loadConfig(
+      reader({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+      }),
+    );
+    expect(config.exposure).toBe("tailscale");
+    expect(config.tailscale).toEqual({
+      hostname: "box.tail1234.ts.net",
+      access: "serve",
+      httpsPort: 443,
+      authKeyObject: "tailscale/opencode-lightsail/auth-key",
+    });
+  });
+
+  it("resolves Tailscale Funnel on an explicit HTTPS port", () => {
+    const config = loadConfig(
+      reader({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAccess: "funnel",
+        tailscaleHttpsPort: 8443,
+      }),
+    );
+    expect(config.tailscale).toEqual({
+      hostname: "box.tail1234.ts.net",
+      access: "funnel",
+      httpsPort: 8443,
+      authKeyObject: "tailscale/opencode-lightsail/auth-key",
+    });
+  });
+
+  it("accepts integer and all-digit string Tailscale HTTPS ports", () => {
+    for (const port of [443, 8443, 10000] as const) {
+      for (const tailscaleHttpsPort of [port, String(port)]) {
+        expect(
+          loadConfig(
+            reader({
+              exposure: "tailscale",
+              tailscaleHostname: "box.tail1234.ts.net",
+              tailscaleHttpsPort,
+            }),
+          ).tailscale?.httpsPort,
+        ).toBe(port);
+      }
+    }
+  });
+
+  it("derives the Tailscale auth key object from the instance name", () => {
+    const config = loadConfig(
+      reader({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        instanceName: "custom-box",
+      }),
+    );
+    expect(config.tailscale?.authKeyObject).toBe(
+      "tailscale/custom-box/auth-key",
+    );
+  });
+
+  it("rejects invalid exposure values", () => {
+    for (const exposure of [
+      "Caddy",
+      "TAILSCALE",
+      "nginx",
+      "",
+      null,
+      42,
+      true,
+      [],
+    ]) {
+      expect(() => loadConfig(reader({ exposure }))).toThrow(
+        /Context "exposure"/,
+      );
+    }
+  });
+
+  it("rejects invalid Tailscale hostnames", () => {
+    for (const tailscaleHostname of [
+      null,
+      "",
+      42,
+      true,
+      [],
+      "https://box.tail1234.ts.net",
+      "box.tail1234.ts.net.",
+      "box.tail1234.ts.net:443",
+      "box.tail1234.ts.net/path",
+      "BOX.tail1234.ts.net",
+      "box.TAIL1234.ts.net",
+      "box",
+      "box.tail1234.ts.net.evil",
+      "box.tail1234.example.com",
+      "a.b.tail1234.ts.net",
+      "box_tail.tail1234.ts.net",
+    ]) {
+      expect(() =>
+        loadConfig(reader({ exposure: "tailscale", tailscaleHostname })),
+      ).toThrow(/Context "tailscaleHostname"/);
+    }
+  });
+
+  it("rejects invalid Tailscale access values", () => {
+    for (const tailscaleAccess of [
+      "Serve",
+      "FUNNEL",
+      "public",
+      "caddy",
+      "",
+      null,
+      42,
+      true,
+      [],
+    ]) {
+      expect(() => loadConfig(reader({ tailscaleAccess }))).toThrow(
+        /Context "tailscaleAccess"/,
+      );
+    }
+  });
+
+  it("rejects invalid Tailscale HTTPS ports with a helpful message", () => {
+    for (const tailscaleHttpsPort of [
+      null,
+      "",
+      0,
+      80,
+      8443.5,
+      "8443x",
+      true,
+      [],
+      {},
+      10001,
+      -1,
+      "10001",
+      "443.5",
+      " 443",
+      "443 ",
+    ]) {
+      expect(() => loadConfig(reader({ tailscaleHttpsPort }))).toThrow(
+        /Context "tailscaleHttpsPort"/,
+      );
+    }
+    expect(loadErrorMessage({ tailscaleHttpsPort: null })).toBe(
+      'Context "tailscaleHttpsPort" must be 443, 8443, or 10000, got null',
+    );
+    expect(loadErrorMessage({ tailscaleHttpsPort: "8443x" })).toBe(
+      'Context "tailscaleHttpsPort" must be 443, 8443, or 10000, got "8443x"',
+    );
+  });
+
+  it("requires tailscaleHostname under Tailscale exposure", () => {
+    expect(loadErrorMessage({ exposure: "tailscale" })).toBe(
+      'Context "tailscaleHostname" is required when exposure is "tailscale"',
+    );
+  });
+
+  it("rejects funnel access under Caddy exposure", () => {
+    const message =
+      'Context "tailscaleAccess" must be "serve" when exposure is "caddy"';
+    expect(loadErrorMessage({ tailscaleAccess: "funnel" })).toBe(message);
+    expect(
+      loadErrorMessage({ exposure: "caddy", tailscaleAccess: "funnel" }),
+    ).toBe(message);
+  });
+
+  it("rejects Route 53 DNS under Tailscale exposure", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+      }),
+    ).toBe(
+      'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
+    );
+  });
+
+  it("rejects http TLS mode under Tailscale exposure", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tlsMode: "http",
+      }),
+    ).toBe(
+      'Context "tlsMode": "http" is only supported when exposure is "caddy"',
+    );
+  });
+
+  it("reports multiple Tailscale cross-field errors together in order", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+        tlsMode: "http",
+      }),
+    ).toBe(
+      [
+        'Context "tailscaleHostname" is required when exposure is "tailscale"',
+        'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
+        'Context "tlsMode": "http" is only supported when exposure is "caddy"',
+      ].join("\n"),
+    );
+  });
+
+  it("accepts and ignores valid Tailscale fields under Caddy exposure", () => {
+    const config = loadConfig(
+      reader({
+        exposure: "caddy",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAccess: "serve",
+        tailscaleHttpsPort: 8443,
+      }),
+    );
+    expect(config.exposure).toBe("caddy");
+    expect(config.tailscale).toBeUndefined();
+    expect(config.hostname).toBe("opencode.example.com");
+    expect(config.recordName).toBe("opencode.example.com");
+    expect(JSON.stringify(config)).not.toContain("tail1234");
+  });
+
+  it("still rejects malformed Tailscale fields under Caddy exposure", () => {
+    expect(() =>
+      loadConfig(reader({ tailscaleHostname: "https://box.tail1234.ts.net" })),
+    ).toThrow(/Context "tailscaleHostname"/);
+    expect(() =>
+      loadConfig(reader({ exposure: "caddy", tailscaleHttpsPort: 80 })),
+    ).toThrow(/Context "tailscaleHttpsPort"/);
+    expect(() =>
+      loadConfig(reader({ exposure: "caddy", tailscaleAccess: "public" })),
+    ).toThrow(/Context "tailscaleAccess"/);
+  });
+
+  it("validates hostname and recordName in both exposure modes", () => {
+    const tailscale = {
+      exposure: "tailscale",
+      tailscaleHostname: "box.tail1234.ts.net",
+    } as const;
+    for (const base of [{}, { exposure: "caddy" }, tailscale]) {
+      expect(() =>
+        loadConfig(reader({ ...base, hostname: "https://bad.example.com" })),
+      ).toThrow(/Context "hostname"/);
+      expect(() =>
+        loadConfig(reader({ ...base, recordName: "bad_record.example.com" })),
+      ).toThrow(/Context "recordName"/);
+    }
+    const config = loadConfig(
+      reader({
+        ...tailscale,
+        hostname: "custom.example.com",
+        recordName: "app.example.com",
+      }),
+    );
+    expect(config.hostname).toBe("custom.example.com");
+    expect(config.recordName).toBe("app.example.com");
+    expect(config.tailscale?.hostname).toBe("box.tail1234.ts.net");
   });
 });

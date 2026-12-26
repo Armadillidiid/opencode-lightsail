@@ -5,8 +5,13 @@
  * nightly backup. The private Lightsail bucket uses the small_1_0 bundle.
  */
 import { PROJECT } from "../config/environment.ts";
+import type { ExposureMode } from "../config/types.ts";
 
-export const PUBLIC_PORTS = [22, 80, 443] as const;
+export const SSH_PORT = 22;
+export const CADDY_PUBLIC_PORTS = [SSH_PORT, 80, 443] as const;
+export const TAILSCALE_PUBLIC_PORTS = [SSH_PORT] as const;
+export const publicPortsFor = (exposure: ExposureMode): readonly number[] =>
+  exposure === "tailscale" ? TAILSCALE_PUBLIC_PORTS : CADDY_PUBLIC_PORTS;
 export const SNAPSHOT_TIME_OF_DAY = "03:00";
 export const BUCKET_BUNDLE_ID = "small_1_0";
 export const DNS_RECORD_TTL_MINUTES = 5;

@@ -3,7 +3,11 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../lib/config/load-config.ts";
 import { OpenCodeLightsailStack } from "../../lib/stack/stack.ts";
-import { decodeUserData, extractInstalledFile } from "../helpers.ts";
+import {
+  decodeUserData,
+  extractInstalledFile,
+  USER_DATA_BUDGET_BYTES,
+} from "../helpers.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -115,6 +119,88 @@ const dependsOnResource = (
 
 const TEST_ACCOUNT = "123456789012";
 
+const templateFor = (
+  context: Record<string, unknown> = {},
+  id = "Test",
+): Template => {
+  const app = new App();
+  const stack = new OpenCodeLightsailStack(app, id, {
+    config: loadConfig((key) => context[key]),
+    env: { account: TEST_ACCOUNT, region: "eu-west-2" },
+  });
+  return Template.fromStack(stack);
+};
+
+const expectInstancePorts = (
+  template: Template,
+  expectedPorts: number[],
+): void => {
+  const instances = Object.values(
+    findResources(template, "AWS::Lightsail::Instance"),
+  );
+  expect(instances).toHaveLength(1);
+  const instanceProperties = expectJsonObject(
+    instances[0].Properties,
+    "Lightsail instance Properties",
+  );
+  const networking = expectJsonObject(
+    instanceProperties.Networking,
+    "Lightsail instance Networking",
+  );
+  const ports = expectArray(networking.Ports, "Lightsail instance Ports").map(
+    (port, index) => expectPort(port, `Lightsail instance Ports[${index}]`),
+  );
+  expect(ports.map((p) => p.FromPort).sort((a, b) => a - b)).toEqual(
+    expectedPorts,
+  );
+  for (const port of ports) {
+    expect(port.ToPort).toBe(port.FromPort);
+    expect(port.Protocol).toBe("tcp");
+    expect(port.AccessDirection).toBe("inbound");
+    expect(port.Cidrs).toEqual(["0.0.0.0/0"]);
+    expect(port.Ipv6Cidrs).toEqual(["::/0"]);
+  }
+};
+
+const expectFiveOutputs = (template: Template): Record<string, JsonObject> => {
+  const outputs = findOutputs(template);
+  expect(Object.keys(outputs).sort()).toEqual(
+    [
+      "BucketName",
+      "Hostname",
+      "InstanceName",
+      "OpenCodeUrl",
+      "PublicIp",
+    ].sort(),
+  );
+  return outputs;
+};
+
+const expectNoComputedResources = (template: Template): void => {
+  const resources = findNamedObjects(template.findResources("*"), "resources");
+  const resourceTypes = Object.values(resources).map((resource) =>
+    expectString(resource.Type, "resource Type"),
+  );
+  expect(resourceTypes).not.toContain("AWS::Lambda::Function");
+  expect(resourceTypes).not.toContain("AWS::IAM::Role");
+  expect(resourceTypes).not.toContain("AWS::CloudFormation::CustomResource");
+  expect(resourceTypes.filter((type) => type.startsWith("Custom::"))).toEqual(
+    [],
+  );
+  template.resourceCountIs("AWS::Lambda::Function", 0);
+  template.resourceCountIs("AWS::IAM::Role", 0);
+};
+
+const expectCompressedWithinBudget = (template: Template): void => {
+  const rawUserData = expectString(
+    getInstanceUserData(template),
+    "Lightsail instance UserData",
+  );
+  expect(Buffer.byteLength(rawUserData, "utf8")).toBeLessThanOrEqual(
+    USER_DATA_BUDGET_BYTES,
+  );
+};
+
 describe("OpenCodeLightsailStack", () => {
   let template: Template;
 
@@ -154,31 +240,7 @@ describe("OpenCodeLightsailStack", () => {
   });
 
   it("opens exactly inbound TCP 22, 80 and 443 to IPv4 and IPv6", () => {
-    const instances = Object.values(
-      findResources(template, "AWS::Lightsail::Instance"),
-    );
-    expect(instances).toHaveLength(1);
-    const instanceProperties = expectJsonObject(
-      instances[0].Properties,
-      "Lightsail instance Properties",
-    );
-    const networking = expectJsonObject(
-      instanceProperties.Networking,
-      "Lightsail instance Networking",
-    );
-    const ports = expectArray(networking.Ports, "Lightsail instance Ports").map(
-      (port, index) => expectPort(port, `Lightsail instance Ports[${index}]`),
-    );
-    expect(ports.map((p) => p.FromPort).sort((a, b) => a - b)).toEqual([
-      22, 80, 443,
-    ]);
-    for (const port of ports) {
-      expect(port.ToPort).toBe(port.FromPort);
-      expect(port.Protocol).toBe("tcp");
-      expect(port.AccessDirection).toBe("inbound");
-      expect(port.Cidrs).toEqual(["0.0.0.0/0"]);
-      expect(port.Ipv6Cidrs).toEqual(["::/0"]);
-    }
+    expectInstancePorts(template, [22, 80, 443]);
   });
 
   it("creates one private, small, retained bucket accessible only to the instance", () => {
@@ -212,21 +274,7 @@ describe("OpenCodeLightsailStack", () => {
   });
 
   it("creates no Lambda functions, IAM roles, or custom resources", () => {
-    const resources = findNamedObjects(
-      template.findResources("*"),
-      "resources",
-    );
-    const resourceTypes = Object.values(resources).map((resource) =>
-      expectString(resource.Type, "resource Type"),
-    );
-    expect(resourceTypes).not.toContain("AWS::Lambda::Function");
-    expect(resourceTypes).not.toContain("AWS::IAM::Role");
-    expect(resourceTypes).not.toContain("AWS::CloudFormation::CustomResource");
-    expect(resourceTypes.filter((type) => type.startsWith("Custom::"))).toEqual(
-      [],
-    );
-    template.resourceCountIs("AWS::Lambda::Function", 0);
-    template.resourceCountIs("AWS::IAM::Role", 0);
+    expectNoComputedResources(template);
   });
 
   it("creates one static IP attached to and dependent on the instance", () => {
@@ -366,16 +414,7 @@ describe("OpenCodeLightsailStack", () => {
   });
 
   it("exposes the five documented outputs", () => {
-    const outputs = findOutputs(template);
-    expect(Object.keys(outputs).sort()).toEqual(
-      [
-        "BucketName",
-        "Hostname",
-        "InstanceName",
-        "OpenCodeUrl",
-        "PublicIp",
-      ].sort(),
-    );
+    const outputs = expectFiveOutputs(template);
     template.hasOutput("BucketName", {
       Value: "opencode-lightsail-123456789012",
     });
@@ -501,5 +540,138 @@ describe("OpenCodeLightsailStack", () => {
     longName.hasOutput("BucketName", {
       Value: "opencode-lightsail-123456789012",
     });
+  });
+
+  it("keeps Caddy auto and http fixtures within the compressed user-data budget", () => {
+    for (const context of [{}, { tlsMode: "http" }]) {
+      const modeTemplate = templateFor(context);
+      expectInstancePorts(modeTemplate, [22, 80, 443]);
+      expectFiveOutputs(modeTemplate);
+      expectNoComputedResources(modeTemplate);
+      expectCompressedWithinBudget(modeTemplate);
+    }
+  });
+
+  it("exposes Tailscale Serve on 443 with SSH-only inbound ports and no Route 53", () => {
+    const tailscale = templateFor({
+      exposure: "tailscale",
+      tailscaleHostname: "box.tail1234.ts.net",
+      tailscaleAccess: "serve",
+      tailscaleHttpsPort: "443",
+      tailscaleAuthKey: "tskey-auth-SENTINEL",
+      hostedZoneId: "Z1234567890ABC",
+      recordName: "box.example.com",
+    });
+    expectInstancePorts(tailscale, [22]);
+    expectFiveOutputs(tailscale);
+    expectNoComputedResources(tailscale);
+    expectCompressedWithinBudget(tailscale);
+    tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
+    tailscale.resourceCountIs("AWS::Route53::HostedZone", 0);
+    tailscale.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
+    tailscale.hasOutput("OpenCodeUrl", {
+      Value: "https://box.tail1234.ts.net",
+    });
+    tailscale.hasOutput("PublicIp", {
+      Value: {
+        "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"],
+      },
+    });
+    const rawUserData = expectString(
+      getInstanceUserData(tailscale),
+      "Lightsail instance UserData",
+    );
+    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
+      "tskey-auth-SENTINEL",
+    );
+    expect(rawUserData).not.toContain("tskey-auth-SENTINEL");
+    const userData = decodeUserData(rawUserData);
+    expect(userData).not.toContain("tskey-auth-SENTINEL");
+    expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
+    expect(userData).toContain('H="box.tail1234.ts.net"');
+    expect(userData).toContain('A="serve"');
+    expect(userData).toContain('P="443"');
+    expect(userData).toContain('K="tailscale/opencode-lightsail/auth-key"');
+    expect(userData).toContain("host=box.tail1234.ts.net");
+    expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(userData).not.toMatch(/caddy/i);
+    expect(userData).not.toContain("/etc/caddy");
+    expect(userData).not.toContain("reverse_proxy");
+  });
+
+  it("exposes Tailscale Funnel on 8443 with the port in OpenCodeUrl", () => {
+    const tailscale = templateFor(
+      {
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAccess: "funnel",
+        tailscaleHttpsPort: 8443,
+        tailscaleAuthKey: "tskey-auth-SENTINEL",
+      },
+      "TailscaleFunnel",
+    );
+    expectInstancePorts(tailscale, [22]);
+    expectFiveOutputs(tailscale);
+    expectNoComputedResources(tailscale);
+    expectCompressedWithinBudget(tailscale);
+    tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
+    tailscale.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
+    tailscale.hasOutput("OpenCodeUrl", {
+      Value: "https://box.tail1234.ts.net:8443",
+    });
+    tailscale.hasOutput("PublicIp", {
+      Value: {
+        "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"],
+      },
+    });
+    const rawUserData = expectString(
+      getInstanceUserData(tailscale),
+      "Lightsail instance UserData",
+    );
+    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
+      "tskey-auth-SENTINEL",
+    );
+    expect(rawUserData).not.toContain("tskey-auth-SENTINEL");
+    const userData = decodeUserData(rawUserData);
+    expect(userData).not.toContain("tskey-auth-SENTINEL");
+    expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
+    expect(userData).toContain('H="box.tail1234.ts.net"');
+    expect(userData).toContain('A="funnel"');
+    expect(userData).toContain('P="8443"');
+    expect(userData).toContain('K="tailscale/opencode-lightsail/auth-key"');
+    expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(userData).not.toMatch(/caddy/i);
+  });
+
+  it("keeps Tailscale Serve and Funnel within the compressed user-data budget with a maximum-length instance name", () => {
+    const instanceName =
+      "custom-tailscale-instance-0123456789-abcdefghijklmnopqrstuv-xyz";
+    expect(instanceName).toHaveLength(63);
+    for (const { id, tailscaleAccess, tailscaleHttpsPort } of [
+      {
+        id: "TailscaleLongServe",
+        tailscaleAccess: "serve",
+        tailscaleHttpsPort: "443",
+      },
+      {
+        id: "TailscaleLongFunnel",
+        tailscaleAccess: "funnel",
+        tailscaleHttpsPort: "8443",
+      },
+    ]) {
+      const tailscale = templateFor(
+        {
+          instanceName,
+          exposure: "tailscale",
+          tailscaleHostname: "box.tail1234.ts.net",
+          tailscaleAccess,
+          tailscaleHttpsPort,
+        },
+        id,
+      );
+      expectCompressedWithinBudget(tailscale);
+      const userData = decodeUserData(getInstanceUserData(tailscale));
+      expect(userData).toContain(`K="tailscale/${instanceName}/auth-key"`);
+    }
   });
 });

@@ -1,7 +1,8 @@
 /**
  * Stateless Lightsail instance and static IP. User data is rendered and
  * compressed at synthesis time; firewall rules are explicit inbound TCP rules
- * for PUBLIC_PORTS; the daily AutoSnapshot add-on runs at SNAPSHOT_TIME_OF_DAY.
+ * for publicPortsFor(exposure) (Caddy 22/80/443, Tailscale SSH 22 only); the
+ * daily AutoSnapshot add-on runs at SNAPSHOT_TIME_OF_DAY.
  * The static IP (<instanceName>-ip) is attached to and depends on the instance
  * so the public address survives restarts and backs outputs and DNS.
  */
@@ -10,10 +11,17 @@ import type { Construct } from "constructs";
 import type { ResolvedConfig } from "../config/types.ts";
 import { compressUserData } from "../user-data/compress.ts";
 import { renderUserData } from "../user-data/render.ts";
-import { PUBLIC_PORTS, SNAPSHOT_TIME_OF_DAY, stackTags } from "./constants.ts";
+import {
+  publicPortsFor,
+  SNAPSHOT_TIME_OF_DAY,
+  stackTags,
+} from "./constants.ts";
 import type { InstanceResources } from "./types.ts";
 
-const createInstance = (scope: Construct, config: ResolvedConfig): CfnInstance =>
+const createInstance = (
+  scope: Construct,
+  config: ResolvedConfig,
+): CfnInstance =>
   new CfnInstance(scope, "Instance", {
     instanceName: config.instanceName,
     blueprintId: config.blueprintId,
@@ -29,7 +37,7 @@ const createInstance = (scope: Construct, config: ResolvedConfig): CfnInstance =
       },
     ],
     networking: {
-      ports: PUBLIC_PORTS.map((port) => ({
+      ports: publicPortsFor(config.exposure).map((port) => ({
         accessDirection: "inbound",
         fromPort: port,
         toPort: port,

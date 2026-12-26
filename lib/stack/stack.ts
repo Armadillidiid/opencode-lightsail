@@ -11,8 +11,9 @@ export type { OpenCodeLightsailStackProps } from "./types.ts";
 /**
  * Composes one deployment in a single stack: instance and static IP,
  * private retained bucket accessible only to that instance, optional Route 53
- * A record (route53 mode only), and the five stack outputs. No secret values are
- * embedded in the template. Destroying the stack retains the bucket.
+ * A record (caddy exposure with route53 DNS only), and the five stack outputs.
+ * No secret values are embedded in the template. Destroying the stack retains
+ * the bucket.
  */
 export class OpenCodeLightsailStack extends Stack {
   constructor(
@@ -26,7 +27,7 @@ export class OpenCodeLightsailStack extends Stack {
     const { instance, staticIp } = createInstanceResources(this, config);
     const bucket = createPrivateBucket(this, config, instance);
 
-    if (config.dns.mode === "route53") {
+    if (config.exposure === "caddy" && config.dns.mode === "route53") {
       createDnsRecord(this, config.dns, config.recordName, staticIp);
     }
 

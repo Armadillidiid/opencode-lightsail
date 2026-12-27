@@ -23,6 +23,8 @@ import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
 
 const TEST_ACCOUNT = "123456789012";
 const AUTH_KEY_SENTINEL = "tskey-auth-SENTINEL-DO-NOT-LEAK";
+const FAKE_ACCESS_KEY_ID = "AKIAFAKELIGHTSAILKEY";
+const FAKE_SECRET_ACCESS_KEY = "fake-lightsail-secret-DO-NOT-LEAK";
 const tempDirs: string[] = [];
 
 const tempDir = (): string => {
@@ -37,6 +39,19 @@ afterAll(() => {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const retryLogsFrom = (stdout: string): Record<string, unknown>[] =>
+  stdout.split("\n").flatMap((line): Record<string, unknown>[] => {
+    try {
+      const parsed: unknown = JSON.parse(line);
+      return isRecord(parsed) &&
+        parsed.message === "Retrying S3 upload after retryable error"
+        ? [parsed]
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
 const tailscaleConfig = (
   overrides: Record<string, unknown> = {},
@@ -62,6 +77,12 @@ class S3Client {
   }
   async send(command) {
     const body = command.input.Body;
+    if (process.env.FAKE_CALLS_OUT) {
+      fs.appendFileSync(
+        process.env.FAKE_CALLS_OUT,
+        JSON.stringify({ call: "s3:PutObject", key: command.input.Key }) + "\\n",
+      );
+    }
     const record = {
       config: this.config,
       input: {
@@ -75,8 +96,39 @@ class S3Client {
     }
     records.push(record);
     fs.writeFileSync(process.env.FAKE_S3_OUT, JSON.stringify(records));
-    const failOn = process.env.FAKE_S3_FAIL_ON;
     const key = command.input.Key || "";
+    const planRaw = process.env.FAKE_S3_PLAN;
+    if (planRaw) {
+      const plan = JSON.parse(planRaw);
+      const kind = key.endsWith("/auth-key")
+        ? "auth"
+        : key.endsWith("/tailscale-setup.sh")
+          ? "setup"
+          : "";
+      const failures = Array.isArray(plan[kind]) ? plan[kind] : [];
+      const sameKeyAttempts = records.filter((entry) => {
+        const entryKey =
+          entry && entry.input && typeof entry.input.Key === "string"
+            ? entry.input.Key
+            : "";
+        return kind === "auth"
+          ? entryKey.endsWith("/auth-key")
+          : entryKey.endsWith("/tailscale-setup.sh");
+      }).length;
+      const failure = failures[sameKeyAttempts - 1];
+      if (failure) {
+        const error = new Error(
+          failure.message || failure.name || failure.code || "simulated s3 failure",
+        );
+        if (failure.name) error.name = failure.name;
+        if (failure.code) error.code = failure.code;
+        if (failure.statusCode !== undefined) {
+          error.$metadata = { httpStatusCode: failure.statusCode };
+        }
+        throw error;
+      }
+    }
+    const failOn = process.env.FAKE_S3_FAIL_ON;
     if (failOn === "auth" && key.endsWith("/auth-key")) {
       throw new Error("simulated auth key upload failure");
     }
@@ -104,6 +156,12 @@ class SSMClient {
     this.config = config;
   }
   async send(command) {
+    if (process.env.FAKE_CALLS_OUT) {
+      fs.appendFileSync(
+        process.env.FAKE_CALLS_OUT,
+        JSON.stringify({ call: "ssm:GetParameter" }) + "\\n",
+      );
+    }
     fs.writeFileSync(
       process.env.FAKE_SSM_OUT,
       JSON.stringify({ config: this.config, input: command.input }),
@@ -159,12 +217,109 @@ class SSMClient {
 module.exports = { SSMClient, GetParameterCommand };
 `;
 
+const fakeLightsailModule = `"use strict";
+const fs = require("node:fs");
+const accessKeyId = ${JSON.stringify(FAKE_ACCESS_KEY_ID)};
+const secretAccessKey = ${JSON.stringify(FAKE_SECRET_ACCESS_KEY)};
+const logCall = (call, input, config) => {
+  if (!process.env.FAKE_CALLS_OUT) return;
+  fs.appendFileSync(
+    process.env.FAKE_CALLS_OUT,
+    JSON.stringify({ call, input, config }) + "\\n",
+  );
+};
+class CreateBucketAccessKeyCommand {
+  constructor(input) {
+    this.input = input;
+  }
+}
+class DeleteBucketAccessKeyCommand {
+  constructor(input) {
+    this.input = input;
+  }
+}
+class LightsailClient {
+  constructor(config) {
+    this.config = config;
+  }
+  async send(command) {
+    const mode = process.env.FAKE_LIGHTSAIL_MODE || "ok";
+    if (command instanceof CreateBucketAccessKeyCommand) {
+      logCall("lightsail:CreateBucketAccessKey", command.input, this.config);
+      if (mode === "create-fail") {
+        const error = new Error("simulated create access key failure");
+        error.name = "AccessDeniedException";
+        throw error;
+      }
+      if (mode === "missing-access-key-id") {
+        return { accessKey: { secretAccessKey } };
+      }
+      if (mode === "blank-access-key-id") {
+        return { accessKey: { accessKeyId: "  ", secretAccessKey } };
+      }
+      if (mode === "missing-secret-access-key") {
+        return { accessKey: { accessKeyId } };
+      }
+      if (mode === "blank-secret-access-key") {
+        return { accessKey: { accessKeyId, secretAccessKey: " \\n " } };
+      }
+      if (mode === "missing-access-key") {
+        return {};
+      }
+      if (mode === "inactive-status") {
+        return {
+          accessKey: {
+            accessKeyId,
+            secretAccessKey,
+            status: "Inactive",
+          },
+        };
+      }
+      if (mode === "padded-credentials") {
+        return {
+          accessKey: {
+            accessKeyId: "  " + accessKeyId + "\\t",
+            secretAccessKey: " \\n" + secretAccessKey + "  ",
+            status: "Active",
+          },
+        };
+      }
+      return {
+        accessKey: {
+          accessKeyId,
+          secretAccessKey,
+          status: "Active",
+        },
+      };
+    }
+    if (command instanceof DeleteBucketAccessKeyCommand) {
+      logCall("lightsail:DeleteBucketAccessKey", command.input, this.config);
+      if (mode === "cleanup-fail") {
+        const error = new Error("simulated delete access key failure");
+        error.name = "AccessDeniedException";
+        throw error;
+      }
+      return {};
+    }
+    throw new Error("unexpected lightsail command");
+  }
+}
+module.exports = {
+  LightsailClient,
+  CreateBucketAccessKeyCommand,
+  DeleteBucketAccessKeyCommand,
+};
+`;
+
 const runHandler = (
   uploadConfig: TailscaleSetupUploadConfig,
   options: {
     s3FailOn?: "auth" | "setup" | "all";
     ssmMode?: string;
     ssmValue?: string;
+    lightsailMode?: string;
+    s3Plan?: Record<string, unknown>;
+    fakeRetryClock?: boolean;
   } = {},
 ) => {
   const dir = tempDir();
@@ -172,6 +327,7 @@ const runHandler = (
   for (const [name, source] of [
     [join("@aws-sdk", "client-s3"), fakeS3Module],
     [join("@aws-sdk", "client-ssm"), fakeSsmModule],
+    [join("@aws-sdk", "client-lightsail"), fakeLightsailModule],
   ] as const) {
     const sdkDir = join(runtimeModules, name);
     mkdirSync(sdkDir, { recursive: true });
@@ -182,21 +338,42 @@ const runHandler = (
     );
   }
   writeTailscaleSetupUploadPackage(dir, uploadConfig);
-  writeFileSync(
-    join(dir, "runner.mjs"),
-    [
-      'import { handler } from "./index.mjs";',
-      "try {",
-      "  const result = await handler();",
-      '  process.stdout.write("\\n" + JSON.stringify({ ok: true, result }));',
-      "} catch (error) {",
-      '  process.stdout.write("\\n" + JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));',
-      "  process.exitCode = 1;",
-      "}",
-    ].join("\n"),
-  );
+  const packageEntries = readdirSync(dir).sort();
+  const invokeLines = [
+    "try {",
+    "  const result = await handler();",
+    '  process.stdout.write("\\n" + JSON.stringify({ ok: true, result }));',
+    "} catch (error) {",
+    '  process.stdout.write("\\n" + JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));',
+    "  process.exitCode = 1;",
+    "}",
+  ];
+  const runnerSource = options.fakeRetryClock
+    ? [
+        'import { appendFileSync, readFileSync } from "node:fs";',
+        'import { createRequire } from "node:module";',
+        'import { createHandler } from "./handler.mjs";',
+        "const require = createRequire(import.meta.url);",
+        'const S3 = require("@aws-sdk/client-s3");',
+        'const SSM = require("@aws-sdk/client-ssm");',
+        'const Lightsail = require("@aws-sdk/client-lightsail");',
+        'const config = JSON.parse(readFileSync(new URL("./config.json", import.meta.url), "utf8"));',
+        "let nowMs = 0;",
+        "const handler = createHandler(config, S3, SSM, Lightsail, {",
+        "  now: () => nowMs,",
+        "  sleep: async (waitMs) => {",
+        '    appendFileSync(process.env.FAKE_SLEEPS_OUT, String(waitMs) + "|");',
+        "    nowMs += waitMs;",
+        "  },",
+        "});",
+        ...invokeLines,
+      ]
+    : ['import { handler } from "./index.mjs";', ...invokeLines];
+  writeFileSync(join(dir, "runner.mjs"), runnerSource.join("\n"));
   const recordPath = join(dir, "s3-records.json");
   const ssmRecordPath = join(dir, "ssm-record.json");
+  const callsPath = join(dir, "calls.jsonl");
+  const sleepsPath = join(dir, "sleeps.txt");
   const result = spawnSync(
     process.execPath,
     ["--no-strip-types", "runner.mjs"],
@@ -211,6 +388,10 @@ const runHandler = (
         FAKE_SSM_OUT: ssmRecordPath,
         FAKE_SSM_MODE: options.ssmMode ?? "ok",
         FAKE_SSM_VALUE: options.ssmValue ?? AUTH_KEY_SENTINEL,
+        FAKE_LIGHTSAIL_MODE: options.lightsailMode ?? "ok",
+        FAKE_CALLS_OUT: callsPath,
+        FAKE_S3_PLAN: options.s3Plan ? JSON.stringify(options.s3Plan) : "",
+        FAKE_SLEEPS_OUT: sleepsPath,
       },
     },
   );
@@ -229,17 +410,35 @@ const runHandler = (
     const raw: unknown = JSON.parse(readFileSync(ssmRecordPath, "utf8"));
     return isRecord(raw) ? raw : undefined;
   };
+  const readCalls = (): Record<string, unknown>[] => {
+    if (!existsSync(callsPath)) return [];
+    return readFileSync(callsPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line): unknown => JSON.parse(line))
+      .filter(isRecord);
+  };
+  const readSleeps = (): number[] => {
+    if (!existsSync(sleepsPath)) return [];
+    return readFileSync(sleepsPath, "utf8")
+      .split("|")
+      .filter(Boolean)
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value));
+  };
   return {
     status: result.status,
     stdout: result.stdout,
     stderr: result.stderr,
     summary,
     records: readRecords(recordPath),
+    calls: readCalls(),
+    sleeps: readSleeps(),
     ssmRecord: readSsmRecord(),
     handlerSource: readFileSync(join(dir, "handler.mjs"), "utf8"),
     entrySource: readFileSync(join(dir, "index.mjs"), "utf8"),
     configJson: readFileSync(join(dir, "config.json"), "utf8"),
-    packageEntries: readdirSync(dir).sort(),
+    packageEntries,
   };
 };
 
@@ -301,9 +500,10 @@ describe("tailscale setup upload trigger handler", () => {
     );
     expect(entrySource).toContain('require("@aws-sdk/client-s3")');
     expect(entrySource).toContain('require("@aws-sdk/client-ssm")');
+    expect(entrySource).toContain('require("@aws-sdk/client-lightsail")');
     expect(entrySource).toContain('new URL("./config.json", import.meta.url)');
     expect(entrySource).toContain(
-      "export const handler = createHandler(config, S3, SSM)",
+      "export const handler = createHandler(config, S3, SSM, Lightsail)",
     );
     expect(entrySource).not.toContain("module.exports");
     expect(entrySource).not.toContain("handler.ts");
@@ -376,7 +576,35 @@ describe("tailscale setup upload trigger handler", () => {
     const [authRecord, setupRecord] = result.records;
     expect(authRecord).toBeDefined();
     expect(setupRecord).toBeDefined();
-    expect(authRecord.config).toEqual({ region: "eu-west-2" });
+    const expectedS3Config = {
+      region: "eu-west-2",
+      credentials: {
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+        secretAccessKey: FAKE_SECRET_ACCESS_KEY,
+      },
+    };
+    expect(authRecord.config).toEqual(expectedS3Config);
+    expect(setupRecord.config).toEqual(expectedS3Config);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
+    expect(result.calls[1]).toMatchObject({
+      call: "lightsail:CreateBucketAccessKey",
+      config: { region: "eu-west-2" },
+      input: { bucketName: "opencode-lightsail-123456789012" },
+    });
+    expect(result.calls[4]).toMatchObject({
+      call: "lightsail:DeleteBucketAccessKey",
+      config: { region: "eu-west-2" },
+      input: {
+        bucketName: "opencode-lightsail-123456789012",
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+      },
+    });
     const authInput = isRecord(authRecord.input) ? authRecord.input : {};
     expect(authInput.Bucket).toBe("opencode-lightsail-123456789012");
     expect(authInput.Key).toBe("tailscale/custom-tailscale/auth-key");
@@ -405,23 +633,330 @@ describe("tailscale setup upload trigger handler", () => {
     });
     expect(result.stdout).toContain("Tailscale auth key uploaded");
     expect(result.stdout).toContain("Tailscale setup script uploaded");
+    expect(result.stdout).toContain(
+      "Deleted ephemeral Lightsail bucket access key",
+    );
     expect(result.stdout.indexOf("Tailscale auth key uploaded")).toBeLessThan(
       result.stdout.indexOf("Tailscale setup script uploaded"),
     );
     expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
     expect(result.stderr).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
+    expect(result.stdout).not.toContain("credentials");
     expect(result.stdout).not.toContain("#!/bin/bash");
     expect(result.stdout).not.toContain(uploadConfig.setupScript);
     expect(result.handlerSource).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.handlerSource).not.toContain(FAKE_SECRET_ACCESS_KEY);
     expect(result.configJson).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.configJson).not.toContain(FAKE_SECRET_ACCESS_KEY);
     expect(result.packageEntries).toEqual([
       "config.json",
       "handler.mjs",
       "index.mjs",
-      "runner.mjs",
-      "s3-records.json",
-      "ssm-record.json",
     ]);
+  });
+
+  it("trims padded access key credentials before constructing S3 and deleting the key", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      lightsailMode: "padded-credentials",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const expectedS3Config = {
+      region: "eu-west-2",
+      credentials: {
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+        secretAccessKey: FAKE_SECRET_ACCESS_KEY,
+      },
+    };
+    expect(result.records).toHaveLength(2);
+    expect(result.records[0]?.config).toEqual(expectedS3Config);
+    expect(result.records[1]?.config).toEqual(expectedS3Config);
+    expect(result.calls[4]).toMatchObject({
+      call: "lightsail:DeleteBucketAccessKey",
+      config: { region: "eu-west-2" },
+      input: {
+        bucketName: "opencode-lightsail-123456789012",
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+      },
+    });
+    expect(JSON.stringify(result.calls)).not.toContain(
+      `  ${FAKE_ACCESS_KEY_ID}`,
+    );
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
+  });
+
+  it("retries both uploads on InvalidAccessKeyId with one ephemeral key and no secret logs", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      fakeRetryClock: true,
+      s3Plan: {
+        auth: [
+          {
+            name: "InvalidAccessKeyId",
+            message: "simulated propagation delay",
+          },
+          {
+            name: "InvalidAccessKeyId",
+            message: "simulated propagation delay",
+          },
+        ],
+        setup: [
+          {
+            name: "InvalidAccessKeyId",
+            message: "simulated propagation delay",
+          },
+        ],
+      },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.sleeps).toHaveLength(3);
+    for (const waitMs of result.sleeps) {
+      expect(waitMs).toBeGreaterThan(0);
+      expect(waitMs).toBeLessThanOrEqual(8_000);
+      expect(Number.isInteger(waitMs)).toBe(true);
+    }
+    expect(
+      result.sleeps.reduce((total, waitMs) => total + waitMs, 0),
+    ).toBeLessThan(42_000);
+    const keys = result.records.map((record) => {
+      const input = isRecord(record.input) ? record.input : {};
+      return input.Key;
+    });
+    expect(keys).toEqual([
+      "tailscale/opencode-lightsail/auth-key",
+      "tailscale/opencode-lightsail/auth-key",
+      "tailscale/opencode-lightsail/auth-key",
+      "tailscale/opencode-lightsail/tailscale-setup.sh",
+      "tailscale/opencode-lightsail/tailscale-setup.sh",
+    ]);
+    const expectedS3Config = {
+      region: "eu-west-2",
+      credentials: {
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+        secretAccessKey: FAKE_SECRET_ACCESS_KEY,
+      },
+    };
+    for (const record of result.records) {
+      expect(record.config).toEqual(expectedS3Config);
+    }
+    const createCalls = result.calls.filter(
+      (call) => call.call === "lightsail:CreateBucketAccessKey",
+    );
+    const deleteCalls = result.calls.filter(
+      (call) => call.call === "lightsail:DeleteBucketAccessKey",
+    );
+    expect(createCalls).toHaveLength(1);
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]?.input).toEqual({
+      bucketName: "opencode-lightsail-123456789012",
+      accessKeyId: FAKE_ACCESS_KEY_ID,
+    });
+    expect(
+      result.calls.filter((call) => call.call === "s3:PutObject"),
+    ).toHaveLength(5);
+    const retryLogs = retryLogsFrom(result.stdout);
+    expect(retryLogs).toHaveLength(3);
+    for (const log of retryLogs) {
+      expect(log).toMatchObject({
+        bucket: "opencode-lightsail-123456789012",
+        error: "InvalidAccessKeyId",
+      });
+      expect(typeof log.key).toBe("string");
+      expect(typeof log.attempt).toBe("number");
+      expect(typeof log.waitMs).toBe("number");
+      expect(JSON.stringify(log)).not.toContain(FAKE_SECRET_ACCESS_KEY);
+      expect(JSON.stringify(log)).not.toContain(AUTH_KEY_SENTINEL);
+    }
+    expect(result.stdout).toContain("Tailscale auth key uploaded");
+    expect(result.stdout).toContain("Tailscale setup script uploaded");
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
+    expect(JSON.stringify(result.summary)).not.toContain(AUTH_KEY_SENTINEL);
+  });
+
+  it("retries transient network and HTTP 5xx errors then succeeds", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      fakeRetryClock: true,
+      s3Plan: {
+        auth: [{ code: "ECONNRESET", message: "simulated connection reset" }],
+        setup: [
+          {
+            name: "ServiceException",
+            statusCode: 503,
+            message: "simulated service unavailable",
+          },
+        ],
+      },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.records).toHaveLength(4);
+    expect(result.sleeps).toHaveLength(2);
+    expect(retryLogsFrom(result.stdout).map((log) => log.error)).toEqual([
+      "ECONNRESET",
+      "HTTP 503",
+    ]);
+    expect(
+      result.calls.filter(
+        (call) => call.call === "lightsail:CreateBucketAccessKey",
+      ),
+    ).toHaveLength(1);
+    expect(
+      result.calls.filter(
+        (call) => call.call === "lightsail:DeleteBucketAccessKey",
+      ),
+    ).toHaveLength(1);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+  });
+
+  it("does not retry non-retryable S3 errors and still deletes the ephemeral key", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    for (const name of [
+      "AccessDenied",
+      "SignatureDoesNotMatch",
+      "NoSuchBucket",
+      "PermanentRedirect",
+    ]) {
+      const result = runHandler(uploadConfig, {
+        fakeRetryClock: true,
+        s3Plan: { auth: [{ name, message: name }] },
+      });
+      expect(result.status, name).not.toBe(0);
+      expect(result.summary, name).toEqual({ ok: false, error: name });
+      expect(result.records, name).toHaveLength(1);
+      expect(result.sleeps, name).toEqual([]);
+      expect(retryLogsFrom(result.stdout), name).toEqual([]);
+      expect(
+        result.calls.map((call) => call.call),
+        name,
+      ).toEqual([
+        "ssm:GetParameter",
+        "lightsail:CreateBucketAccessKey",
+        "s3:PutObject",
+        "lightsail:DeleteBucketAccessKey",
+      ]);
+      expect(result.calls[3]?.input, name).toEqual({
+        bucketName: "opencode-lightsail-123456789012",
+        accessKeyId: FAKE_ACCESS_KEY_ID,
+      });
+      expect(result.stdout, name).not.toContain(FAKE_SECRET_ACCESS_KEY);
+      expect(result.stderr, name).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    }
+  });
+
+  it("fails safely when the created access key status is not Active", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      lightsailMode: "inactive-status",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.summary.ok).toBe(false);
+    const error =
+      isRecord(result.summary) && typeof result.summary.error === "string"
+        ? result.summary.error
+        : "";
+    expect(error).toContain('status "Inactive"');
+    expect(error).toContain('expected "Active"');
+    expect(result.records).toEqual([]);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
+    expect(result.calls[2]?.input).toEqual({
+      bucketName: "opencode-lightsail-123456789012",
+      accessKeyId: FAKE_ACCESS_KEY_ID,
+    });
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+  });
+
+  it("bounds retry exhaustion, returns an actionable error, and deletes the ephemeral key", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      fakeRetryClock: true,
+      s3Plan: {
+        auth: Array.from({ length: 20 }, () => ({
+          name: "InvalidAccessKeyId",
+          message: "simulated persistent propagation delay",
+        })),
+      },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.summary.ok).toBe(false);
+    const error =
+      isRecord(result.summary) && typeof result.summary.error === "string"
+        ? result.summary.error
+        : "";
+    expect(error).toContain("failed after");
+    expect(error).toContain("bounded retry budget exhausted");
+    expect(error).toContain("InvalidAccessKeyId");
+    expect(error).toContain("opencode-lightsail-123456789012");
+    expect(error).toContain("tailscale/opencode-lightsail/auth-key");
+    expect(error).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.records.length).toBeGreaterThan(1);
+    expect(result.records.length).toBeLessThanOrEqual(10);
+    expect(result.sleeps).toHaveLength(result.records.length - 1);
+    expect(
+      result.sleeps.reduce((total, waitMs) => total + waitMs, 0),
+    ).toBeLessThanOrEqual(42_000);
+    for (const waitMs of result.sleeps) {
+      expect(waitMs).toBeGreaterThan(0);
+      expect(waitMs).toBeLessThanOrEqual(8_000);
+    }
+    const retryLogs = retryLogsFrom(result.stdout);
+    expect(retryLogs).toHaveLength(result.records.length - 1);
+    expect(retryLogs.map((log) => log.attempt)).toEqual(
+      result.records.slice(0, -1).map((_, index) => index + 1),
+    );
+    for (const log of retryLogs) {
+      expect(log.error).toBe("InvalidAccessKeyId");
+      expect(JSON.stringify(log)).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    }
+    const createCalls = result.calls.filter(
+      (call) => call.call === "lightsail:CreateBucketAccessKey",
+    );
+    const deleteCalls = result.calls.filter(
+      (call) => call.call === "lightsail:DeleteBucketAccessKey",
+    );
+    expect(createCalls).toHaveLength(1);
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]?.input).toEqual({
+      bucketName: "opencode-lightsail-123456789012",
+      accessKeyId: FAKE_ACCESS_KEY_ID,
+    });
+    expect(
+      result.calls.filter(
+        (call) =>
+          call.call === "s3:PutObject" &&
+          call.key === "tailscale/opencode-lightsail/tailscale-setup.sh",
+      ),
+    ).toEqual([]);
+    expect(result.stdout).toContain(
+      "Deleted ephemeral Lightsail bucket access key",
+    );
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
   });
 
   it("does not log the uploaded setup script body or auth key value", () => {
@@ -437,6 +972,15 @@ describe("tailscale setup upload trigger handler", () => {
     expect(result.stdout).not.toContain("SECRET_SENTINEL");
     expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
     expect(result.stderr).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
     const setupRecord = result.records[1];
     const input = isRecord(setupRecord.input) ? setupRecord.input : {};
     expect(input.Body).toBe("#!/bin/bash\nSECRET_SENTINEL\n");
@@ -479,6 +1023,10 @@ describe("tailscale setup upload trigger handler", () => {
         expect(error, ssmMode).toContain("customer-managed");
       }
       expect(result.records, ssmMode).toEqual([]);
+      expect(
+        result.calls.map((call) => call.call),
+        ssmMode,
+      ).toEqual(["ssm:GetParameter"]);
       expect(result.stdout, ssmMode).not.toContain(AUTH_KEY_SENTINEL);
       expect(result.stderr, ssmMode).not.toContain(AUTH_KEY_SENTINEL);
     }
@@ -496,9 +1044,24 @@ describe("tailscale setup upload trigger handler", () => {
     const first = result.records[0];
     const input = isRecord(first.input) ? first.input : {};
     expect(input.Key).toBe("tailscale/opencode-lightsail/auth-key");
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
+    expect(result.calls[3]?.input).toEqual({
+      bucketName: "opencode-lightsail-123456789012",
+      accessKeyId: FAKE_ACCESS_KEY_ID,
+    });
     expect(result.stdout).not.toContain("Tailscale auth key uploaded");
     expect(result.stdout).not.toContain("Tailscale setup script uploaded");
+    expect(result.stdout).toContain(
+      "Deleted ephemeral Lightsail bucket access key",
+    );
     expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
   });
 
   it("propagates setup-script upload failure after the auth key upload so deployment fails", () => {
@@ -517,8 +1080,179 @@ describe("tailscale setup upload trigger handler", () => {
       "tailscale/opencode-lightsail/auth-key",
       "tailscale/opencode-lightsail/tailscale-setup.sh",
     ]);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
     expect(result.stdout).toContain("Tailscale auth key uploaded");
     expect(result.stdout).not.toContain("Tailscale setup script uploaded");
+    expect(result.stdout).toContain(
+      "Deleted ephemeral Lightsail bucket access key",
+    );
     expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+  });
+
+  it("fails deployment without uploading when creating the bucket access key fails", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, { lightsailMode: "create-fail" });
+    expect(result.status).not.toBe(0);
+    expect(result.summary).toEqual({
+      ok: false,
+      error: "simulated create access key failure",
+    });
+    expect(result.records).toEqual([]);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+    ]);
+    expect(result.stdout).not.toContain(AUTH_KEY_SENTINEL);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+  });
+
+  it("fails safely when the created access key response is missing credentials and cleans up any created key", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const cases: Array<{
+      mode: string;
+      error: RegExp;
+      deletesKey: boolean;
+    }> = [
+      {
+        mode: "missing-access-key-id",
+        error: /did not return an accessKeyId/,
+        deletesKey: false,
+      },
+      {
+        mode: "blank-access-key-id",
+        error: /did not return an accessKeyId/,
+        deletesKey: false,
+      },
+      {
+        mode: "missing-access-key",
+        error: /did not return an accessKeyId/,
+        deletesKey: false,
+      },
+      {
+        mode: "missing-secret-access-key",
+        error: /did not return a secretAccessKey/,
+        deletesKey: true,
+      },
+      {
+        mode: "blank-secret-access-key",
+        error: /did not return a secretAccessKey/,
+        deletesKey: true,
+      },
+    ];
+    for (const { mode, error, deletesKey } of cases) {
+      const result = runHandler(uploadConfig, { lightsailMode: mode });
+      expect(result.status, mode).not.toBe(0);
+      expect(result.summary.ok, mode).toBe(false);
+      const message =
+        isRecord(result.summary) && typeof result.summary.error === "string"
+          ? result.summary.error
+          : "";
+      expect(message, mode).toMatch(error);
+      expect(message, mode).toContain("opencode-lightsail-123456789012");
+      expect(result.records, mode).toEqual([]);
+      expect(
+        result.calls.map((call) => call.call),
+        mode,
+      ).toEqual(
+        deletesKey
+          ? [
+              "ssm:GetParameter",
+              "lightsail:CreateBucketAccessKey",
+              "lightsail:DeleteBucketAccessKey",
+            ]
+          : ["ssm:GetParameter", "lightsail:CreateBucketAccessKey"],
+      );
+      expect(result.stdout, mode).not.toContain(FAKE_SECRET_ACCESS_KEY);
+      expect(result.stderr, mode).not.toContain(FAKE_SECRET_ACCESS_KEY);
+      expect(JSON.stringify(result.summary), mode).not.toContain(
+        FAKE_SECRET_ACCESS_KEY,
+      );
+    }
+  });
+
+  it("fails deployment with cleanup instructions when deleting the ephemeral key fails after a successful upload", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      lightsailMode: "cleanup-fail",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.summary.ok).toBe(false);
+    const error =
+      isRecord(result.summary) && typeof result.summary.error === "string"
+        ? result.summary.error
+        : "";
+    expect(error).toContain("Uploaded the Tailscale setup objects");
+    expect(error).toContain("could not confirm deletion of ephemeral");
+    expect(error).toContain("opencode-lightsail-123456789012");
+    expect(error).toContain(FAKE_ACCESS_KEY_ID);
+    expect(error).toContain(
+      `aws lightsail delete-bucket-access-key --bucket-name "opencode-lightsail-123456789012" --access-key-id "${FAKE_ACCESS_KEY_ID}" --region "eu-west-2"`,
+    );
+    expect(error).toContain("at most two access keys");
+    expect(error).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.records).toHaveLength(2);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
+    expect(result.stderr).toContain(
+      "Failed to delete ephemeral Lightsail bucket access key",
+    );
+    expect(result.stderr).toContain(FAKE_ACCESS_KEY_ID);
+    const cleanupStderr: unknown = JSON.parse(result.stderr.trim());
+    expect(cleanupStderr).toMatchObject({
+      deleteCommand: `aws lightsail delete-bucket-access-key --bucket-name "opencode-lightsail-123456789012" --access-key-id "${FAKE_ACCESS_KEY_ID}" --region "eu-west-2"`,
+    });
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
+  });
+
+  it("does not mask an upload failure when cleanup of the ephemeral key also fails", () => {
+    const uploadConfig = buildTailscaleSetupUploadConfig(tailscaleConfig());
+    const result = runHandler(uploadConfig, {
+      s3FailOn: "setup",
+      lightsailMode: "cleanup-fail",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.summary).toEqual({
+      ok: false,
+      error: "simulated setup upload failure",
+    });
+    expect(result.records).toHaveLength(2);
+    expect(result.calls.map((call) => call.call)).toEqual([
+      "ssm:GetParameter",
+      "lightsail:CreateBucketAccessKey",
+      "s3:PutObject",
+      "s3:PutObject",
+      "lightsail:DeleteBucketAccessKey",
+    ]);
+    expect(result.stderr).toContain(
+      "Failed to delete ephemeral Lightsail bucket access key",
+    );
+    expect(result.stderr).toContain(FAKE_ACCESS_KEY_ID);
+    const cleanupStderr: unknown = JSON.parse(result.stderr.trim());
+    expect(cleanupStderr).toMatchObject({
+      deleteCommand: `aws lightsail delete-bucket-access-key --bucket-name "opencode-lightsail-123456789012" --access-key-id "${FAKE_ACCESS_KEY_ID}" --region "eu-west-2"`,
+    });
+    expect(result.stderr).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(result.stdout).not.toContain(FAKE_SECRET_ACCESS_KEY);
+    expect(JSON.stringify(result.summary)).not.toContain(
+      FAKE_SECRET_ACCESS_KEY,
+    );
   });
 });

@@ -72,7 +72,9 @@ export const buildTailscaleSetupUploadConfig = (
  * package contains no .ts files, so Node.js runs it without type stripping.
  * index.mjs reads sibling config.json, resolves the AWS SDK v3 modules from
  * the runtime NODE_PATH via createRequire, imports ./handler.mjs, and exports
- * index.handler.
+ * index.handler. The handler creates an ephemeral Lightsail bucket access key
+ * for uploads and deletes it in a finally block because Lightsail buckets do
+ * not support IAM-role or bucket-policy writes.
  */
 export const writeTailscaleSetupUploadPackage = (
   directory: string,
@@ -109,14 +111,21 @@ const parameterArn = (
 
 /**
  * Tailscale-only deployment trigger: reads the operator-managed SecureString
- * auth-key parameter with decryption, uploads the auth key object first and
- * the exact rendered setup script second, after the private Backup bucket
- * exists. The function role can only GetParameter the configured parameter and
- * PutObject those two object paths; the default AWS-managed aws/ssm key
- * handles SecureString decryption for IAM principals in the account, so no
- * kms:Decrypt statement or customer-managed KMS key resource is needed.
- * Handler failure fails the stack deployment through the CDK trigger custom
- * resource.
+ * auth-key parameter with decryption, creates an ephemeral Lightsail bucket
+ * access key, uploads the auth key object first and the exact rendered setup
+ * script second, and always deletes the ephemeral key, after the private
+ * Backup bucket exists. Lightsail buckets do not support IAM-role or
+ * bucket-policy object writes, so the function role instead has only
+ * GetParameter on the configured parameter and Create/DeleteBucketAccessKey
+ * on the exact bucket ARN (resolved by CloudFormation GetAtt Arn because
+ * Lightsail bucket ARNs end in a bucket UUID, not the bucket name). S3 uploads
+ * use bounded exponential backoff retry for freshly created Lightsail bucket
+ * access key propagation, so the Lambda and trigger invocation timeout are
+ * 120 seconds to cover the ~42-second retry budget plus cleanup. The default
+ * AWS-managed aws/ssm key handles SecureString decryption for IAM principals in
+ * the account, so no kms:Decrypt statement or customer-managed KMS key
+ * resource is needed. Handler failure fails the stack deployment through the
+ * CDK trigger custom resource.
  */
 export const createTailscaleSetupUploadTrigger = (
   scope: Construct,
@@ -134,17 +143,17 @@ export const createTailscaleSetupUploadTrigger = (
       runtime: Runtime.NODEJS_26_X,
       handler: "index.handler",
       code: Code.fromAsset(assetDirectory),
-      timeout: Duration.seconds(60),
+      timeout: Duration.seconds(120),
       description:
         "Uploads the Tailscale auth key and rendered Tailscale setup script to the private Backup bucket during deployment",
     });
     handler.addToRolePolicy(
       new PolicyStatement({
-        actions: ["s3:PutObject"],
-        resources: [
-          `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.authKeyObject}`,
-          `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.objectKey}`,
+        actions: [
+          "lightsail:CreateBucketAccessKey",
+          "lightsail:DeleteBucketAccessKey",
         ],
+        resources: [bucket.attrBucketArn],
       }),
     );
     handler.addToRolePolicy(

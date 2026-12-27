@@ -249,7 +249,7 @@ const expectTailscaleTriggerResources = (
   );
   expect(triggerProperties.InvocationType).toBe("RequestResponse");
   expect(triggerProperties.ExecuteOnHandlerChange).toBe(true);
-  expect(triggerProperties.Timeout).toBe("60000");
+  expect(triggerProperties.Timeout).toBe("120000");
   const handlerArn = expectJsonObject(
     triggerProperties.HandlerArn,
     "trigger HandlerArn",
@@ -280,6 +280,7 @@ const expectTailscaleTriggerResources = (
   );
   expect(functionProperties.Handler).toBe("index.handler");
   expect(functionProperties.Runtime).toBe("nodejs26.x");
+  expect(functionProperties.Timeout).toBe(120);
   const code = expectJsonObject(functionProperties.Code, "upload handler Code");
   expect(code.ZipFile).toBeUndefined();
   expect(code.InlineCode).toBeUndefined();
@@ -747,7 +748,7 @@ describe("OpenCodeLightsailStack", () => {
     expect(userData).not.toContain("reverse_proxy");
   });
 
-  it("synthesizes a Tailscale deployment trigger after the bucket with scoped upload permissions", () => {
+  it("synthesizes a Tailscale deployment trigger after the bucket with scoped access-key and parameter permissions", () => {
     const context = {
       exposure: "tailscale",
       tailscaleHostname: "box.tail1234.ts.net",
@@ -783,27 +784,33 @@ describe("OpenCodeLightsailStack", () => {
       )
       .map((action) => JSON.stringify(action));
     expect(statementActions).toEqual([
-      JSON.stringify("s3:PutObject"),
+      JSON.stringify([
+        "lightsail:CreateBucketAccessKey",
+        "lightsail:DeleteBucketAccessKey",
+      ]),
       JSON.stringify("ssm:GetParameter"),
     ]);
-    const s3Statement = policyStatementForAction(statements, "s3:PutObject");
-    expect(s3Statement).toMatchObject({
+    const lightsailStatement = policyStatementForAction(
+      statements,
+      "lightsail:CreateBucketAccessKey",
+    );
+    expect(lightsailStatement).toMatchObject({
       Effect: "Allow",
-      Action: "s3:PutObject",
+      Action: [
+        "lightsail:CreateBucketAccessKey",
+        "lightsail:DeleteBucketAccessKey",
+      ],
     });
-    expect(Array.isArray(s3Statement.Resource)).toBe(true);
-    const s3Resources = expectArray(s3Statement.Resource, "s3 resources");
-    expect(s3Resources).toHaveLength(2);
-    const serializedS3Resources = s3Resources.map((entry) =>
-      JSON.stringify(entry),
+    expect(
+      policyStatementForAction(statements, "lightsail:DeleteBucketAccessKey"),
+    ).toBe(lightsailStatement);
+    expect(lightsailStatement.Resource).toEqual({
+      "Fn::GetAtt": [bucketId, "BucketArn"],
+    });
+    expect(JSON.stringify(lightsailStatement.Resource)).not.toContain("*");
+    expect(JSON.stringify(lightsailStatement.Resource)).not.toContain(
+      "opencode-lightsail-123456789012",
     );
-    expect(serializedS3Resources.join("\n")).toContain(
-      ":s3:::opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key",
-    );
-    expect(serializedS3Resources.join("\n")).toContain(
-      ":s3:::opencode-lightsail-123456789012/tailscale/opencode-lightsail/tailscale-setup.sh",
-    );
-    expect(JSON.stringify(s3Statement.Resource)).not.toContain("*");
     const ssmStatement = policyStatementForAction(
       statements,
       "ssm:GetParameter",
@@ -814,11 +821,12 @@ describe("OpenCodeLightsailStack", () => {
     );
     expect(ssmResource).not.toContain("*");
     const serializedPolicy = JSON.stringify(resources.policy);
+    expect(serializedPolicy).not.toContain("s3:");
     expect(serializedPolicy).not.toContain("kms:");
     expect(serializedPolicy).not.toContain("alias/aws/ssm");
-    expect(serializedPolicy).not.toContain("s3:*");
     expect(serializedPolicy).not.toContain("ssm:*");
-    expect(serializedPolicy).not.toContain("s3:DeleteObject");
+    expect(serializedPolicy).not.toContain("lightsail:*");
+    tailscale.resourceCountIs("AWS::S3::BucketPolicy", 0);
     tailscale.resourceCountIs("AWS::KMS::Key", 0);
     tailscale.resourceCountIs("AWS::KMS::Alias", 0);
     expect(resources.functionProperties.Description).toContain(

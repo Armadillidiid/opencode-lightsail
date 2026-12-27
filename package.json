@@ -21,6 +21,7 @@
     "destroy": "cdk destroy"
   },
   "dependencies": {
+    "@aws-sdk/client-lightsail": "^3.1197.0",
     "@aws-sdk/client-s3": "^3.1197.0",
     "@aws-sdk/client-ssm": "^3.1197.0",
     "aws-cdk-lib": "2.279.0",

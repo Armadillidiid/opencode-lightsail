@@ -11,9 +11,10 @@ import { createHandler } from "./handler.mjs";
 const require = createRequire(import.meta.url);
 const S3 = require("@aws-sdk/client-s3");
 const SSM = require("@aws-sdk/client-ssm");
+const Lightsail = require("@aws-sdk/client-lightsail");
 
 const config = JSON.parse(
   readFileSync(new URL("./config.json", import.meta.url), "utf8"),
 );
 
-export const handler = createHandler(config, S3, SSM);
+export const handler = createHandler(config, S3, SSM, Lightsail);

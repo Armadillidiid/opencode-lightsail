@@ -4,7 +4,8 @@ export interface IssueLike {
   readonly input?: unknown;
 }
 
-export const stringError = (key: string): string => `Context "${key}" must be a string`;
+export const stringError = (key: string): string =>
+  `Context "${key}" must be a string`;
 
 export const invalidValue =
   (key: string, expected: string) =>
@@ -19,5 +20,14 @@ export const invalidEnumValue =
 
 export const backupRetentionError = (issue: IssueLike): string =>
   `Context "backupRetentionDays" must be an integer between 1 and ${MAX_BACKUP_RETENTION_DAYS}, got ${
-    typeof issue.input === "string" ? JSON.stringify(issue.input) : String(issue.input)
+    typeof issue.input === "string"
+      ? JSON.stringify(issue.input)
+      : String(issue.input)
+  }`;
+
+export const tailscaleHttpsPortError = (issue: IssueLike): string =>
+  `Context "tailscaleHttpsPort" must be 443, 8443, or 10000, got ${
+    typeof issue.input === "string"
+      ? JSON.stringify(issue.input)
+      : String(issue.input)
   }`;

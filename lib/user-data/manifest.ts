@@ -1,6 +1,9 @@
-import type { TlsMode } from "../config/types.ts";
+import type { ExposureMode, TlsMode } from "../config/types.ts";
 import { DEPLOYMENT } from "../deployment/constants.ts";
-import { COMMON_HELPER_ASSET } from "./constants.ts";
+import {
+  COMMON_HELPER_ASSET,
+  TAILSCALE_SETUP_WRAPPER_ASSET,
+} from "./constants.ts";
 import type { InstalledFile } from "./types.ts";
 
 /**
@@ -49,15 +52,37 @@ export const INSTALLED_FILES: readonly InstalledFile[] = [
     asset: "motd",
     target: "/etc/update-motd.d/99-opencode-lightsail",
     mode: "0755",
+    exposures: ["caddy"],
   },
   {
     asset: "Caddyfile",
     target: DEPLOYMENT.caddyfilePath,
     mode: "0644",
     tlsVariant: { auto: "Caddyfile", http: "Caddyfile.http" },
+    exposures: ["caddy"],
+  },
+  {
+    asset: TAILSCALE_SETUP_WRAPPER_ASSET,
+    target: DEPLOYMENT.tailscaleSetupScriptPath,
+    mode: "0750",
+    exposures: ["tailscale"],
+  },
+  {
+    asset: "motd-tailscale.sh",
+    target: "/etc/update-motd.d/99-opencode-lightsail",
+    mode: "0755",
+    exposures: ["tailscale"],
   },
 ];
 
 /** Returns the TLS-specific asset variant for a manifest entry, or its default asset. */
-export const resolveInstalledAsset = (file: InstalledFile, tlsMode: TlsMode): string =>
-  file.tlsVariant?.[tlsMode] ?? file.asset;
+export const resolveInstalledAsset = (
+  file: InstalledFile,
+  tlsMode: TlsMode,
+): string => file.tlsVariant?.[tlsMode] ?? file.asset;
+
+/** Returns whether a manifest entry is installed for the configured exposure mode. */
+export const isInstalled = (
+  file: InstalledFile,
+  exposure: ExposureMode,
+): boolean => file.exposures === undefined || file.exposures.includes(exposure);

@@ -1,8 +1,13 @@
 import { z } from "zod";
-import { BUCKET_NAME_PATTERN } from "./constants.ts";
+import {
+  BUCKET_NAME_PATTERN,
+  defaultTailscaleAuthKeyParameterName,
+  tailscaleAuthKeyObject,
+  tailscaleSetupScriptObject,
+} from "./constants.ts";
 import { PROJECT, deploymentEnvironmentSchema } from "./environment.ts";
 import { configFields } from "./fields.ts";
-import type { DnsConfig, ResolvedConfig } from "./types.ts";
+import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
 
 /**
  * Context schema and resolved configuration contract.
@@ -12,6 +17,15 @@ import type { DnsConfig, ResolvedConfig } from "./types.ts";
  * backupRetentionDays defaults to 30 and accepts an integer or all-digit string
  * in 1..MAX_BACKUP_RETENTION_DAYS. Invalid values throw context-keyed errors
  * through loadConfig.
+ *
+ * Exposure defaults to caddy; tailscale resolves to an object with hostname,
+ * access (serve/funnel), httpsPort (443/8443/10000), authKeyParameterName,
+ * and per-instance authKeyObject and setupScriptObject. Tailscale requires
+ * tailscaleHostname, and rejects route53 DNS and tlsMode=http. Under caddy,
+ * valid tailscale fields are accepted and ignored while tailscaleAccess=funnel
+ * is rejected; resolved tailscale is explicitly undefined. The auth key
+ * parameter name is public config only; the Parameter Store value is never
+ * read at synthesis time.
  *
  * Derivation: account and region come from the parsed CDK environment.
  * availabilityZone defaults to `<region>a` and is validated against the
@@ -59,6 +73,45 @@ export const configSchema = z
       });
     }
 
+    if (
+      value.exposure === "tailscale" &&
+      value.tailscaleHostname === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tailscaleHostname"],
+        message:
+          'Context "tailscaleHostname" is required when exposure is "tailscale"',
+      });
+    }
+
+    if (value.exposure === "caddy" && value.tailscaleAccess === "funnel") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tailscaleAccess"],
+        message:
+          'Context "tailscaleAccess" must be "serve" when exposure is "caddy"',
+      });
+    }
+
+    if (value.exposure === "tailscale" && value.dnsMode === "route53") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["dnsMode"],
+        message:
+          'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
+      });
+    }
+
+    if (value.exposure === "tailscale" && value.tlsMode === "http") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tlsMode"],
+        message:
+          'Context "tlsMode": "http" is only supported when exposure is "caddy"',
+      });
+    }
+
     if (value.bucketName !== undefined) return;
     const bucketName = deriveBucketName(value.environment.account, undefined);
     if (!BUCKET_NAME_PATTERN.test(bucketName)) {
@@ -75,6 +128,20 @@ export const configSchema = z
         ? { mode: "route53", hostedZoneId: value.hostedZoneId }
         : { mode: "manual" };
 
+    const tailscale: TailscaleConfig | undefined =
+      value.exposure === "tailscale" && value.tailscaleHostname !== undefined
+        ? {
+            hostname: value.tailscaleHostname,
+            access: value.tailscaleAccess,
+            httpsPort: value.tailscaleHttpsPort,
+            authKeyParameterName:
+              value.tailscaleAuthKeyParameterName ??
+              defaultTailscaleAuthKeyParameterName(value.instanceName),
+            authKeyObject: tailscaleAuthKeyObject(value.instanceName),
+            setupScriptObject: tailscaleSetupScriptObject(value.instanceName),
+          }
+        : undefined;
+
     return {
       hostname: value.hostname,
       instanceName: value.instanceName,
@@ -89,5 +156,7 @@ export const configSchema = z
       recordName: value.recordName ?? value.hostname,
       bucketName: deriveBucketName(value.environment.account, value.bucketName),
       backupRetentionDays: value.backupRetentionDays,
+      exposure: value.exposure,
+      tailscale,
     };
   });

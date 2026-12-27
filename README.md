@@ -1,15 +1,14 @@
 # OpenCode on AWS Lightsail
 
-CDK stack to deploy a persistent [OpenCode](https://opencode.ai) server on one AWS Lightsail instance. Browser and terminal clients connect over HTTPS while sessions, tools, and shell commands keep running on the instance.
+This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one AWS Lightsail instance. Browser and terminal clients connect over HTTPS. Sessions, tools, and shell commands keep running on the instance.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  B["Browser"] -->|"HTTPS + WebSocket"| C["Caddy"]
-  T["Local TUI"] -->|"HTTPS"| C
+  B["Browser / Local TUI"] -->|"HTTPS + WebSocket"| E["Caddy (default) or Tailscale Serve / Funnel"]
   subgraph LS["Lightsail instance"]
-    C --> OC["OpenCode server"]
+    E --> OC["OpenCode server"]
     OC --> DB[("SQLite")]
     OC --> BK["backups/"]
   end
@@ -17,137 +16,142 @@ flowchart LR
   SNAP["Daily snapshot"] -.-> DB
 ```
 
-Caddy is the public application entry point. It terminates TLS, redirects HTTP to HTTPS, and proxies WebSocket and SSE traffic to OpenCode on `127.0.0.1:49374`.
+OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. See [Architecture](docs/architecture.md) for the stack layout and trust boundaries.
+
+## Exposure modes
+
+**Tailscale Serve is the recommended mode.** It keeps OpenCode on your tailnet and opens no public port 80 or 443. Inbound TCP is SSH 22 only. Access requires a tailnet grant or ACL, plus OpenCode authentication.
+
+Use **Tailscale Funnel** only when you need public access. It exposes fewer host ports and hides the instance origin compared with Caddy, but anyone with the URL can reach OpenCode. Tailnet grants do not protect Funnel. Tailscale advises against Funnel for sensitive data.
+
+**Caddy** is the default when you omit `exposure`. It is a supported fallback that serves public HTTPS on ports 80 and 443.
+
+| Mode                                           | Entry point              | Inbound TCP |
+| ---------------------------------------------- | ------------------------ | ----------- |
+| `exposure=tailscale`, `tailscaleAccess=serve`  | Tailscale Serve, tailnet | 22 only     |
+| `exposure=tailscale`, `tailscaleAccess=funnel` | Tailscale Funnel, public | 22 only     |
+| `exposure=caddy`, default                     | Caddy, public            | 22, 80, 443 |
 
 ## Requirements
 
-- Node.js 24 and pnpm 11.
-- AWS CLI v2 with credentials for the target AWS account.
-- AWS CDK bootstrapped in the target account and region.
-- A DNS zone for `hostname`.
+- Node.js 24, pnpm 11, AWS CLI v2, and credentials for the target account.
+- AWS CDK bootstrapped in the target account and region. `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION` select them. The region defaults to `eu-west-2`. See [before you deploy](docs/runbook.md#before-you-deploy).
+- A DNS zone for `hostname` in Caddy mode, or the Tailscale prerequisites below.
 
-## Deploy
+## Deploy Tailscale Serve
 
-Every setting has a default. The [configuration reference](docs/runbook.md#configuration-reference) lists all context keys and deploy modes. A fresh deployment creates the Lightsail stack, the instance, and the retained private bucket.
+In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:opencode-lightsail` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
 
-### 1. Install dependencies and deploy
-
-Set `hostname` to your domain.
+Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/opencode-lightsail/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
 
 ```bash
+chmod 0600 tailscale-auth.key
+aws ssm put-parameter \
+  --name /opencode-lightsail/<InstanceName>/tailscale-auth-key \
+  --type SecureString --value file://tailscale-auth.key --region <region>
+
 pnpm install
+pnpm deploy --profile <profile> \
+  -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net
+```
+
+`tailscaleHostname` is a lowercase MagicDNS FQDN such as `box.tail1234.ts.net`. `tailscaleAccess` defaults to `serve`. Tailscale mode rejects `dnsMode=route53` and `tlsMode=http`.
+
+During deployment, a Tailscale-only trigger reads the SecureString and uploads the auth key and the rendered setup script to the private bucket. Bootstrap then runs the loader's `apply`. Fresh deployments need no manual S3 upload or SSH `apply`.
+
+The loader at `/opt/opencode/bin/tailscale-setup.sh` downloads the setup script, verifies its SHA-256, and runs it. The setup script removes the bucket auth-key object only after enrollment succeeds and the node passes its identity checks. If setup does not complete, the MOTD prints `Tailscale Serve not configured` with recovery steps. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for trigger behavior, policy examples, verification, rotation, and cleanup.
+
+If you change only the SecureString value, the trigger does not rerun. Overwrite the bucket auth-key object manually, or change a trigger input such as `tailscaleAuthKeyParameterName`, then redeploy and run `apply --reauth`. See the runbook for the rotation steps.
+
+Changing `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, or other configuration that renders user data updates `UserData` and `Networking.Ports` in place. CloudFormation keeps the instance, static IP, root disk, Workspace, local backups, and Tailscale node state. CloudFormation does not rerun cloud-init or bootstrap. The running instance keeps its old loader, bootstrap, and firewall or service state until you sync the newly rendered files and run the loader, or replace the instance. A fresh or replaced instance runs the new bootstrap automatically. See [existing-instance updates](docs/runbook.md#update-an-existing-instance-after-a-config-change).
+
+The standalone render command is available for offline inspection. Deployment does not need it.
+
+```bash
+CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
+  pnpm render:tailscale-setup \
+  -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
+  > tailscale-setup.rendered.sh
+```
+
+The loader rejects a stale or wrong-context script when the hash does not match. Open `OpenCodeUrl` from a granted tailnet device. Only TCP 22 should be open.
+
+## Deploy Tailscale Funnel
+
+**Funnel is public.** Anyone with the URL can reach OpenCode, and tailnet grants do not protect it. Funnel requires the `funnel` node attribute and admin enablement. It supports ports `443`, `8443`, and `10000`.
+
+```bash
+pnpm deploy --profile <profile> \
+  -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
+  -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
+```
+
+Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in the deploy command. The deployment trigger uploads the auth key and the Funnel setup script. Fresh deployments need no manual upload or SSH `apply`.
+
+## Deploy Caddy
+
+Omit `exposure` to use Caddy, the default.
+
+```bash
 pnpm deploy --profile <profile> -c hostname=<your-domain>
 ```
 
-### 2. Point DNS at the static IP
-
-Read the stack outputs. The deploy prints `PublicIp`, `Hostname`, `InstanceName`, `OpenCodeUrl`, and `BucketName`.
-
-In the default `manual` DNS mode, create an `A` record for `Hostname` that points to `PublicIp`. For Cloudflare, keep the record DNS-only (grey cloud). Caddy needs port 80 for Let's Encrypt HTTP-01 validation.
-
-With `dnsMode=route53`, CDK creates the `A` record in your hosted zone. With `tlsMode=http`, the stack serves plain HTTP on port 80 without TLS or hostname validation. Use `tlsMode=http` only for no-domain testing or trusted networks.
-
-### 3. Verify HTTPS
-
-Caddy obtains a certificate after DNS resolves to the static IP. Bootstrap must finish before the server is healthy.
-
-```bash
-curl -I http://<Hostname>
-curl -I https://<Hostname>
-```
-
-The HTTP request redirects to HTTPS. The HTTPS request returns a valid certificate response. Bootstrap logs are at `/var/log/opencode-bootstrap.log` on the instance.
+Point DNS at `PublicIp` with an `A` record. For Cloudflare, use DNS only. Caddy obtains HTTPS certificates after DNS resolves. Use `dnsMode=route53` with `hostedZoneId` to create the record in Route 53. Use `tlsMode=http` only for plain HTTP testing. See [DNS and TLS modes](docs/runbook.md#dns-and-tls-modes-caddy-exposure-only).
 
 ## First login
 
-Connect over SSH:
-
 ```bash
-ssh -i ~/.ssh/LightsailDefaultKey-eu-west-2.pem ubuntu@<PublicIp>
-```
-
-The login prints the MOTD with the OpenCode URL, server password, service status, workspace path, pairing command, and TUI command.
-
-Read the server password:
-
-```bash
+ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp>
 sudo cat /opt/opencode/secrets.env
 ```
 
-Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`.
+Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`. The MOTD shows the URL, status, workspace, and pairing commands. In Tailscale mode, it shows recovery steps until Serve or Funnel is configured and verified.
 
 ## Connect clients
 
-See the [OpenCode web docs](https://opencode.ai/docs/cli/web/).
+Open `OpenCodeUrl` in a browser. To create a pairing link or connect a local TUI:
+
+```bash
+opencode pair --url <OpenCodeUrl>
+OPENCODE_PASSWORD='<password>' opencode --server <OpenCodeUrl>
+```
+
+See [connect and inspect](docs/runbook.md#connect-and-inspect) and the [OpenCode web docs](https://opencode.ai/docs/cli/web/).
 
 ## Update OpenCode
-
-Run the update script on the instance as root. Without an argument, it installs the latest release. With an argument, it installs that version:
 
 ```bash
 sudo /opt/opencode/bin/update.sh
 sudo /opt/opencode/bin/update.sh 2.6.4
 ```
 
-Alternatively, you can update OpenCode in-app from the context menu.
+Without an argument, the script installs the latest release. The update restarts only `opencode.service`. Caddy or Tailscale keeps proxying the loopback server.
 
 ## Teardown
-
-To destroy the stack:
 
 ```bash
 pnpm destroy --profile <profile>
 ```
 
-The private bucket stays retained and continues to bill until you explicitly delete it. To delete the bucket permanently:
+The stack retains the private bucket, which keeps billing until you delete it. See [teardown and redeploy](docs/runbook.md#teardown-and-redeploy) for bucket deletion and Tailscale cleanup.
 
-```bash
-aws s3 rm s3://<BucketName> --recursive --region eu-west-2
-aws lightsail delete-bucket --bucket-name <BucketName> --force-delete --region eu-west-2
-```
+## Configuration
 
-## Configuration reference
-
-Every setting has a default. Override any key with `-c key=value`.
-
-| Key                   | Default                        | Purpose                                                                                   |
-| --------------------- | ------------------------------ | ----------------------------------------------------------------------------------------- |
-| `hostname`            | `opencode.example.com`         | Public FQDN without scheme.                                                               |
-| `instanceName`        | `opencode-lightsail`           | Lightsail resource name prefix.                                                           |
-| `bundleId`            | `medium_3_0`                   | Instance size. Changing it replaces the instance.                                         |
-| `blueprintId`         | `ubuntu_24_04`                 | OS image. Changing it replaces the instance.                                              |
-| `availabilityZone`    | `<region>a`                    | Availability zone in the resolved region.                                                 |
-| `opencodeVersion`     | `2.6.4`                        | Pinned OpenCode version installed at first boot.                                          |
-| `dnsMode`             | `manual`                       | `manual` creates no DNS resources. `route53` creates an A record.                         |
-| `tlsMode`             | `auto`                         | `auto` enables Caddy automatic HTTPS for `hostname`. `http` serves plain HTTP on port 80. |
-| `hostedZoneId`        | none                           | Required when `dnsMode=route53`. Route 53 hosted zone ID.                                 |
-| `recordName`          | `<hostname>`                   | Optional Route 53 record FQDN. Used only in `route53` mode.                               |
-| `bucketName`          | `opencode-lightsail-<account>` | Private retained bucket in `OpenCodeLightsail`; independent of `instanceName`.            |
-| `backupRetentionDays` | `30`                           | Days to keep local and bucket backups. Accepts an integer from 1 to 3650.                 |
+Override defaults with `-c key=value`. Common keys are `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, the optional `tailscaleAuthKeyParameterName`, and `hostname`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation.
 
 ## Cost breakdown
+
+Tailscale is billed separately.
 
 | Resource           | Default configuration                                           | USD / month |
 | ------------------ | --------------------------------------------------------------- | ----------- |
 | Lightsail instance | `medium_3_0`: 2 vCPU, 4 GB RAM, 80 GB SSD, 4 TB transfer        | $24         |
 | Lightsail bucket   | `small_1_0`: 5 GB storage, 25 GB transfer, private and retained | $1          |
 | Static IP          | One IPv4                                                        | $0          |
-| AutoSnapshots      | Daily x 7-day window                                            | ~$0         |
+| AutoSnapshots      | Daily snapshot with a 7-day window                              | ~$0         |
 | **Total**          |                                                                 | **$25+**    |
 
-See [Lightsail pricing page](https://aws.amazon.com/lightsail/pricing/).
-
-## FAQ: How do I redeploy with sessions retained?
-
-Import the retained bucket into the new stack before deploying. If the Lightsail stack already exists, use `pnpm cdk import` instead of `--import-existing-resources`.
-
-```bash
-pnpm cdk deploy --import-existing-resources --profile <profile>
-pnpm deploy --profile <profile> -c hostname=<your-domain>
-pnpm diff --profile <profile>
-```
-
-Then restore OpenCode sessions and configuration manually from the bucket backups with [Restore state from bucket backups](docs/runbook.md#restore-state-from-bucket-backups).
+See [Lightsail pricing](https://aws.amazon.com/lightsail/pricing/).
 
 ## Documentation
 

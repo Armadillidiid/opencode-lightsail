@@ -1,4 +1,7 @@
 export const BOOTSTRAP_ASSET = "bootstrap.sh";
+export const TAILSCALE_BOOTSTRAP_ASSET = "bootstrap-tailscale.sh";
+export const TAILSCALE_SETUP_SCRIPT_ASSET = "tailscale-setup.sh";
+export const TAILSCALE_SETUP_WRAPPER_ASSET = "tailscale-setup-wrapper.sh";
 export const COMMON_HELPER_ASSET = "opencode-common.sh";
 /** Placeholder comment in bootstrap.sh replaced with opencode-common.sh source. */
 export const COMMON_HELPERS_PLACEHOLDER = "# __COMMON_HELPERS__";

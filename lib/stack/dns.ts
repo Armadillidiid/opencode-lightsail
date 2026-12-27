@@ -17,7 +17,11 @@ export const createDnsRecord = (
   recordName: string,
   staticIp: CfnStaticIp,
 ): ARecord => {
-  const zone = HostedZone.fromHostedZoneId(scope, "HostedZone", dns.hostedZoneId);
+  const zone = HostedZone.fromHostedZoneId(
+    scope,
+    "HostedZone",
+    dns.hostedZoneId,
+  );
   const record = new ARecord(scope, "DnsRecord", {
     zone,
     recordName: `${recordName}.`,

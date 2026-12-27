@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { DEPLOYMENT } from "../../lib/deployment/constants.ts";
-import { INSTALLED_FILES } from "../../lib/user-data/manifest.ts";
+import {
+  INSTALLED_FILES,
+  isInstalled,
+  resolveInstalledAsset,
+} from "../../lib/user-data/manifest.ts";
 import { extractInstalledFile, readAsset, renderFixture } from "../helpers.ts";
 
 describe("deployment constants", () => {
@@ -17,6 +21,9 @@ describe("deployment constants", () => {
       secretsPath: "/opt/opencode/secrets.env",
       commonScriptPath: "/opt/opencode/bin/opencode-common.sh",
       caddyfilePath: "/etc/caddy/Caddyfile",
+      tailscaleSetupScriptPath: "/opt/opencode/bin/tailscale-setup.sh",
+      tailscaleServeStatePath: "/opt/opencode/tailscale-serve.state",
+      tailscaleLockPath: "/run/opencode-tailscale.lock",
       configDir: "/home/ubuntu/.config/opencode",
       dbPath: "/home/ubuntu/.local/share/opencode/opencode.db",
     });
@@ -47,13 +54,70 @@ describe("deployment constants", () => {
       asset: "motd",
       target: "/etc/update-motd.d/99-opencode-lightsail",
       mode: "0755",
+      exposures: ["caddy"],
     });
     expect(INSTALLED_FILES).toContainEqual({
       asset: "Caddyfile",
       target: DEPLOYMENT.caddyfilePath,
       mode: "0644",
       tlsVariant: { auto: "Caddyfile", http: "Caddyfile.http" },
+      exposures: ["caddy"],
     });
+    expect(INSTALLED_FILES).toContainEqual({
+      asset: "tailscale-setup-wrapper.sh",
+      target: DEPLOYMENT.tailscaleSetupScriptPath,
+      mode: "0750",
+      exposures: ["tailscale"],
+    });
+    expect(INSTALLED_FILES).toContainEqual({
+      asset: "motd-tailscale.sh",
+      target: "/etc/update-motd.d/99-opencode-lightsail",
+      mode: "0755",
+      exposures: ["tailscale"],
+    });
+  });
+
+  it("filters exposure-tagged manifest entries and resolves Caddy TLS variants", () => {
+    const caddy = INSTALLED_FILES.filter((file) => isInstalled(file, "caddy"));
+    const tailscale = INSTALLED_FILES.filter((file) =>
+      isInstalled(file, "tailscale"),
+    );
+    const caddyAssets = caddy.map((file) => file.asset);
+    const tailscaleAssets = tailscale.map((file) => file.asset);
+    expect(caddyAssets).toContain("motd");
+    expect(caddyAssets).toContain("Caddyfile");
+    expect(caddyAssets).not.toContain("tailscale-setup-wrapper.sh");
+    expect(caddyAssets).not.toContain("tailscale-setup.sh");
+    expect(caddyAssets).not.toContain("motd-tailscale.sh");
+    expect(tailscaleAssets).toContain("tailscale-setup-wrapper.sh");
+    expect(tailscaleAssets).not.toContain("tailscale-setup.sh");
+    expect(tailscaleAssets).toContain("motd-tailscale.sh");
+    expect(tailscaleAssets).not.toContain("motd");
+    expect(tailscaleAssets).not.toContain("Caddyfile");
+    expect(tailscaleAssets).toContain("opencode-common.sh");
+    expect(tailscaleAssets).toContain("fetch-secrets.sh");
+    expect(tailscaleAssets).toContain("update.sh");
+    expect(tailscaleAssets).toContain("backup-sync.sh");
+    expect(resolveInstalledAsset(caddy[0], "auto")).toBe(caddy[0].asset);
+    const caddyfile = caddy.find((file) => file.asset === "Caddyfile");
+    if (!caddyfile) throw new Error("Expected Caddyfile manifest entry");
+    expect(resolveInstalledAsset(caddyfile, "auto")).toBe("Caddyfile");
+    expect(resolveInstalledAsset(caddyfile, "http")).toBe("Caddyfile.http");
+  });
+
+  it("installs exactly one MOTD target per exposure", () => {
+    const target = "/etc/update-motd.d/99-opencode-lightsail";
+    for (const [exposure, asset] of [
+      ["caddy", "motd"],
+      ["tailscale", "motd-tailscale.sh"],
+    ] as const) {
+      const matches = INSTALLED_FILES.filter(
+        (file) => isInstalled(file, exposure) && file.target === target,
+      );
+      expect(matches).toHaveLength(1);
+      expect(matches[0].asset).toBe(asset);
+      expect(matches[0].mode).toBe("0755");
+    }
   });
 
   it("keeps deployment literals as tokens in rendered assets", () => {
@@ -69,6 +133,10 @@ describe("deployment constants", () => {
       "motd",
       "Caddyfile",
       "Caddyfile.http",
+      "bootstrap-tailscale.sh",
+      "motd-tailscale.sh",
+      "tailscale-setup.sh",
+      "tailscale-setup-wrapper.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(String(DEPLOYMENT.port));
@@ -78,6 +146,55 @@ describe("deployment constants", () => {
     expect(readAsset("Caddyfile")).toContain("__OPENCODE_PORT__");
     expect(readAsset("opencode-common.sh")).toContain("__OPENCODE_PORT__");
     expect(readAsset("bootstrap.sh")).toContain("__COMMON_HELPERS__");
+    expect(readAsset("bootstrap-tailscale.sh")).toContain(
+      "__TAILSCALE_HOSTNAME__",
+    );
+    expect(readAsset("bootstrap-tailscale.sh")).not.toContain("__HOSTNAME__");
+    expect(readAsset("bootstrap-tailscale.sh")).toContain(
+      "__TAILSCALE_SETUP_SCRIPT__ apply",
+    );
+    expect(readAsset("bootstrap-tailscale.sh")).not.toMatch(/caddy/i);
+    expect(readAsset("motd-tailscale.sh")).toContain(
+      "__TAILSCALE_SETUP_SCRIPT__",
+    );
+    expect(readAsset("motd-tailscale.sh")).toContain(
+      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
+    );
+    expect(readAsset("motd-tailscale.sh")).not.toMatch(/caddy/i);
+    for (const asset of [
+      "bootstrap-tailscale.sh",
+      "motd-tailscale.sh",
+      "tailscale-setup.sh",
+      "tailscale-setup-wrapper.sh",
+    ]) {
+      const content = readAsset(asset);
+      expect(content).not.toContain(DEPLOYMENT.tailscaleSetupScriptPath);
+      expect(content).not.toContain(DEPLOYMENT.tailscaleServeStatePath);
+      expect(content).not.toContain(DEPLOYMENT.tailscaleLockPath);
+    }
+    for (const token of [
+      "__BUCKET__",
+      "__REGION__",
+      "__OPENCODE_PORT__",
+      "__TAILSCALE_HOSTNAME__",
+      "__TAILSCALE_ACCESS__",
+      "__TAILSCALE_HTTPS_PORT__",
+      "__TAILSCALE_AUTH_KEY_OBJECT__",
+      "__TAILSCALE_SERVE_STATE_PATH__",
+      "__TAILSCALE_LOCK_PATH__",
+    ]) {
+      expect(readAsset("tailscale-setup.sh")).toContain(token);
+    }
+    for (const token of [
+      "__BUCKET__",
+      "__REGION__",
+      "__TAILSCALE_AUTH_KEY_OBJECT__",
+      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
+      "__TAILSCALE_SETUP_SCRIPT_SHA256__",
+      "__TAILSCALE_SETUP_SCRIPT__",
+    ]) {
+      expect(readAsset("tailscale-setup-wrapper.sh")).toContain(token);
+    }
   });
 
   it("renders the shared deployment values into installed files", () => {
@@ -88,7 +205,9 @@ describe("deployment constants", () => {
       `HEALTH_URL="http://127.0.0.1:${DEPLOYMENT.port}/api/info"`,
     );
     expect(script).toContain(`WorkingDirectory=${DEPLOYMENT.workspace}`);
-    expect(script).toContain(`ExecStart=${DEPLOYMENT.opencodeBin} serve --service`);
+    expect(script).toContain(
+      `ExecStart=${DEPLOYMENT.opencodeBin} serve --service`,
+    );
     expect(script).toContain(`ExecStart=${DEPLOYMENT.binDir}/fetch-secrets.sh`);
     expect(script).toContain(`source ${DEPLOYMENT.commonScriptPath}`);
   });

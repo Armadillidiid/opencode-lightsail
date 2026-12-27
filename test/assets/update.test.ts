@@ -41,7 +41,9 @@ describe("update.sh", () => {
     expect(update).toContain("opencode_version");
     expect(helper).toContain("--version");
     expect(update).toContain('expected_version="${TARGET_VERSION#v}"');
-    expect(update).toContain('if [ "${updated_version}" != "${expected_version}" ]');
+    expect(update).toContain(
+      'if [ "${updated_version}" != "${expected_version}" ]',
+    );
   });
 
   it("runs opencode upgrade as ubuntu with HOME and PATH set", () => {
@@ -50,7 +52,9 @@ describe("update.sh", () => {
     expect(helper).toContain(
       `PATH="${DEPLOYMENT.opencodeInstallBinDir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"`,
     );
-    expect(update).toContain('log "upgrading OpenCode as ${OPENCODE_USER} (HOME=${OPENCODE_HOME})"');
+    expect(update).toContain(
+      'log "upgrading OpenCode as ${OPENCODE_USER} (HOME=${OPENCODE_HOME})"',
+    );
     expect(update).toContain('as_ubuntu "${OPENCODE_BIN}" upgrade');
     expect(update).not.toContain("--method");
   });
@@ -58,10 +62,12 @@ describe("update.sh", () => {
   it("reads the service password from the fetched secrets file without embedding it", () => {
     expect(update).toContain(`SECRETS_FILE="${DEPLOYMENT.secretsPath}"`);
     expect(update).toContain(DEPLOYMENT.secretsPath);
-    expect(update).toContain('OPENCODE_PASSWORD="$(read_opencode_password "${SECRETS_FILE}")"');
+    expect(update).toContain(
+      'OPENCODE_PASSWORD="$(read_opencode_password "${SECRETS_FILE}")"',
+    );
     expect(update).toContain('[ -n "${OPENCODE_PASSWORD}" ]');
     expect(helper).toContain(
-      "awk '/^OPENCODE_PASSWORD=/{sub(/^OPENCODE_PASSWORD=/, \"\"); print; exit}' \"${file}\"",
+      'awk \'/^OPENCODE_PASSWORD=/{sub(/^OPENCODE_PASSWORD=/, ""); print; exit}\' "${file}"',
     );
     expect(update).not.toMatch(/OPENCODE_PASSWORD=[0-9a-f]{16,}/);
     expect(update).not.toContain('echo "${OPENCODE_PASSWORD}"');
@@ -85,7 +91,9 @@ describe("update.sh", () => {
   });
 
   it("reports errors and helpful logs without leaving the operator guessing", () => {
-    expect(update).toContain("journalctl -u opencode.service -n 100 --no-pager");
+    expect(update).toContain(
+      "journalctl -u opencode.service -n 100 --no-pager",
+    );
     expect(update).toContain("sudo systemctl status opencode-secrets.service");
     expect(update).toContain("opencode upgrade failed");
     expect(update).toContain("did not become healthy");

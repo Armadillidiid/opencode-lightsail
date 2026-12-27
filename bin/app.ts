@@ -9,5 +9,6 @@ const config = loadConfig((key) => app.node.tryGetContext(key));
 new OpenCodeLightsailStack(app, "OpenCodeLightsail", {
   config,
   env: { ...envConfig[ENVIRONMENT.PRODUCTION].env },
-  description: "OpenCode server on one Lightsail instance: static IP, snapshots",
+  description:
+    "OpenCode server on one Lightsail instance: static IP, snapshots",
 });

@@ -15,7 +15,10 @@ export const ENVIRONMENT = {
 } as const;
 
 export type EnvironmentName = (typeof ENVIRONMENT)[keyof typeof ENVIRONMENT];
-export type DeployedEnvironment = Exclude<EnvironmentName, typeof ENVIRONMENT.SHARED>;
+export type DeployedEnvironment = Exclude<
+  EnvironmentName,
+  typeof ENVIRONMENT.SHARED
+>;
 
 export const SHARED_DOMAIN = "example.com";
 

@@ -189,8 +189,8 @@ describe("tailscale-setup.sh static contract", () => {
     expect(setup).toContain("shred -u");
     expect(setup).toContain("command -v shred");
     expect(setup).toContain("trap cleanup EXIT");
-    expect(setup).toContain(
-      'if [ "$reauth" = 0 ]&&[ "$st" = Running ]; then verify_node; else fetch_auth_key;',
+    expect(setup).toMatch(
+      /if \[ "\$reauth" = 0 \] && \[ "\$backend_state" = Running \]; then\s+verify_node\s+else\s+fetch_auth_key/,
     );
     expect(setup).not.toMatch(
       /(?:echo|printf|cat)[^\n]*(?:\$k\b|\$KEY_FILE\b)/,
@@ -227,15 +227,18 @@ describe("tailscale-setup.sh static contract", () => {
     expect(setup).toContain("handler_is_exact");
     expect(setup).toContain("state_matches_desired");
     expect(setup).toContain("classify_remove_state");
-    expect(setup).toContain(
-      'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi',
+    expect(setup).toMatch(
+      /if \[\[ "\$\{BASH_SOURCE\[0\]\}" == "\$0" \]\]; then\s+main "\$@"\s+fi/,
     );
-    const mainLine =
-      setup.split("\n").find((line) => line.startsWith("main()")) ?? "";
-    expect(mainLine).toContain('[ "$c" = status ]');
-    expect(mainLine).toContain('cat "$S" 2>/dev/null||true');
-    expect(mainLine.indexOf('[ "$c" = status ]')).toBeLessThan(
-      mainLine.indexOf("acquire_lock"),
+    const mainStart = setup.indexOf("main() {");
+    const mainEnd = setup.indexOf('\nif [[ "${BASH_SOURCE[0]}"', mainStart);
+    expect(mainStart).toBeGreaterThanOrEqual(0);
+    expect(mainEnd).toBeGreaterThan(mainStart);
+    const mainBody = setup.slice(mainStart, mainEnd);
+    expect(mainBody).toContain('[ "$c" = status ]');
+    expect(mainBody).toContain('cat "$S" 2>/dev/null || true');
+    expect(mainBody.indexOf('[ "$c" = status ]')).toBeLessThan(
+      mainBody.indexOf("acquire_lock"),
     );
     expect(setup).toContain("umask 077");
     expect(setup).not.toContain("systemctl stop tailscaled");

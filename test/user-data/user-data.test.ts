@@ -543,9 +543,9 @@ describe("user data rendering invariants", () => {
     expect(script).toContain("host=box.tail1234.ts.net");
     expect(script).toContain('B="opencode-lightsail-123456789012"');
     expect(script).toContain('R="eu-west-2"');
-    expect(script).toContain('H="box.tail1234.ts.net"');
-    expect(script).toContain('A="serve"');
-    expect(script).toContain('P="443"');
+    expect(script).toContain('HOST="box.tail1234.ts.net"');
+    expect(script).toContain('ACCESS="serve"');
+    expect(script).toContain('PORT="443"');
     expect(script).not.toContain("/etc/caddy/Caddyfile");
     expect(script).not.toMatch(/caddy/i);
     expect(script).not.toContain("caddy.service");
@@ -563,17 +563,20 @@ describe("user data rendering invariants", () => {
     expect(setup).toContain('bash "$P" "$@"');
     expect(setup).not.toContain("fetch_auth_key");
     expect(setup).not.toContain("classify_live_state");
-    expect(motd).toContain('[ -f "$S" ]&&[ ! -L "$S" ]&&[ -O "$S" ]');
+    expect(motd).toContain(
+      '[ -f "${STATE}" ] && [ ! -L "${STATE}" ] && [ -O "${STATE}" ]',
+    );
     expect(motd).toContain("timeout 3 tailscale serve status --json");
     expect(motd).toContain("Tailscale Serve not configured");
     expect(motd).not.toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
+    expect(motd).toContain('AUTH_OBJ="tailscale/opencode-lightsail/auth-key"');
     expect(motd).toContain(
-      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
+      'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
+    expect(motd).toContain('SETUP="/opt/opencode/bin/tailscale-setup.sh"');
     expect(motd).toContain(
-      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+      "aws s3 cp tailscale-setup.rendered.sh s3://%s/%s --region %s",
     );
-    expect(motd).toContain('W="/opt/opencode/bin/tailscale-setup.sh"');
     expect(motd).toContain("sudo %s apply");
     expect(motd).not.toMatch(/caddy/i);
     expect(bootstrap).toContain("host=box.tail1234.ts.net");

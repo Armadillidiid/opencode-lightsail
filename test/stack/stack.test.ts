@@ -599,19 +599,20 @@ describe("OpenCodeLightsailStack", () => {
     const userData = decodeUserData(rawUserData);
     expect(userData).not.toContain("tskey-auth-SENTINEL");
     expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
-    expect(userData).toContain('H="box.tail1234.ts.net"');
-    expect(userData).toContain('A="serve"');
-    expect(userData).toContain('P="443"');
+    expect(userData).toContain('HOST="box.tail1234.ts.net"');
+    expect(userData).toContain('ACCESS="serve"');
+    expect(userData).toContain('PORT="443"');
     expect(userData).toContain(
       'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
     expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
     expect(userData).toContain('SHA="' + setupScriptSha256 + '"');
+    expect(userData).toContain('U="s3://$B/$K"');
     expect(userData).toContain(
-      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
+      'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
     expect(userData).toContain(
-      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+      'AUTH_OBJ="tailscale/opencode-lightsail/auth-key"',
     );
     expect(userData).toContain("host=box.tail1234.ts.net");
     expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
@@ -659,20 +660,21 @@ describe("OpenCodeLightsailStack", () => {
     const userData = decodeUserData(rawUserData);
     expect(userData).not.toContain("tskey-auth-SENTINEL");
     expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
-    expect(userData).toContain('H="box.tail1234.ts.net"');
-    expect(userData).toContain('A="funnel"');
-    expect(userData).toContain('P="8443"');
+    expect(userData).toContain('HOST="box.tail1234.ts.net"');
+    expect(userData).toContain('ACCESS="funnel"');
+    expect(userData).toContain('PORT="8443"');
     expect(userData).toContain(
       'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
     expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
     expect(userData).toMatch(/SHA="[0-9a-f]{64}"/);
     expect(userData).not.toContain('SHA="' + setupScriptSha256 + '"');
+    expect(userData).toContain('U="s3://$B/$K"');
     expect(userData).toContain(
-      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+      'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
     expect(userData).toContain(
-      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
+      'AUTH_OBJ="tailscale/opencode-lightsail/auth-key"',
     );
     expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
     expect(userData).not.toContain("fetch_auth_key");
@@ -712,11 +714,12 @@ describe("OpenCodeLightsailStack", () => {
         `K="tailscale/${instanceName}/tailscale-setup.sh"`,
       );
       expect(userData).toContain(`AK="tailscale/${instanceName}/auth-key"`);
+      expect(userData).toContain('U="s3://$B/$K"');
       expect(userData).toContain(
-        'SU="s3://${B}/tailscale/' + instanceName + '/tailscale-setup.sh"',
+        `SETUP_OBJ="tailscale/${instanceName}/tailscale-setup.sh"`,
       );
       expect(userData).toContain(
-        'U="s3://${B}/tailscale/' + instanceName + '/auth-key"',
+        `AUTH_OBJ="tailscale/${instanceName}/auth-key"`,
       );
     }
   });

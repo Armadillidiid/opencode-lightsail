@@ -185,23 +185,53 @@ describe("tailscale motd", () => {
   const motd = extractInstalledFile(script, MOTD_TARGET);
 
   it("reads the state file and live serve status only when visibility matches", () => {
-    expect(motd).toContain('H="box.tail1234.ts.net"');
-    expect(motd).toContain('P="443"');
-    expect(motd).toContain('HP="$H:$P"');
-    expect(motd).toContain('[ -f "$S" ]&&[ ! -L "$S" ]&&[ -O "$S" ]');
-    expect(motd).toContain(
-      ".version==1 and .hostname==$h and .hostport==$hp and .port==$p and .access==$a and .target==$t",
-    );
+    expect(motd).toContain('HOST="box.tail1234.ts.net"');
+    expect(motd).toContain('PORT="443"');
+    expect(motd).toContain('HOSTPORT="${HOST}:${PORT}"');
+    expect(motd).toContain('[ -f "${STATE}" ]');
+    expect(motd).toContain('[ ! -L "${STATE}" ]');
+    expect(motd).toContain('[ -O "${STATE}" ]');
+    expect(motd).toMatch(/\.version==1/);
+    expect(motd).toMatch(/\.hostname==\$h/);
+    expect(motd).toMatch(/\.hostport==\$hp/);
+    expect(motd).toMatch(/\.port==\$p/);
+    expect(motd).toMatch(/\.access==\$a/);
+    expect(motd).toMatch(/\.target==\$t/);
+    expect(motd).toContain("(.Web//{})");
+    expect(motd).toContain("(.TCP//{})");
+    expect(motd).toContain("(.AllowFunnel//{})");
     expect(motd).toContain("timeout 3 tailscale serve status --json");
     expect(motd).toContain('endswith(":"+$p)');
-    expect(motd).toContain('$a=="serve"and$f[$h]!=true');
-    expect(motd).toContain('$a=="funnel"and$f[$h]==true');
+    expect(motd).toContain('$a=="serve" and $f[$h]!=true');
+    expect(motd).toContain('$a=="funnel" and $f[$h]==true');
     expect(motd).not.toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
     expect(motd).not.toContain("source /opt/opencode/bin/tailscale-setup.sh");
-    expect(motd).toContain("systemctl is-active opencode.service");
-    expect(motd).toContain("systemctl is-active tailscaled.service");
-    expect(motd).toContain('URL+=":${P}"');
+    expect(motd).toContain("systemctl is-active");
+    expect(motd).toContain('URL+=":${PORT}"');
     expect(motd).toContain("OPENCODE_PASSWORD='<server-password>'");
+    expect(motd).toContain("opencode pair --url");
+  });
+
+  it("uses the original colorful MOTD palette, banner, and headings", () => {
+    expect(motd).toContain("ESC=\"$(printf '\\033')\"");
+    expect(motd).toContain('RESET="${ESC}[0m"');
+    expect(motd).toContain('BOLD="${ESC}[1m"');
+    expect(motd).toContain('CYAN="${ESC}[36m"');
+    expect(motd).toContain('YELLOW="${ESC}[33m"');
+    expect(motd).toContain('BLUE="${ESC}[94m"');
+    expect(motd).toContain('GREEN="${ESC}[92m"');
+    expect(motd).toContain('MAGENTA="${ESC}[35m"');
+    expect(motd).toContain('RED="${ESC}[91m"');
+    expect(motd).toContain(
+      "+--------------------------------------------------------------+",
+    );
+    expect(motd).toContain("OpenCode Server Access");
+    expect(motd).toContain("MOTD%s  %sOpenCode %s%s");
+    expect(motd).toContain("OpenCode URL:");
+    expect(motd).toContain("Server Password:");
+    expect(motd).toContain("Service Status:");
+    expect(motd).toContain("Workspace:");
+    expect(motd).toContain("Device Pairing");
     expect(motd).toContain("opencode pair --url");
   });
 
@@ -234,6 +264,7 @@ describe("tailscale motd", () => {
     expect(result.stdout).not.toContain("OpenCode URL:");
     expect(result.stdout).not.toContain("WARNING:");
     expect(result.stdout).toContain("password123");
+    expect(result.stdout).toContain("\u001b[33mTailscale Serve not configured");
   });
 
   it("prints the configured URL with a non-443 port and pairing commands", () => {
@@ -253,6 +284,32 @@ describe("tailscale motd", () => {
     );
     expect(result.stdout).not.toContain("Tailscale Serve not configured");
     expect(result.stdout).not.toContain("WARNING:");
+    expect(result.stdout).toContain(
+      "\u001b[94mhttps://box.tail1234.ts.net:8443\u001b[0m",
+    );
+  });
+
+  it("matches the original colorful MOTD style with ANSI escapes and headings", () => {
+    const hostname = "box.tail1234.ts.net";
+    const result = runTailscaleMotd({ live: liveFor(hostname + ":443") });
+    expect(result.stdout).toContain("\u001b[1m\u001b[36mMOTD\u001b[0m");
+    expect(result.stdout).toContain("\u001b[35mOpenCode 2.6.4\u001b[0m");
+    expect(result.stdout).toContain(
+      "\u001b[36m+--------------------------------------------------------------+\u001b[0m",
+    );
+    expect(result.stdout).toContain("OpenCode Server Access");
+    expect(result.stdout).toContain("\u001b[33mOpenCode URL:\u001b[0m");
+    expect(result.stdout).toContain("\u001b[33mServer Password:\u001b[0m");
+    expect(result.stdout).toContain("\u001b[33mService Status:\u001b[0m");
+    expect(result.stdout).toContain("\u001b[33mWorkspace:\u001b[0m");
+    expect(result.stdout).toContain("\u001b[33mDevice Pairing\u001b[0m");
+    expect(result.stdout).toContain("\u001b[92mactive\u001b[0m");
+    expect(result.stdout).toContain(
+      "    \u001b[94mhttps://box.tail1234.ts.net\u001b[0m",
+    );
+    expect(result.stdout).toContain(
+      "   \u001b[92mopencode pair --url https://box.tail1234.ts.net\u001b[0m",
+    );
   });
 
   it("prints the Funnel warning only when configured funnel and live visibility allow it", () => {
@@ -306,6 +363,37 @@ describe("tailscale motd", () => {
     expect(publicServe.stdout).toContain("Tailscale Serve not configured");
     expect(publicServe.stdout).not.toContain("WARNING:");
     expect(publicServe.stdout).not.toContain("https://");
+
+    const foreignListener = runTailscaleMotd({
+      live: JSON.stringify({
+        Web: {
+          [hostport]: {
+            Handlers: { "/": { Proxy: "http://127.0.0.1:49374" } },
+          },
+          "other.tail1234.ts.net:443": {
+            Handlers: { "/": { Proxy: "http://127.0.0.1:49374" } },
+          },
+        },
+        TCP: { "443": { HTTPS: true } },
+        AllowFunnel: {},
+      }),
+    });
+    expect(foreignListener.stdout).toContain("Tailscale Serve not configured");
+    expect(foreignListener.stdout).not.toContain("https://");
+
+    const tcpWithoutTls = runTailscaleMotd({
+      live: JSON.stringify({
+        Web: {
+          [hostport]: {
+            Handlers: { "/": { Proxy: "http://127.0.0.1:49374" } },
+          },
+        },
+        TCP: { "443": { HTTPS: false } },
+        AllowFunnel: {},
+      }),
+    });
+    expect(tcpWithoutTls.stdout).toContain("Tailscale Serve not configured");
+    expect(tcpWithoutTls.stdout).not.toContain("https://");
   });
 
   it("requires live AllowFunnel to be boolean true before showing a Funnel URL", () => {

@@ -9,7 +9,7 @@ J(){ jq -e "${@:2}" >/dev/null 2>&1<<<"$1"; }
 TS(){ tailscale status --json 2>/dev/null; }
 cleanup(){ for f in "${FS[@]}"; do command -v shred >/dev/null&&shred -u "$f" 2>/dev/null||rm -f "$f"; done; rm -rf "${DS[@]}"; }
 acquire_lock(){ exec 9>"$L"; flock -n 9||fail "another tailscale-setup command is running; wait for it to finish"; }
-normalize_serve_status(){ [[ ${1:-} == *[![:space:]]* ]]||set -- '{}'; o=$(jq -ce 'if type=="object"and all(.Web,.TCP,.AllowFunnel;.==null or type=="object")then{Web:.Web//{},TCP:.TCP//{},AllowFunnel:.AllowFunnel//{}}else error end'<<<"$1" 2>/dev/null)||return 1; p "$o"; }
+normalize_serve_status(){ [[ ${1:-} == *[![:space:]]* ]]||set -- '{}'; o=$(jq -ce 'if type=="object"and all(.Web,.TCP,.AllowFunnel;.==null or type=="object")then{Web:(.Web//{}),TCP:(.TCP//{}),AllowFunnel:(.AllowFunnel//{})}else error end'<<<"$1" 2>/dev/null)||return 1; p "$o"; }
 handler_is_exact(){ J "$1" --arg h "$2" --arg t "$3" '((.Web//{})[$h].Handlers//{}) as $x|($x|keys)==["/"]and((($x["/"].Proxy//"")|sub("/+$";""))==($t|sub("/+$";"")))'; }
 port_has_foreign_web(){ J "$1" --arg h "$2" --arg s ":$3" '(.Web//{})|keys|any(.!=$h and endswith($s))'; }
 funnel_enabled(){ J "$1" --arg h "$2" '((.AllowFunnel//{})[$h]==true)'; }

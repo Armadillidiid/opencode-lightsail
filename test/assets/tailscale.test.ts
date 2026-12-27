@@ -93,6 +93,18 @@ describe("tailscale-setup.sh static contract", () => {
     assertShellSyntax("bash", setup);
   });
 
+  it("keeps jq object construction compatible with jq 1.7", () => {
+    // jq 1.7 requires parentheses around // alternatives used as object values.
+    expect(setup).toContain(
+      "{Web:(.Web//{}),TCP:(.TCP//{}),AllowFunnel:(.AllowFunnel//{})}",
+    );
+    for (const source of [asset, setup, readAsset("motd-tailscale.sh")]) {
+      expect(source).not.toMatch(
+        /\{[^}\n]*\b[A-Za-z_][A-Za-z0-9_]*:\.[A-Za-z_][A-Za-z0-9_]*\/\//,
+      );
+    }
+  });
+
   it("renders the configured script without residual tokens", () => {
     expect(setup).toContain('B="opencode-lightsail-123456789012"');
     expect(setup).toContain('R="eu-west-2"');

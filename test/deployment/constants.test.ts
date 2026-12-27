@@ -64,7 +64,7 @@ describe("deployment constants", () => {
       exposures: ["caddy"],
     });
     expect(INSTALLED_FILES).toContainEqual({
-      asset: "tailscale-setup.sh",
+      asset: "tailscale-setup-wrapper.sh",
       target: DEPLOYMENT.tailscaleSetupScriptPath,
       mode: "0750",
       exposures: ["tailscale"],
@@ -86,9 +86,11 @@ describe("deployment constants", () => {
     const tailscaleAssets = tailscale.map((file) => file.asset);
     expect(caddyAssets).toContain("motd");
     expect(caddyAssets).toContain("Caddyfile");
+    expect(caddyAssets).not.toContain("tailscale-setup-wrapper.sh");
     expect(caddyAssets).not.toContain("tailscale-setup.sh");
     expect(caddyAssets).not.toContain("motd-tailscale.sh");
-    expect(tailscaleAssets).toContain("tailscale-setup.sh");
+    expect(tailscaleAssets).toContain("tailscale-setup-wrapper.sh");
+    expect(tailscaleAssets).not.toContain("tailscale-setup.sh");
     expect(tailscaleAssets).toContain("motd-tailscale.sh");
     expect(tailscaleAssets).not.toContain("motd");
     expect(tailscaleAssets).not.toContain("Caddyfile");
@@ -134,6 +136,7 @@ describe("deployment constants", () => {
       "bootstrap-tailscale.sh",
       "motd-tailscale.sh",
       "tailscale-setup.sh",
+      "tailscale-setup-wrapper.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(String(DEPLOYMENT.port));
@@ -154,11 +157,15 @@ describe("deployment constants", () => {
     expect(readAsset("motd-tailscale.sh")).toContain(
       "__TAILSCALE_SETUP_SCRIPT__",
     );
+    expect(readAsset("motd-tailscale.sh")).toContain(
+      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
+    );
     expect(readAsset("motd-tailscale.sh")).not.toMatch(/caddy/i);
     for (const asset of [
       "bootstrap-tailscale.sh",
       "motd-tailscale.sh",
       "tailscale-setup.sh",
+      "tailscale-setup-wrapper.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(DEPLOYMENT.tailscaleSetupScriptPath);
@@ -177,6 +184,16 @@ describe("deployment constants", () => {
       "__TAILSCALE_LOCK_PATH__",
     ]) {
       expect(readAsset("tailscale-setup.sh")).toContain(token);
+    }
+    for (const token of [
+      "__BUCKET__",
+      "__REGION__",
+      "__TAILSCALE_AUTH_KEY_OBJECT__",
+      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
+      "__TAILSCALE_SETUP_SCRIPT_SHA256__",
+      "__TAILSCALE_SETUP_SCRIPT__",
+    ]) {
+      expect(readAsset("tailscale-setup-wrapper.sh")).toContain(token);
     }
   });
 

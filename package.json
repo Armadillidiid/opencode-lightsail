@@ -2,6 +2,9 @@
   "name": "opencode-lightsail",
   "version": "0.1.0",
   "description": "OpenCode on AWS Lightsail instance, deployed via AWS CDK",
+  "keywords": [],
+  "license": "MIT",
+  "author": "",
   "type": "module",
   "scripts": {
     "cdk": "cdk",
@@ -12,15 +15,10 @@
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
     "test": "vitest run",
     "synth": "cdk synth",
+    "render:tailscale-setup": "node scripts/render-tailscale-setup.ts",
     "diff": "cdk diff",
     "deploy": "cdk deploy",
     "destroy": "cdk destroy"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "MIT",
-  "engines": {
-    "node": ">=24"
   },
   "dependencies": {
     "aws-cdk-lib": "2.261.0",
@@ -43,6 +41,9 @@
       "version": "11.24.0",
       "onFail": "download"
     }
+  },
+  "engines": {
+    "node": ">=24"
   },
   "packageManager": "pnpm@11.24.0"
 }

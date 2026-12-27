@@ -1,12 +1,17 @@
+import { createHash } from "node:crypto";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../lib/config/load-config.ts";
 import { OpenCodeLightsailStack } from "../../lib/stack/stack.ts";
+import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
 import {
   decodeUserData,
   extractInstalledFile,
+  TAILSCALE_FIXTURE,
   USER_DATA_BUDGET_BYTES,
+  USER_DATA_ENCODED_BUDGET_BYTES,
+  userDataSizes,
 } from "../helpers.ts";
 
 type JsonObject = Record<string, unknown>;
@@ -196,10 +201,14 @@ const expectCompressedWithinBudget = (template: Template): void => {
     getInstanceUserData(template),
     "Lightsail instance UserData",
   );
-  expect(Buffer.byteLength(rawUserData, "utf8")).toBeLessThanOrEqual(
-    USER_DATA_BUDGET_BYTES,
-  );
+  const sizes = userDataSizes(rawUserData);
+  expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
+  expect(sizes.base64Bytes).toBeLessThanOrEqual(USER_DATA_ENCODED_BUDGET_BYTES);
 };
+
+const setupScriptSha256 = createHash("sha256")
+  .update(renderTailscaleSetupScript(TAILSCALE_FIXTURE), "utf8")
+  .digest("hex");
 
 describe("OpenCodeLightsailStack", () => {
   let template: Template;
@@ -295,8 +304,10 @@ describe("OpenCodeLightsailStack", () => {
       getInstanceUserData(template),
       "Lightsail instance UserData",
     );
-    expect(Buffer.byteLength(rawUserData, "utf8")).toBeLessThanOrEqual(
-      16 * 1024,
+    const sizes = userDataSizes(rawUserData);
+    expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
+    expect(sizes.base64Bytes).toBeLessThanOrEqual(
+      USER_DATA_ENCODED_BUDGET_BYTES,
     );
     expect(rawUserData).toMatch(
       /^#!\/bin\/sh\nset -eu\necho '([A-Za-z0-9+/=]+)' \| base64 -d \| gzip -dc > \/usr\/local\/sbin\/opencode-user-data\.sh\nchmod 0700 \/usr\/local\/sbin\/opencode-user-data\.sh\nexec \/bin\/sh \/usr\/local\/sbin\/opencode-user-data\.sh\n$/,
@@ -591,9 +602,22 @@ describe("OpenCodeLightsailStack", () => {
     expect(userData).toContain('H="box.tail1234.ts.net"');
     expect(userData).toContain('A="serve"');
     expect(userData).toContain('P="443"');
-    expect(userData).toContain('K="tailscale/opencode-lightsail/auth-key"');
+    expect(userData).toContain(
+      'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
+    expect(userData).toContain('SHA="' + setupScriptSha256 + '"');
+    expect(userData).toContain(
+      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
+    );
+    expect(userData).toContain(
+      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
     expect(userData).toContain("host=box.tail1234.ts.net");
     expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(userData).not.toContain("fetch_auth_key");
+    expect(userData).not.toContain("run_apply");
+    expect(userData).not.toContain("install_tailscale");
     expect(userData).not.toMatch(/caddy/i);
     expect(userData).not.toContain("/etc/caddy");
     expect(userData).not.toContain("reverse_proxy");
@@ -638,8 +662,21 @@ describe("OpenCodeLightsailStack", () => {
     expect(userData).toContain('H="box.tail1234.ts.net"');
     expect(userData).toContain('A="funnel"');
     expect(userData).toContain('P="8443"');
-    expect(userData).toContain('K="tailscale/opencode-lightsail/auth-key"');
+    expect(userData).toContain(
+      'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
+    expect(userData).toMatch(/SHA="[0-9a-f]{64}"/);
+    expect(userData).not.toContain('SHA="' + setupScriptSha256 + '"');
+    expect(userData).toContain(
+      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(userData).toContain(
+      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
+    );
     expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(userData).not.toContain("fetch_auth_key");
+    expect(userData).not.toContain("run_apply");
     expect(userData).not.toMatch(/caddy/i);
   });
 
@@ -671,7 +708,16 @@ describe("OpenCodeLightsailStack", () => {
       );
       expectCompressedWithinBudget(tailscale);
       const userData = decodeUserData(getInstanceUserData(tailscale));
-      expect(userData).toContain(`K="tailscale/${instanceName}/auth-key"`);
+      expect(userData).toContain(
+        `K="tailscale/${instanceName}/tailscale-setup.sh"`,
+      );
+      expect(userData).toContain(`AK="tailscale/${instanceName}/auth-key"`);
+      expect(userData).toContain(
+        'SU="s3://${B}/tailscale/' + instanceName + '/tailscale-setup.sh"',
+      );
+      expect(userData).toContain(
+        'U="s3://${B}/tailscale/' + instanceName + '/auth-key"',
+      );
     }
   });
 });

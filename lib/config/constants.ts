@@ -56,3 +56,5 @@ export const TAILSCALE_HOSTNAME_PATTERN =
 export const TAILSCALE_AUTH_KEY_PREFIX = "tailscale";
 export const tailscaleAuthKeyObject = (instanceName: string): string =>
   `${TAILSCALE_AUTH_KEY_PREFIX}/${instanceName}/auth-key`;
+export const tailscaleSetupScriptObject = (instanceName: string): string =>
+  `${TAILSCALE_AUTH_KEY_PREFIX}/${instanceName}/tailscale-setup.sh`;

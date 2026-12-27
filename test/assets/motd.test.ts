@@ -108,14 +108,9 @@ const runTailscaleMotd = (options: {
     tailscale: ts,
     exposure: "tailscale",
   });
-  const setup = extractInstalledFile(
-    script,
-    DEPLOYMENT.tailscaleSetupScriptPath,
-  );
   let motd = extractInstalledFile(script, MOTD_TARGET);
   const statePath = join(dir, "tailscale-serve.state");
   const secretsPath = join(dir, "secrets.env");
-  const setupPath = join(dir, "tailscale-setup.sh");
   const { hostname, access, httpsPort } = ts;
   const hostport = hostname + ":" + httpsPort;
   const state =
@@ -133,17 +128,9 @@ const runTailscaleMotd = (options: {
     secretsPath,
     "OPENCODE_PASSWORD=" + (options.password ?? "password123") + "\n",
   );
-  writeFileSync(
-    setupPath,
-    setup.replaceAll("/opt/opencode/tailscale-serve.state", statePath),
-  );
   motd = motd
     .replaceAll("/opt/opencode/tailscale-serve.state", statePath)
-    .replaceAll("/opt/opencode/secrets.env", secretsPath)
-    .replace(
-      'source "/opt/opencode/bin/tailscale-setup.sh"',
-      'source "' + setupPath + '"',
-    );
+    .replaceAll("/opt/opencode/secrets.env", secretsPath);
   const live = options.live;
   const livePath = join(dir, "serve-status.json");
   if (live !== undefined) writeFileSync(livePath, live);
@@ -198,12 +185,19 @@ describe("tailscale motd", () => {
   const motd = extractInstalledFile(script, MOTD_TARGET);
 
   it("reads the state file and live serve status only when visibility matches", () => {
-    expect(motd).toContain("state_matches_desired");
-    expect(motd).toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
+    expect(motd).toContain('H="box.tail1234.ts.net"');
+    expect(motd).toContain('P="443"');
+    expect(motd).toContain('HP="$H:$P"');
+    expect(motd).toContain('[ -f "$S" ]&&[ ! -L "$S" ]&&[ -O "$S" ]');
+    expect(motd).toContain(
+      ".version==1 and .hostname==$h and .hostport==$hp and .port==$p and .access==$a and .target==$t",
+    );
     expect(motd).toContain("timeout 3 tailscale serve status --json");
-    expect(motd).toContain("normalize_serve_status");
-    expect(motd).toContain("classify_live_state");
-    expect(motd).toContain("funnel_enabled");
+    expect(motd).toContain('endswith(":"+$p)');
+    expect(motd).toContain('$a=="serve"and$f[$h]!=true');
+    expect(motd).toContain('$a=="funnel"and$f[$h]==true');
+    expect(motd).not.toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
+    expect(motd).not.toContain("source /opt/opencode/bin/tailscale-setup.sh");
     expect(motd).toContain("systemctl is-active opencode.service");
     expect(motd).toContain("systemctl is-active tailscaled.service");
     expect(motd).toContain('URL+=":${P}"');
@@ -221,11 +215,17 @@ describe("tailscale motd", () => {
     expect(motd).not.toContain("Caddyfile");
   });
 
-  it("prints upload and apply instructions without a dead URL when unconfigured", () => {
+  it("prints setup/auth-key upload and apply instructions without a dead URL when unconfigured", () => {
     const result = runTailscaleMotd({ state: "" });
     expect(result.stdout).toContain("Tailscale Serve not configured");
     expect(result.stdout).toContain(
-      "aws s3 cp <key> s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2",
+      "render setup: pnpm render:tailscale-setup with deploy context > tailscale-setup.rendered.sh",
+    );
+    expect(result.stdout).toContain(
+      "aws s3 cp tailscale-setup.rendered.sh s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/tailscale-setup.sh --region eu-west-2",
+    );
+    expect(result.stdout).toContain(
+      "aws s3 cp tailscale-auth.key s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2",
     );
     expect(result.stdout).toContain(
       "sudo /opt/opencode/bin/tailscale-setup.sh apply",

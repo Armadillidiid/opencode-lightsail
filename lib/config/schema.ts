@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { BUCKET_NAME_PATTERN, tailscaleAuthKeyObject } from "./constants.ts";
+import {
+  BUCKET_NAME_PATTERN,
+  tailscaleAuthKeyObject,
+  tailscaleSetupScriptObject,
+} from "./constants.ts";
 import { PROJECT, deploymentEnvironmentSchema } from "./environment.ts";
 import { configFields } from "./fields.ts";
 import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
@@ -15,7 +19,7 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  *
  * Exposure defaults to caddy; tailscale resolves to an object with hostname,
  * access (serve/funnel), httpsPort (443/8443/10000), and per-instance
- * authKeyObject. Tailscale requires tailscaleHostname, and rejects route53 DNS
+ * authKeyObject and setupScriptObject. Tailscale requires tailscaleHostname, and rejects route53 DNS
  * and tlsMode=http. Under caddy, valid tailscale fields are accepted and
  * ignored while tailscaleAccess=funnel is rejected; resolved tailscale is
  * explicitly undefined.
@@ -128,6 +132,7 @@ export const configSchema = z
             access: value.tailscaleAccess,
             httpsPort: value.tailscaleHttpsPort,
             authKeyObject: tailscaleAuthKeyObject(value.instanceName),
+            setupScriptObject: tailscaleSetupScriptObject(value.instanceName),
           }
         : undefined;
 

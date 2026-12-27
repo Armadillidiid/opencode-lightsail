@@ -3,7 +3,10 @@
  * NAME matches [A-Z_]+; values come from validated config or DEPLOYMENT
  * constants. Assets must use tokens instead of hardcoded deployment literals.
  */
+import { createHash } from "node:crypto";
 import { DEPLOYMENT } from "../deployment/constants.ts";
+import { readAsset } from "./assets.ts";
+import { TAILSCALE_SETUP_SCRIPT_ASSET } from "./constants.ts";
 import type { TokenDefinition, UserDataValues } from "./types.ts";
 
 const TOKEN_DELIMITER = "__";
@@ -22,6 +25,15 @@ const requireTailscale = (values: UserDataValues) => {
     throw new Error("Tailscale user-data token requires tailscale config");
   }
   return values.tailscale;
+};
+
+const tailscaleSetupScriptSha256 = (values: UserDataValues): string => {
+  const rendered = substituteTokens(
+    readAsset(TAILSCALE_SETUP_SCRIPT_ASSET),
+    values,
+  );
+  assertNoResidualTokens(rendered);
+  return createHash("sha256").update(rendered, "utf8").digest("hex");
 };
 
 const TOKEN_DEFINITIONS = [
@@ -49,6 +61,14 @@ const TOKEN_DEFINITIONS = [
   {
     name: "TAILSCALE_AUTH_KEY_OBJECT",
     resolve: (values) => requireTailscale(values).authKeyObject,
+  },
+  {
+    name: "TAILSCALE_SETUP_SCRIPT_OBJECT",
+    resolve: (values) => requireTailscale(values).setupScriptObject,
+  },
+  {
+    name: "TAILSCALE_SETUP_SCRIPT_SHA256",
+    resolve: tailscaleSetupScriptSha256,
   },
   {
     name: "TAILSCALE_SETUP_SCRIPT",

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { DEPLOYMENT } from "../../lib/deployment/constants.ts";
@@ -13,6 +13,8 @@ import {
   renderTailscaleFixture,
   TAILSCALE_FIXTURE,
   USER_DATA_BUDGET_BYTES,
+  USER_DATA_ENCODED_BUDGET_BYTES,
+  userDataSizes,
 } from "../helpers.ts";
 
 describe("renderUserData", () => {
@@ -427,8 +429,10 @@ describe("renderUserData", () => {
 
   it("compresses behind a stub that never overwrites its own executing file", () => {
     const compressed = compressUserData(script);
-    expect(Buffer.byteLength(compressed, "utf8")).toBeLessThanOrEqual(
-      16 * 1024,
+    const sizes = userDataSizes(compressed);
+    expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
+    expect(sizes.base64Bytes).toBeLessThanOrEqual(
+      USER_DATA_ENCODED_BUDGET_BYTES,
     );
     const stub = compressed.match(
       /^#!\/bin\/sh\nset -eu\necho '([A-Za-z0-9+/=]+)' \| base64 -d \| gzip -dc > ([^\n]+)\nchmod 0700 ([^\n]+)\nexec \/bin\/sh ([^\n]+)\n$/,
@@ -450,6 +454,13 @@ describe("renderUserData", () => {
       "exec /bin/bash /usr/local/sbin/opencode-bootstrap.sh",
     );
     assertShellSyntax("sh", compressed);
+  });
+
+  it("rejects a compressed stub that exceeds the raw or encoded Lightsail budget", () => {
+    const incompressible = randomBytes(20_000).toString("hex");
+    expect(() => compressUserData(incompressible)).toThrow(
+      /Compressed user data exceeds Lightsail budget: \d+ raw bytes \(limit 12288\) and \d+ base64 bytes \(limit 16384\)/,
+    );
   });
 
   it("passes shell syntax checks for assets and rendered wrapper and bootstrap", () => {
@@ -479,6 +490,10 @@ describe("user data rendering invariants", () => {
     );
     const autoStub = compressUserData(auto);
     expect(Buffer.byteLength(autoStub, "utf8")).toBe(12005);
+    expect(userDataSizes(autoStub)).toEqual({
+      rawBytes: 12005,
+      base64Bytes: 16008,
+    });
     expect(createHash("sha256").update(autoStub).digest("hex")).toBe(
       "570ff7278fb29eaf78f85120d0b056f4f46ccda8e4066597ef4a0d2ef9b8f989",
     );
@@ -486,7 +501,12 @@ describe("user data rendering invariants", () => {
     expect(createHash("sha256").update(http).digest("hex")).toBe(
       "dd20f530d6d5f408fdbfedabb1026d8cb6424cc6bcfcdd0e257d660f4c799f61",
     );
-    expect(Buffer.byteLength(compressUserData(http), "utf8")).toBe(11965);
+    const httpStub = compressUserData(http);
+    expect(Buffer.byteLength(httpStub, "utf8")).toBe(11965);
+    expect(userDataSizes(httpStub)).toEqual({
+      rawBytes: 11965,
+      base64Bytes: 15956,
+    });
   });
 
   it("substitutes tokens lazily so Caddy rendering needs no Tailscale config", () => {
@@ -534,15 +554,27 @@ describe("user data rendering invariants", () => {
     ).toHaveLength(1);
     expect(script).not.toContain("tskey-auth-SENTINEL");
     expect(script.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
-    expect(setup).toContain("normalize_serve_status");
-    expect(setup).toContain("classify_live_state");
-    expect(motd).toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
+    expect(setup).toContain(
+      'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(setup).toContain("sha256sum");
+    expect(setup).toContain("mktemp -d");
+    expect(setup).toContain("chmod 0700");
+    expect(setup).toContain('bash "$P" "$@"');
+    expect(setup).not.toContain("fetch_auth_key");
+    expect(setup).not.toContain("classify_live_state");
+    expect(motd).toContain('[ -f "$S" ]&&[ ! -L "$S" ]&&[ -O "$S" ]');
     expect(motd).toContain("timeout 3 tailscale serve status --json");
     expect(motd).toContain("Tailscale Serve not configured");
+    expect(motd).not.toContain('source "/opt/opencode/bin/tailscale-setup.sh"');
     expect(motd).toContain(
-      "s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key",
+      'U="s3://${B}/tailscale/opencode-lightsail/auth-key"',
     );
-    expect(motd).toContain("sudo /opt/opencode/bin/tailscale-setup.sh apply");
+    expect(motd).toContain(
+      'SU="s3://${B}/tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(motd).toContain('W="/opt/opencode/bin/tailscale-setup.sh"');
+    expect(motd).toContain("sudo %s apply");
     expect(motd).not.toMatch(/caddy/i);
     expect(bootstrap).toContain("host=box.tail1234.ts.net");
     expect(bootstrap).not.toContain("__HOSTNAME__");
@@ -642,6 +674,7 @@ describe("user data rendering invariants", () => {
     assertShellSyntax("bash", readAsset("bootstrap-tailscale.sh"));
     assertShellSyntax("bash", readAsset("motd-tailscale.sh"));
     assertShellSyntax("bash", readAsset("tailscale-setup.sh"));
+    assertShellSyntax("bash", readAsset("tailscale-setup-wrapper.sh"));
     const script = renderTailscaleFixture();
     assertShellSyntax("sh", script);
     assertShellSyntax("bash", extractBootstrap(script));
@@ -664,7 +697,7 @@ describe("user data rendering invariants", () => {
     assertShellSyntax("bash", extractBootstrap(funnel));
   });
 
-  it("keeps compressed user data within the 15 KiB budget for every mode", () => {
+  it("keeps compressed user data within raw 12 KiB and outer base64 16 KiB budgets for every mode", () => {
     const fixtures = [
       renderFixture(),
       renderFixture({ tlsMode: "http" }),
@@ -676,11 +709,22 @@ describe("user data rendering invariants", () => {
           httpsPort: 8443,
         },
       }),
+      renderTailscaleFixture({
+        tailscale: {
+          ...TAILSCALE_FIXTURE.tailscale!,
+          authKeyObject:
+            "tailscale/custom-tailscale-instance-0123456789-abcdefghijklmnopqrstuv-xyz/auth-key",
+          setupScriptObject:
+            "tailscale/custom-tailscale-instance-0123456789-abcdefghijklmnopqrstuv-xyz/tailscale-setup.sh",
+        },
+      }),
     ];
     for (const raw of fixtures) {
       const compressed = compressUserData(raw);
-      expect(Buffer.byteLength(compressed, "utf8")).toBeLessThanOrEqual(
-        USER_DATA_BUDGET_BYTES,
+      const sizes = userDataSizes(compressed);
+      expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
+      expect(sizes.base64Bytes).toBeLessThanOrEqual(
+        USER_DATA_ENCODED_BUDGET_BYTES,
       );
       expect(compressed).toMatch(/^#!\/bin\/sh\nset -eu\n/);
     }

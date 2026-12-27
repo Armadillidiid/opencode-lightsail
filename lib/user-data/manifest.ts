@@ -1,6 +1,9 @@
 import type { ExposureMode, TlsMode } from "../config/types.ts";
 import { DEPLOYMENT } from "../deployment/constants.ts";
-import { COMMON_HELPER_ASSET } from "./constants.ts";
+import {
+  COMMON_HELPER_ASSET,
+  TAILSCALE_SETUP_WRAPPER_ASSET,
+} from "./constants.ts";
 import type { InstalledFile } from "./types.ts";
 
 /**
@@ -59,7 +62,7 @@ export const INSTALLED_FILES: readonly InstalledFile[] = [
     exposures: ["caddy"],
   },
   {
-    asset: "tailscale-setup.sh",
+    asset: TAILSCALE_SETUP_WRAPPER_ASSET,
     target: DEPLOYMENT.tailscaleSetupScriptPath,
     mode: "0750",
     exposures: ["tailscale"],

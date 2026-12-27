@@ -45,14 +45,14 @@ Additional validation rules:
 - `tailscaleHostname` is required when `exposure=tailscale`. It must be lowercase `<single-device-label>.<single-tailnet-label>.ts.net`, matching the tailnet's MagicDNS suffix, with no scheme or trailing dot. It is validated but ignored when `exposure=caddy`.
 - `exposure=tailscale` requires `dnsMode=manual` and rejects `tlsMode=http`; `tlsMode` defaults to `auto` and is accepted but unused (Caddy is not installed). `exposure=caddy` rejects `tailscaleAccess=funnel`; other valid Tailscale fields are accepted and ignored. Malformed Tailscale values are rejected in every mode.
 - `tailscaleAccess` is `serve` or `funnel`. `tailscaleHttpsPort` accepts only `443`, `8443`, or `10000` (integer or all-digit string). Tailscale Serve/Funnel use the same port.
-- Never put a Tailscale auth key in CDK context. Only the keys listed above are read; an unknown key such as `tailscaleAuthKey` is ignored. Upload the auth key separately to the private bucket as described in [Tailscale exposure](#tailscale-exposure).
+- Never put a Tailscale auth key in CDK context. Only the keys listed above are read; an unknown key such as `tailscaleAuthKey` is ignored. Render and upload the Tailscale setup script and upload the auth key separately to the private bucket as described in [Tailscale exposure](#tailscale-exposure).
 
 The default bucket name is deterministic (`opencode-lightsail-<account>`) and does not change when `instanceName` changes. The single `OpenCodeLightsail` stack creates the instance and the private retained bucket, with declarative `ResourcesReceivingAccess` granting the instance access. `pnpm deploy` deploys the stack for a fresh install. An existing retained bucket must be imported first (see [Bucket access and existing buckets](#bucket-access-and-existing-buckets)).
 
 The deploy prints five outputs in every mode: `PublicIp`, `BucketName`, `Hostname`, `InstanceName`, and `OpenCodeUrl`.
 
 - In default Caddy mode, `Hostname` is `hostname` and `OpenCodeUrl` is `https://<hostname>`. Caddy serves that URL once DNS points the hostname at the static IP. With `-c tlsMode=http`, Caddy serves plain HTTP on port 80 and the stack outputs `OpenCodeUrl = http://<PublicIp>`.
-- In Tailscale mode, `Hostname` is `tailscaleHostname` and `OpenCodeUrl` is `https://<tailscaleHostname>`, or `https://<tailscaleHostname>:<tailscaleHttpsPort>` when the port is not 443. These outputs describe the intended endpoint and become live only after the auth key is uploaded and `tailscale-setup.sh apply` succeeds on the instance.
+- In Tailscale mode, `Hostname` is `tailscaleHostname` and `OpenCodeUrl` is `https://<tailscaleHostname>`, or `https://<tailscaleHostname>:<tailscaleHttpsPort>` when the port is not 443. These outputs describe the intended endpoint and become live only after the setup script and auth key are uploaded and `tailscale-setup.sh apply` succeeds on the instance.
 - `PublicIp` remains the SSH and manual-DNS target in both modes.
 
 ### Deploy
@@ -123,7 +123,7 @@ Wait for bootstrap and verify access on the instance. If the access declaration 
 
 ### Resize or replace the instance (optional)
 
-Changing `bundleId` or `blueprintId` in CDK context replaces the Lightsail instance. Changing `exposure`, `tailscaleHostname`, `tailscaleAccess`, or `tailscaleHttpsPort` also changes user data and replaces the instance. A same-name replacement likely does not re-apply bucket access automatically, so this path is optional and manual.
+Changing `bundleId` or `blueprintId` in CDK context replaces the Lightsail instance. Changing `exposure`, `instanceName`, `bucketName`, `tailscaleHostname`, `tailscaleAccess`, or `tailscaleHttpsPort` also changes user data (including the Tailscale setup script object path or expected SHA-256) and replaces the instance; changing the `assets/tailscale-setup.sh` or loader content also changes the expected hash and replaces the instance. A same-name replacement likely does not re-apply bucket access automatically, so this path is optional and manual.
 
 Grant the new instance bucket access promptly:
 
@@ -139,7 +139,7 @@ Replace `<region>` with the deployment region, `eu-west-2` by default. Run the c
 
 The bucket retains `secrets.env` and OpenCode database and config backups across replacement, so the replacement instance reuses the same password and can restore OpenCode state manually over SSH using [Restore state from bucket backups](#restore-state-from-bucket-backups). Workspace `/home/ubuntu/workspace` is not backed up by the stack; its canonical backup is upstream git. AutoSnapshots belong to the old instance and are deleted when it is replaced. Run a final backup before replacing if you need state newer than the last nightly backup.
 
-For a Tailscale replacement, also run `sudo /opt/opencode/bin/tailscale-setup.sh remove` on the old instance if it is reachable, then delete/deauthorize the old Tailscale device in the admin console (or choose a new `tailscaleHostname`) before deploying. Otherwise the replacement can receive a suffixed/duplicate MagicDNS name; setup verifies the exact hostname, tag, and tailnet suffix and refuses to configure Serve on a mismatch. Upload a fresh tagged auth key if the previous key was consumed, wait for bootstrap completion or failure in `/var/log/opencode-bootstrap.log`, then upload the key if needed and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`. The setup script retries bucket `AccessDenied` for 40×15s and prints the same manual grant command on timeout.
+For a Tailscale replacement, also run `sudo /opt/opencode/bin/tailscale-setup.sh remove` on the old instance if it is reachable, then delete/deauthorize the old Tailscale device in the admin console (or choose a new `tailscaleHostname`) before deploying. Otherwise the replacement can receive a suffixed/duplicate MagicDNS name; setup verifies the exact hostname, tag, and tailnet suffix and refuses to configure Serve on a mismatch. Render the setup script for the replacement's exact CDK context if its config or asset changed and upload it to `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh`; upload a fresh tagged auth key if the previous key was consumed. Wait for bootstrap completion or failure in `/var/log/opencode-bootstrap.log`, then upload any missing objects and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`. The loader retries bucket `AccessDenied` for 40×15s and prints the same manual grant command on timeout; it rejects a stale setup script whose SHA-256 does not match the deployment.
 
 ### Tailscale exposure
 
@@ -181,6 +181,19 @@ For a Tailscale replacement, also run `sudo /opt/opencode/bin/tailscale-setup.sh
 Adjust the grant source, destination port (`443`, `8443`, or `10000`), and `nodeAttrs` for your policy. Omit the Funnel node attribute unless you intend to use Funnel; Public Funnel access is not protected by tailnet grants and is gated only by OpenCode authentication.
 
 - Create a tagged auth key in the Tailscale admin console for `tag:opencode-lightsail`: preauthorized, non-ephemeral, and preferably single-use with a short expiry. Save it locally as `tailscale-auth.key` with mode `0600`. Never put it in CDK context, user data, templates, outputs, `secrets.env`, MOTD, logs, or backups; never pass key material on a command line or print it. The stack does not accept a `tailscaleAuthKey` context key (unknown context keys are ignored).
+- The full `tailscale-setup.sh` script is uploaded to the private bucket at `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh`; user data installs only a root-owned loader at `/opt/opencode/bin/tailscale-setup.sh` (mode `0750`). Render the configured script locally with the same CDK account, region, and context as the deploy; the loader verifies its SHA-256 against the deployment on every invocation and never caches it:
+
+  ```bash
+  CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
+    pnpm render:tailscale-setup \
+    -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
+    > tailscale-setup.rendered.sh
+  aws s3 cp tailscale-setup.rendered.sh \
+    s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh --region <region>
+  ```
+
+  Include `-c instanceName=...`, `-c bucketName=...`, `-c tailscaleAccess=funnel`, and `-c tailscaleHttpsPort=8443` (or `10000`) in the render command whenever those keys differ from defaults or are used in the deploy. The object path is derived from `instanceName`, so deployments sharing the account-scoped default bucket do not collide. The setup script object is public configuration (no secrets), operator-managed, and never deleted automatically by setup or backups.
+
 - Upload the key to the private Lightsail bucket at the per-instance path `s3://<BucketName>/tailscale/<InstanceName>/auth-key`. The path is derived from `instanceName`, so deployments sharing the account-scoped default bucket do not collide:
 
   ```bash
@@ -188,7 +201,7 @@ Adjust the grant source, destination port (`443`, `8443`, or `10000`), and `node
     s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
   ```
 
-  If the bucket already exists (retained or imported), upload the key before deploying so first boot can complete unattended. On a fresh deployment the bucket does not exist until the stack deploys, so the first boot intentionally fails with missing-key instructions while SSH, OpenCode on loopback, and cron remain available.
+  If the bucket already exists (retained or imported), upload both the setup script object and the auth key before deploying so first boot can complete unattended. On a fresh deployment the bucket does not exist until the stack deploys, so the first boot intentionally fails with clear missing setup-script instructions while SSH, OpenCode on loopback, and cron remain available.
 
 - Tagged auth keys only: OAuth client enrollment, Headscale/`--login-server`, custom Tailscale domains, and multi-label tailnet suffixes are not supported.
 - `tailscale-setup.sh apply` installs or upgrades the official Tailscale package and requires version `>=1.52.0`; the instance needs outbound access to Tailscale control/DERP servers. Default Lightsail egress works for this. Inbound UDP 41641 is not opened; Tailscale uses its outbound tunnel/NAT traversal/DERP.
@@ -214,22 +227,30 @@ Tailscale mode requires `dnsMode=manual` (the default) and rejects `dnsMode=rout
 
 #### Fresh deployment: wait, upload, apply
 
-A fresh Tailscale deployment is intentionally two-step. Do not upload or run `apply` merely because SSH works: wait until first boot reaches completion or failure in `/var/log/opencode-bootstrap.log` so you do not race bootstrap. `apply` and `remove` take an exclusive non-blocking `flock` on `/run/opencode-tailscale.lock`; concurrent commands fail with `another tailscale-setup command is running; wait for it to finish`. `status` is read-only and unlocked.
+A fresh Tailscale deployment is intentionally two-step. Do not upload or run `apply` merely because SSH works: wait until first boot reaches completion or failure in `/var/log/opencode-bootstrap.log` so you do not race bootstrap. The bucket loader retries `AccessDenied` for 40×15s, fails immediately on a missing setup-script object with render/upload instructions, and rejects a SHA-256 mismatch without executing the stale script. `apply` and `remove` in the downloaded script take an exclusive non-blocking `flock` on `/run/opencode-tailscale.lock`; concurrent commands fail with `another tailscale-setup command is running; wait for it to finish`. `status` is read-only and unlocked but still uses the loader to fetch and verify the script.
 
 1. Deploy the stack with `exposure=tailscale` as above.
-2. Wait for bootstrap to finish in the log. On a fresh bucket, expect an expected missing-key failure with OpenCode healthy and cron enabled; OpenCode is still reachable over loopback/SSH tunnel, and the MOTD prints `Tailscale Serve not configured` with upload/apply instructions instead of a dead URL. The stack outputs `Hostname` and `OpenCodeUrl` describe the intended endpoint and become live only after `apply`.
+2. Wait for bootstrap to finish in the log. On a fresh bucket, expect the loader's missing setup-script failure (or, if the setup script is already present but the key is absent, the missing-key failure) with OpenCode healthy and cron enabled; OpenCode is still reachable over loopback/SSH tunnel, and the MOTD prints `Tailscale Serve not configured` with both upload/apply instructions instead of a dead URL. The stack outputs `Hostname` and `OpenCodeUrl` describe the intended endpoint and become live only after `apply`.
 
    ```bash
    ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp> \
      'sudo tail -n 200 /var/log/opencode-bootstrap.log'
    ```
 
-3. With the retained/imported bucket already populated, skip to step 4. For a fresh bucket, upload the auth key after the bucket exists and bootstrap has reached completion/failure:
+3. With the retained/imported bucket already containing a matching setup script object and auth key, skip to step 4. Otherwise, after the bucket exists and bootstrap has reached completion/failure, render the setup script with the same CDK account, region, and context as the deploy, then upload both objects:
 
    ```bash
+   CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
+     pnpm render:tailscale-setup \
+     -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
+     > tailscale-setup.rendered.sh
+   aws s3 cp tailscale-setup.rendered.sh \
+     s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh --region <region>
    aws s3 cp tailscale-auth.key \
      s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
    ```
+
+   Add `-c instanceName=...`, `-c bucketName=...`, `-c tailscaleAccess=funnel`, and/or `-c tailscaleHttpsPort=8443` to the render command whenever those keys differ from defaults or are used in the deploy. If a retained bucket already has a setup script object, overwrite it whenever the deployment context or `tailscale-setup.sh` asset changed; the loader rejects stale hashes.
 
 4. SSH in and run `apply`, then inspect status:
 
@@ -239,13 +260,13 @@ A fresh Tailscale deployment is intentionally two-step. Do not upload or run `ap
    sudo /opt/opencode/bin/tailscale-setup.sh status
    ```
 
-   `apply` installs/upgrades Tailscale, enables and starts `tailscaled.service`, enrolls the node with `tag:opencode-lightsail` if `NeedsLogin` or `--reauth`, verifies the exact DNS name/tags/MagicDNS suffix and certificate coverage, then creates/adopts the Serve or Funnel handler. If the node is already `Running` and verified and `--reauth` is not given, it does not call `tailscale up` or fetch S3. On success, delete the bucket object and revoke/clean up local key copies as appropriate:
+   Each invocation of `/opt/opencode/bin/tailscale-setup.sh` is the small root-owned loader: it downloads the configured script from `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` into a fresh root-only temporary directory, verifies its SHA-256 against the deployment, passes the arguments through, and removes the temporary copy on exit. It never caches the script, so updates are taken from the bucket only when the hash matches the deployment. `apply` installs/upgrades Tailscale, enables and starts `tailscaled.service`, enrolls the node with `tag:opencode-lightsail` if `NeedsLogin` or `--reauth`, verifies the exact DNS name/tags/MagicDNS suffix and certificate coverage, then creates/adopts the Serve or Funnel handler. If the node is already `Running` and verified and `--reauth` is not given, it does not call `tailscale up` or fetch the auth key. On success, delete the auth key object and revoke/clean up local key copies as appropriate:
 
    ```bash
    aws s3 rm s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
    ```
 
-   Deleting the auth key does not deauthorize the node or remove Serve/Funnel. Manage node access by deleting the device in the Tailscale admin console.
+   Keep the setup script object in the bucket while the deployment remains active or may be replaced, because `apply`, `remove`, and `status` fetch it through the loader; delete it when rolling back or decommissioning. Deleting the auth key does not deauthorize the node or remove Serve/Funnel. Manage node access by deleting the device in the Tailscale admin console.
 
 #### Verify Tailscale Serve or Funnel
 
@@ -301,13 +322,15 @@ sudo journalctl -u tailscaled.service -n 100 --no-pager
 sudo tailscale serve status --json
 sudo cat /opt/opencode/tailscale-serve.state
 tailscale netcheck
+aws s3api head-object --bucket <BucketName> --key tailscale/<InstanceName>/tailscale-setup.sh --region <region>
 aws s3api head-object --bucket <BucketName> --key tailscale/<InstanceName>/auth-key --region <region>
 ```
 
 Common failures and recovery:
 
+- **Missing setup script (HTTP 404) or SHA-256 mismatch:** the loader at `/opt/opencode/bin/tailscale-setup.sh` fails before executing the script. A missing object prints the exact `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` URI plus the render and upload commands; a mismatch prints the observed and expected SHA-256 and the same upload instructions. Re-render with the exact CDK account, region, and context used by the stack, upload over the object, and rerun `sudo /opt/opencode/bin/tailscale-setup.sh apply`. The loader never caches or executes a mismatched object; overwriting the object with a matching render fixes it without replacing the instance.
 - **Missing auth key (HTTP 404):** setup fails with the exact object URI, upload command, and `sudo /opt/opencode/bin/tailscale-setup.sh apply` instructions. Upload the key and rerun `apply`. An expired, consumed, or rejected key fails during `tailscale up`; create a fresh tagged preauthorized key, overwrite the bucket object, and rerun `apply` (use `apply --reauth` when rotating an already enrolled node).
-- **Bucket access denied:** setup retries `AccessDenied` 40 times at 15-second intervals, then prints the manual grant command:
+- **Bucket access denied:** the loader retries `AccessDenied` while reading the setup script and the downloaded script retries it while reading the auth key, 40 times at 15-second intervals each, then prints the manual grant command:
 
   ```bash
   aws lightsail set-resource-access-for-bucket \
@@ -317,7 +340,7 @@ Common failures and recovery:
     --region <region>
   ```
 
-  Run that promptly after any instance replacement or late bucket access, then rerun `apply` if bootstrap timed out. Check `fetch-secrets.sh`, `opencode-secrets.service`, and the bootstrap log as well; both helpers retry while access propagates.
+  Run that promptly after any instance replacement or late bucket access, then rerun `apply` if bootstrap timed out. Check `fetch-secrets.sh`, `opencode-secrets.service`, and the bootstrap log as well; all three helpers retry while access propagates.
 
 - **MagicDNS or HTTPS Certificates disabled / certificate does not cover hostname:** the preflight fails before Serve/Funnel if `.CertDomains` does not cover `tailscaleHostname`. Enable MagicDNS and HTTPS Certificates in the admin console, confirm `CertDomains` includes the hostname or a covering wildcard/domain, then rerun `apply`.
 - **Wrong MagicDNS name, suffix, or tag:** verification prints observed versus expected DNS name/suffix/tags and refuses before Serve/Funnel. Delete or deauthorize the conflicting/old device in the admin console, or create a new tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth`. Use `remove` and re-enroll if needed. This commonly happens after replacing an instance while the old node still holds the hostname; setup fails closed instead of creating a suffixed duplicate or proceeding.
@@ -339,7 +362,7 @@ sudo /opt/opencode/bin/tailscale-setup.sh status
 aws s3 rm s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
 ```
 
-Revoke the old key and delete/deauthorize the old device if replacing identity in the Tailscale admin console. `apply --reauth` fetches the object and runs `tailscale up --force-reauth`; without `--reauth`, a running verified node skips S3. The script never deletes the bucket object or tailnet device automatically.
+Revoke the old key and delete/deauthorize the old device if replacing identity in the Tailscale admin console. `apply --reauth` fetches the auth key object and runs `tailscale up --force-reauth`; without `--reauth`, a running verified node skips the auth key object. The loader still fetches and SHA-256-verifies `tailscale/<InstanceName>/tailscale-setup.sh` from the bucket on every invocation, so keep that object in place. Neither the loader nor the script deletes bucket objects or tailnet devices automatically.
 
 Remove only the owned Serve/Funnel handler:
 
@@ -347,14 +370,14 @@ Remove only the owned Serve/Funnel handler:
 sudo /opt/opencode/bin/tailscale-setup.sh remove
 ```
 
-`remove` verifies that the recorded state matches live owned handler/visibility, runs only the mode-specific `tailscale serve --https=<port> off` or `tailscale funnel --https=<port> off`, confirms the handler is gone, and deletes only `/opt/opencode/tailscale-serve.state`. If no state file exists it reports `no owned Tailscale Serve handler recorded` and exits 0. It does not touch unrelated ports/handlers, stop or disable `tailscaled`, uninstall Tailscale, log out the node, or delete the bucket key object. To decommission fully: run `remove`, delete the bucket object, revoke keys, optionally `sudo tailscale logout`, delete the device in the Tailscale admin console, and uninstall Tailscale manually only if desired.
+`remove` verifies that the recorded state matches live owned handler/visibility, runs only the mode-specific `tailscale serve --https=<port> off` or `tailscale funnel --https=<port> off`, confirms the handler is gone, and deletes only `/opt/opencode/tailscale-serve.state`. If no state file exists it reports `no owned Tailscale Serve handler recorded` and exits 0. It does not touch unrelated ports/handlers, stop or disable `tailscaled`, uninstall Tailscale, log out the node, or delete bucket objects. To decommission fully: run `remove` while the setup script object is readable, delete the setup script and auth key objects, revoke keys, optionally `sudo tailscale logout`, delete the device in the Tailscale admin console, and uninstall Tailscale manually only if desired.
 
 #### Move an existing Caddy deployment to Tailscale
 
 1. Run a final backup on the current instance: `sudo /opt/opencode/bin/backup-sync.sh`.
-2. Switch context to `exposure=tailscale`, `tailscaleHostname=<device>.<tailnet>.ts.net`, and `dnsMode=manual`. Drop Route 53 context (`dnsMode=route53`, `hostedZoneId`) because Tailscale rejects it; remove the old Route 53 record separately if desired. If the retained/imported bucket already exists, upload the auth key to `s3://<BucketName>/tailscale/<InstanceName>/auth-key` before deploying (the path uses the new `InstanceName`).
+2. Switch context to `exposure=tailscale`, `tailscaleHostname=<device>.<tailnet>.ts.net`, and `dnsMode=manual`. Drop Route 53 context (`dnsMode=route53`, `hostedZoneId`) because Tailscale rejects it; remove the old Route 53 record separately if desired. Render the setup script with this exact context and, if the retained/imported bucket already exists, upload both the setup script to `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` and the auth key to `s3://<BucketName>/tailscale/<InstanceName>/auth-key` before deploying (the paths use the new `InstanceName`).
 3. Run `pnpm diff --profile <profile>`. Expect user-data changes, firewall changes from 22/80/443 to 22 only, no Route 53 resource, and instance replacement.
-4. Deploy, then promptly grant bucket access for the replacement using `aws lightsail set-resource-access-for-bucket` above. Wait for bootstrap to complete or fail in `/var/log/opencode-bootstrap.log`; if the key was absent or upload/access was late, upload it and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`.
+4. Deploy, then promptly grant bucket access for the replacement using `aws lightsail set-resource-access-for-bucket` above. Wait for bootstrap to complete or fail in `/var/log/opencode-bootstrap.log`; if either object was absent, stale, or upload/access was late, upload the matching setup script and/or key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`.
 5. Verify Tailscale access as above. Restore OpenCode database/config from bucket backups manually if needed (the old root state is lost on replacement; workspace via git). Update or remove the old manual DNS `A` record as appropriate: Serve needs no public DNS, and Funnel uses `*.ts.net` DNS. The old Caddy instance has no Tailscale node.
 
 #### Roll back Tailscale to Caddy
@@ -370,7 +393,7 @@ sudo /opt/opencode/bin/tailscale-setup.sh remove
    Add `-c dnsMode=route53 -c hostedZoneId=...` and optional `-c recordName=...` only if using Route 53, and optional `-c tlsMode=auto|http`. Explicitly drop `-c tailscaleAccess=funnel` (funnel with `caddy` fails validation) and omit `-c tailscaleHostname`/`-c tailscaleHttpsPort` (valid values are ignored under Caddy, but omit for clarity). Expect instance replacement, ports 22/80/443 reopened, and Caddy restored.
 
 3. Grant bucket access promptly with `aws lightsail set-resource-access-for-bucket`, wait for bootstrap, and restore OpenCode database/config from bucket backups manually if needed. Update the manual DNS `A` record to the new `PublicIp`; Route 53 mode updates its record automatically.
-4. Delete `s3://<BucketName>/tailscale/<InstanceName>/auth-key` if present, delete local key copies, revoke reusable keys, and delete the old Tailscale node if not already deleted. The retained bucket and backups remain.
+4. Delete `s3://<BucketName>/tailscale/<InstanceName>/auth-key` and `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` if present, delete local key copies, revoke reusable keys, and delete the old Tailscale node if not already deleted. The retained bucket and backups remain.
 
 ### DNS and TLS modes (Caddy exposure only)
 
@@ -412,7 +435,7 @@ sudo journalctl -u caddy -b --no-pager
 
 ### Login MOTD
 
-An interactive SSH login prints the MOTD. With the default Caddy exposure it shows the OpenCode URL, `OPENCODE_PASSWORD`, `opencode.service` and `caddy.service` status, workspace path, and pairing/TUI commands. With `exposure=tailscale`, it shows `opencode.service` and `tailscaled.service` status; before Serve/Funnel is configured and verified it prints `Tailscale Serve not configured` with the bucket upload and `tailscale-setup.sh apply` instructions instead of a dead URL. Once configured it prints the exact Tailscale URL (including `:<tailscaleHttpsPort>` when not 443), pairing/TUI commands, and a Funnel public warning only while a live Funnel handler is active. Non-interactive commands such as `scp` and `ssh host command` still run the MOTD script as root but PAM does not display its text.
+An interactive SSH login prints the MOTD. With the default Caddy exposure it shows the OpenCode URL, `OPENCODE_PASSWORD`, `opencode.service` and `caddy.service` status, workspace path, and pairing/TUI commands. With `exposure=tailscale`, it shows `opencode.service` and `tailscaled.service` status; before Serve/Funnel is configured and verified it prints `Tailscale Serve not configured` with the setup script and auth key upload and `tailscale-setup.sh apply` instructions instead of a dead URL. Once configured it prints the exact Tailscale URL (including `:<tailscaleHttpsPort>` when not 443), pairing/TUI commands, and a Funnel public warning only while a live Funnel handler is active. Non-interactive commands such as `scp` and `ssh host command` still run the MOTD script as root but PAM does not display its text.
 
 ### GitHub CLI, Docker, and Git identity
 
@@ -513,16 +536,17 @@ sudo cat /opt/opencode/tailscale-serve.state
 ls -l /opt/opencode/secrets.env /opt/opencode/tailscale-serve.state /home/ubuntu/.config/opencode/service.json
 ```
 
-`/opt/opencode/secrets.env` is mode `0600` and contains `OPENCODE_PASSWORD`. `/opt/opencode/tailscale-serve.state` exists only in Tailscale mode, is root-owned mode `0600`, and records the owned handler metadata. The Tailscale auth key is a separate secret uploaded to the private bucket at `s3://<BucketName>/tailscale/<InstanceName>/auth-key` (besides the operator's local file); it is not in `secrets.env`, user data, templates, outputs, MOTD, or backups. Setup fetches it under `/run/opencode-tailscale.*` (mode `0600`), strips newlines into a `0600` file, and removes/shreds temporary files on exit. Never print, copy, or pass the key on a command line; treat it, `secrets.env`, and the bucket objects as secrets:
+`/opt/opencode/secrets.env` is mode `0600` and contains `OPENCODE_PASSWORD`. `/opt/opencode/tailscale-serve.state` exists only in Tailscale mode, is root-owned mode `0600`, and records the owned handler metadata. In Tailscale mode `/opt/opencode/bin/tailscale-setup.sh` (mode `0750`) is a root-owned loader, not the full setup script: it downloads `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` into a fresh root-only temporary directory, verifies its SHA-256 against the deployment, runs it with the supplied arguments, and removes the temporary copy on exit. The setup script object contains only public configuration, not secrets. The Tailscale auth key is a separate secret uploaded to the private bucket at `s3://<BucketName>/tailscale/<InstanceName>/auth-key` (besides the operator's local file); it is not in `secrets.env`, user data, templates, outputs, MOTD, or backups. Setup fetches it under `/run/opencode-tailscale.*` (mode `0600`), strips newlines into a `0600` file, and removes/shreds temporary files on exit. Never print, copy, or pass the key on a command line; treat the key, `secrets.env`, and database/config backups as secrets:
 
 ```bash
 sudo cat /opt/opencode/secrets.env
 aws s3 ls s3://<BucketName>/ --region eu-west-2
+aws s3api head-object --bucket <BucketName> --key tailscale/<InstanceName>/tailscale-setup.sh --region eu-west-2
 aws s3api head-object --bucket <BucketName> --key tailscale/<InstanceName>/auth-key --region eu-west-2
 aws s3 cp s3://<BucketName>/secrets.env - --region eu-west-2
 ```
 
-Use `head-object` only for key metadata/existence and the grant diagnostics in [Tailscale exposure](#tailscale-exposure); do not download the key just to inspect it.
+Use `head-object` only for key metadata/existence and the grant diagnostics in [Tailscale exposure](#tailscale-exposure); do not download the auth key just to inspect it.
 
 ## Back up and restore
 
@@ -555,10 +579,11 @@ sudo DRY_RUN=1 RETENTION_DAYS=7 /opt/opencode/bin/backup-sync.sh
 ### Backup inventory and secret handling
 
 - `s3://<BucketName>/secrets.env`: generated server password. It is retained across instance replacement and is not part of the database or config backups.
+- `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh`: operator-uploaded rendered Tailscale setup script. It is non-secret public configuration, rendered with the same CDK account, region, and context as the deploy, and fetched and SHA-256-verified by the loader on every `apply`, `remove`, and `status` invocation. Keep it in place while the deployment is active or may be replaced; a missing or stale object makes the loader fail clearly. It is not included in backup artifacts and is never deleted automatically by setup.
 - `s3://<BucketName>/tailscale/<InstanceName>/auth-key`: optional Tailscale auth-key object, present only while an operator leaves it in the bucket. It is sensitive, operator-managed, not embedded in user data/template/MOTD/outputs, not included in backup artifacts, and never deleted automatically by setup. Delete it after successful enrollment or rotation and revoke keys/delete devices in the Tailscale admin console.
 - `opencode-db-<UTC stamp>.db`: full OpenCode SQLite state. It contains sessions and provider credentials or OAuth tokens configured through OpenCode. Treat every database backup as a secret.
 - `opencode-config-<UTC stamp>.tar.gz`: non-secret configuration files only. Secrets such as `service.json` and `cli.json` are excluded.
-- The Lightsail bucket is private, lives in the `OpenCodeLightsail` stack, and is retained across stack deletion. Bucket access is declared with `ResourcesReceivingAccess`; an imported bucket may need a follow-up deploy and drift check, and a replacement instance may need the optional manual grant. Anyone with bucket or instance access can read the password, database, provider credentials, and any Tailscale auth-key object left in the bucket.
+- The Lightsail bucket is private, lives in the `OpenCodeLightsail` stack, and is retained across stack deletion. Bucket access is declared with `ResourcesReceivingAccess`; an imported bucket may need a follow-up deploy and drift check, and a replacement instance may need the optional manual grant. Anyone with bucket or instance access can read the password, database, provider credentials, any Tailscale auth-key object left in the bucket, and the non-secret Tailscale setup script object.
 - The workspace is not backed up. Its canonical backup is upstream git.
 
 ### Restore a whole instance from a Lightsail snapshot
@@ -580,13 +605,13 @@ sudo /opt/opencode/bin/tailscale-setup.sh status
 sudo bash -c 'set -a; . /opt/opencode/secrets.env; set +a; curl -fsS -u "opencode:${OPENCODE_PASSWORD}" http://127.0.0.1:49374/api/info'
 ```
 
-The snapshot contains local backups, secrets, config, and the workspace as of the snapshot time. In Tailscale mode it also contains `/var/lib/tailscale/tailscaled.state` and `/opt/opencode/tailscale-serve.state`, which copy the node identity and Serve ownership state. Never run the old and restored instances concurrently. The restored device can conflict with or duplicate the old device's MagicDNS name; setup verifies the exact name/tags/suffix and refuses on mismatch. Delete/deauthorize the old device in the Tailscale admin console, or on the restored instance run `sudo tailscale logout`, delete the old device, upload a fresh tagged auth key to `s3://<BucketName>/tailscale/<InstanceName>/auth-key`, then run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` (or `apply` if the node needs login) and verify identity/Serve. Never use `serve reset`, `funnel reset`, or `--reset`.
+The snapshot contains local backups, secrets, config, and the workspace as of the snapshot time. In Tailscale mode it also contains `/var/lib/tailscale/tailscaled.state` and `/opt/opencode/tailscale-serve.state`, which copy the node identity and Serve ownership state; the setup script itself is still fetched from the bucket by the loader. Never run the old and restored instances concurrently. The restored device can conflict with or duplicate the old device's MagicDNS name; setup verifies the exact name/tags/suffix and refuses on mismatch. Delete/deauthorize the old device in the Tailscale admin console, or on the restored instance run `sudo tailscale logout`, delete the old device, ensure the matching setup script is at `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh`, upload a fresh tagged auth key to `s3://<BucketName>/tailscale/<InstanceName>/auth-key`, then run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` (or `apply` if the node needs login) and verify identity/Serve. Never use `serve reset`, `funnel reset`, or `--reset`.
 
 ### Restore state from bucket backups
 
 Use this procedure to restore OpenCode sessions and configuration into a fresh instance while reusing the retained bucket secrets. The bucket keeps `secrets.env`, so the fresh instance boots with the same password. On a fresh deploy, declarative `ResourcesReceivingAccess` grants the new instance bucket access automatically; a replacement instance may need the manual grant from [Resize or replace the instance (optional)](#resize-or-replace-the-instance-optional). Bootstrap recreates the managed service configuration.
 
-1. Deploy or redeploy `OpenCodeLightsail` with the same bucket configuration and wait for bootstrap to finish. If the bucket already exists from a retained or prior deployment, import it into the stack first (see [Bucket access and existing buckets](#bucket-access-and-existing-buckets)) and check access after the deploy and drift check. Verify OpenCode is healthy. For `exposure=tailscale`, the fresh deployment is still a two-step flow: ensure the retained bucket has a tagged auth key at `tailscale/<InstanceName>/auth-key`, wait for bootstrap completion/failure in `/var/log/opencode-bootstrap.log` (do not race it merely because SSH is available), upload the key if needed, and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`; delete the old Tailscale device first if restoring onto a replacement to avoid duplicate identity. See [Tailscale exposure](#tailscale-exposure).
+1. Deploy or redeploy `OpenCodeLightsail` with the same bucket configuration and wait for bootstrap to finish. If the bucket already exists from a retained or prior deployment, import it into the stack first (see [Bucket access and existing buckets](#bucket-access-and-existing-buckets)) and check access after the deploy and drift check. Verify OpenCode is healthy. For `exposure=tailscale`, the fresh deployment is still a two-step flow: ensure the retained bucket has a setup script matching this deployment's exact context at `tailscale/<InstanceName>/tailscale-setup.sh` and a tagged auth key at `tailscale/<InstanceName>/auth-key`, wait for bootstrap completion/failure in `/var/log/opencode-bootstrap.log` (do not race it merely because SSH is available), render/upload either object if missing or stale, and run `sudo /opt/opencode/bin/tailscale-setup.sh apply`; delete the old Tailscale device first if restoring onto a replacement to avoid duplicate identity. See [Tailscale exposure](#tailscale-exposure).
 2. SSH in, stop OpenCode, and list available backups:
 
 ```bash
@@ -695,9 +720,10 @@ sudo /opt/opencode/bin/tailscale-setup.sh remove
 # Optional: fully log out the node, then delete the device in the Tailscale admin console
 sudo tailscale logout
 aws s3 rm s3://<BucketName>/tailscale/<InstanceName>/auth-key --region eu-west-2
+aws s3 rm s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh --region eu-west-2
 ```
 
-`remove` deletes only the owned Serve/Funnel handler and state file; never use `serve reset`, `funnel reset`, or `--reset`. Delete the old Tailscale device and revoke reusable keys in the Tailscale admin console, and delete local auth-key copies. Destroying the stack does not delete the tailnet node, revoke keys, or delete the bucket key object.
+`remove` deletes only the owned Serve/Funnel handler and state file; never use `serve reset`, `funnel reset`, or `--reset`. Delete the old Tailscale device and revoke reusable keys in the Tailscale admin console, and delete local auth-key copies. Destroying the stack does not delete the tailnet node, revoke keys, or delete the bucket key or setup script objects.
 
 Destroy the stack:
 
@@ -705,7 +731,7 @@ Destroy the stack:
 pnpm destroy --profile <your-profile>
 ```
 
-`pnpm destroy` destroys the single `OpenCodeLightsail` stack. It removes the instance, static IP, Route 53 DNS record when present (Caddy mode only), and AutoSnapshots. The private bucket is retained and stays behind with `secrets.env`, database backups, config archives, and any Tailscale auth-key object left in it. Tailnet devices and Tailscale auth keys are outside the stack and are not cleaned up automatically. The stack has no termination protection.
+`pnpm destroy` destroys the single `OpenCodeLightsail` stack. It removes the instance, static IP, Route 53 DNS record when present (Caddy mode only), and AutoSnapshots. The private bucket is retained and stays behind with `secrets.env`, database backups, config archives, and any Tailscale auth-key and setup-script objects left in it. Tailnet devices and Tailscale auth keys are outside the stack and are not cleaned up automatically. The stack has no termination protection.
 
 To redeploy with the same durable state:
 
@@ -722,9 +748,9 @@ To redeploy with the same durable state:
    pnpm diff --profile <your-profile>
    ```
 
-   Import does not validate property values. Check drift and bucket access after deploy. For Tailscale redeploy, include `-c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net -c dnsMode=manual` (and optional `tailscaleAccess`/`tailscaleHttpsPort`). Ensure the bucket has a fresh tagged auth key at `tailscale/<InstanceName>/auth-key` or upload it after bootstrap, wait for bootstrap completion/failure in `/var/log/opencode-bootstrap.log`, run `sudo /opt/opencode/bin/tailscale-setup.sh apply`, and verify. Delete any old Tailscale device in the admin console before redeploying to avoid duplicate MagicDNS names.
+   Import does not validate property values. Check drift and bucket access after deploy. For Tailscale redeploy, include `-c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net -c dnsMode=manual` (and optional `tailscaleAccess`/`tailscaleHttpsPort`). Ensure the bucket has a setup script rendered with the exact redeploy context at `tailscale/<InstanceName>/tailscale-setup.sh` and a fresh tagged auth key at `tailscale/<InstanceName>/auth-key`, or render/upload them after bootstrap, wait for bootstrap completion/failure in `/var/log/opencode-bootstrap.log`, run `sudo /opt/opencode/bin/tailscale-setup.sh apply`, and verify. Delete any old Tailscale device in the admin console before redeploying to avoid duplicate MagicDNS names.
 
-3. Confirm the new instance has bucket access. If access is missing after the import or an instance replacement, run the manual grant from [Resize or replace the instance (optional)](#resize-or-replace-the-instance-optional) while bootstrap retries. Tailscale setup also retries `AccessDenied` for 40×15s and prints the grant command on timeout.
+3. Confirm the new instance has bucket access. If access is missing after the import or an instance replacement, run the manual grant from [Resize or replace the instance (optional)](#resize-or-replace-the-instance-optional) while bootstrap retries. The Tailscale loader and downloaded script also retry `AccessDenied` for 40×15s each and print the grant command on timeout.
 4. Bootstrap fetches the existing `secrets.env` and reuses the same `OPENCODE_PASSWORD`.
 5. The new stack gets a new `PublicIp`. In Caddy manual DNS mode, update the `A` record to the new `PublicIp`; Caddy Route 53 mode updates the record automatically. Tailscale Serve/Funnel needs no public DNS record (Funnel uses `*.ts.net` DNS).
 6. If you need OpenCode sessions/config, restore manually from the bucket backups using [Restore state from bucket backups](#restore-state-from-bucket-backups).
@@ -738,7 +764,7 @@ aws s3 rm s3://<BucketName> --recursive --region eu-west-2
 aws lightsail delete-bucket --bucket-name <BucketName> --force-delete --region eu-west-2
 ```
 
-Deleting the bucket permanently loses `secrets.env`, all backups, and any Tailscale auth-key object. A later fresh deploy with a newly created bucket generates a fresh password and still needs a Tailscale auth key uploaded after bootstrap for Tailscale exposure.
+Deleting the bucket permanently loses `secrets.env`, all backups, and any Tailscale auth-key and setup-script objects. A later fresh deploy with a newly created bucket generates a fresh password and still needs the rendered setup script and a Tailscale auth key uploaded after bootstrap for Tailscale exposure.
 
 ## Cost levers
 

@@ -50,16 +50,27 @@ pnpm deploy --profile <profile> \
 
 `tailscaleHostname` is a lowercase MagicDNS FQDN like `box.tail1234.ts.net`. `tailscaleAccess` defaults to `serve`. Tailscale mode rejects `dnsMode=route53` and `tlsMode=http`.
 
-Fresh deployments are two-step. Wait for `/var/log/opencode-bootstrap.log` to finish or fail, then upload the auth key and run `apply`:
+Tailscale mode offloads the full setup script from user data to the private bucket at `tailscale/<InstanceName>/tailscale-setup.sh`. The instance installs only a small root-owned loader at `/opt/opencode/bin/tailscale-setup.sh` that downloads the configured script from the bucket, verifies its SHA-256 against the deployment, executes it with the requested arguments, and removes its temporary copy. Render the script with the same CDK account, region, and context as the deploy:
 
 ```bash
+CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
+  pnpm render:tailscale-setup \
+  -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
+  > tailscale-setup.rendered.sh
+```
+
+Fresh deployments are two-step. Wait for `/var/log/opencode-bootstrap.log` to finish or fail (a fresh bucket first fails clearly because the setup script object is missing), then upload both objects and run `apply`:
+
+```bash
+aws s3 cp tailscale-setup.rendered.sh \
+  s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh --region <region>
 aws s3 cp tailscale-auth.key \
   s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
 ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp>
 sudo /opt/opencode/bin/tailscale-setup.sh apply
 ```
 
-With an existing retained bucket, upload the key before deploying. Open `OpenCodeUrl` from a granted tailnet device; only TCP 22 should be open. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
+With an existing retained bucket, upload both objects before deploying so first boot can run `apply` unattended. The loader rejects missing, stale, or wrong-context script objects with the exact upload commands. Include the same `instanceName`, `bucketName`, `tailscaleAccess`, and `tailscaleHttpsPort` flags in the render command when you override them for the deploy. Open `OpenCodeUrl` from a granted tailnet device; only TCP 22 should be open. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
 
 ## Deploy Tailscale Funnel
 
@@ -71,7 +82,7 @@ pnpm deploy --profile <profile> \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
 
-Use the same upload and `apply` steps as Serve.
+Use the same render, upload, and `apply` steps as Serve, keeping `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in both the deploy and render commands.
 
 ## Deploy Caddy
 

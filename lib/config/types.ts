@@ -24,6 +24,7 @@ export interface TailscaleConfig {
   access: TailscaleAccess;
   httpsPort: TailscaleHttpsPort;
   authKeyObject: string;
+  setupScriptObject: string;
 }
 
 export interface DnsManual {

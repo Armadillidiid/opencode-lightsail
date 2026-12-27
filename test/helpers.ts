@@ -25,10 +25,27 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     access: "serve",
     httpsPort: 443,
     authKeyObject: "tailscale/opencode-lightsail/auth-key",
+    setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
   },
 };
 
-export const USER_DATA_BUDGET_BYTES = 15 * 1024;
+/** Effective raw UserData budget before CloudFormation base64 expansion. */
+export const USER_DATA_BUDGET_BYTES = 12 * 1024;
+/** Current alias matching the CloudFormation/Lightsail encoded 16 KiB limit. */
+export const USER_DATA_RAW_BUDGET_BYTES = USER_DATA_BUDGET_BYTES;
+/** Outer base64-encoded UserData size limit enforced by Lightsail. */
+export const USER_DATA_ENCODED_BUDGET_BYTES = 16 * 1024;
+
+/** Measures raw UTF-8 and CloudFormation outer base64 UserData sizes. */
+export const userDataSizes = (
+  raw: string,
+): { rawBytes: number; base64Bytes: number } => ({
+  rawBytes: Buffer.byteLength(raw, "utf8"),
+  base64Bytes: Buffer.byteLength(
+    Buffer.from(raw, "utf8").toString("base64"),
+    "utf8",
+  ),
+});
 
 export const renderFixture = (
   overrides: Partial<UserDataValues> = {},

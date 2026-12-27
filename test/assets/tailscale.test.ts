@@ -3,16 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { DEPLOYMENT } from "../../lib/deployment/constants.ts";
-import {
-  assertShellSyntax,
-  extractInstalledFile,
-  readAsset,
-  renderTailscaleFixture,
-} from "../helpers.ts";
+import { createHash } from "node:crypto";
+import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
+import { assertShellSyntax, readAsset, TAILSCALE_FIXTURE } from "../helpers.ts";
 
-const script = renderTailscaleFixture();
-const setup = extractInstalledFile(script, DEPLOYMENT.tailscaleSetupScriptPath);
+const setup = renderTailscaleSetupScript(TAILSCALE_FIXTURE);
 const asset = readAsset("tailscale-setup.sh");
 const tempDir = mkdtempSync(join(tmpdir(), "opencode-tailscale-test-"));
 const setupPath = join(tempDir, "tailscale-setup.sh");
@@ -96,6 +91,20 @@ describe("tailscale-setup.sh static contract", () => {
   it("passes shell syntax checks for raw and rendered assets", () => {
     assertShellSyntax("bash", asset);
     assertShellSyntax("bash", setup);
+  });
+
+  it("renders the configured script without residual tokens", () => {
+    expect(setup).toContain('B="opencode-lightsail-123456789012"');
+    expect(setup).toContain('R="eu-west-2"');
+    expect(setup).toContain('H="box.tail1234.ts.net"');
+    expect(setup).toContain('A="serve"');
+    expect(setup).toContain('P="443"');
+    expect(setup).toContain('K="tailscale/opencode-lightsail/auth-key"');
+    expect(setup).toContain('W="/opt/opencode/bin/tailscale-setup.sh"');
+    expect(setup.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(createHash("sha256").update(setup, "utf8").digest("hex")).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
   });
 
   it("keeps destructive reset, down, uninstall, and bucket deletion commands absent", () => {
@@ -656,5 +665,58 @@ describe("tailscale-setup.sh pure functions", () => {
     for (const malformed of ["1.52", "1.52.0.1", "banana", ""]) {
       expect(invokeStatus("version_at_least", [malformed, "1.52.0"])).toBe(2);
     }
+  });
+});
+
+describe("render-tailscale-setup CLI", () => {
+  const runCli = (args: string[], env: Record<string, string> = {}) =>
+    spawnSync(
+      process.execPath,
+      ["scripts/render-tailscale-setup.ts", ...args],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CDK_DEFAULT_ACCOUNT: "123456789012",
+          CDK_DEFAULT_REGION: "eu-west-2",
+          ...env,
+        },
+      },
+    );
+
+  it("renders the configured setup script identically to the deployment renderer", () => {
+    const result = runCli([
+      "-c",
+      "exposure=tailscale",
+      "-c",
+      "tailscaleHostname=box.tail1234.ts.net",
+    ]);
+    expect({ status: result.status, stderr: result.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+    expect(result.stdout).toBe(setup);
+  });
+
+  it("accepts --context key=value flags and rejects non-Tailscale config", () => {
+    const custom = runCli([
+      "--context",
+      "exposure=tailscale",
+      "--context=tailscaleHostname=box.tail1234.ts.net",
+      "--context=tailscaleAccess=funnel",
+      "--context=tailscaleHttpsPort=8443",
+    ]);
+    expect({ status: custom.status, stderr: custom.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+    expect(custom.stdout).toContain('A="funnel"');
+    expect(custom.stdout).toContain('P="8443"');
+
+    const caddy = runCli(["-c", "exposure=caddy"]);
+    expect(caddy.status).not.toBe(0);
+    expect(caddy.stderr).toContain("requires exposure=tailscale");
+    expect(caddy.stdout).toBe("");
   });
 });

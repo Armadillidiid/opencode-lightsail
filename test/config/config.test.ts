@@ -453,6 +453,7 @@ describe("loadConfig", () => {
       access: "serve",
       httpsPort: 443,
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
+      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
     expect("tailscaleAuthKey" in config).toBe(false);
     expect(JSON.stringify(config)).not.toContain("SENTINEL");
@@ -472,6 +473,7 @@ describe("loadConfig", () => {
       access: "serve",
       httpsPort: 443,
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
+      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
   });
 
@@ -489,6 +491,7 @@ describe("loadConfig", () => {
       access: "funnel",
       httpsPort: 8443,
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
+      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
   });
 
@@ -508,7 +511,7 @@ describe("loadConfig", () => {
     }
   });
 
-  it("derives the Tailscale auth key object from the instance name", () => {
+  it("derives the Tailscale auth key and setup script objects from the instance name", () => {
     const config = loadConfig(
       reader({
         exposure: "tailscale",
@@ -518,6 +521,9 @@ describe("loadConfig", () => {
     );
     expect(config.tailscale?.authKeyObject).toBe(
       "tailscale/custom-box/auth-key",
+    );
+    expect(config.tailscale?.setupScriptObject).toBe(
+      "tailscale/custom-box/tailscale-setup.sh",
     );
   });
 

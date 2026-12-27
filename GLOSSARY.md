@@ -22,7 +22,11 @@ Tailscale's public HTTPS exposure (`tailscaleAccess=funnel`). It registers the s
 
 ## Auth key object
 
-The operator-created Tailscale auth key (tagged `tag:opencode-lightsail`, preauthorized, non-ephemeral, single-use preferred with short expiry) stored in the private Backup bucket at `tailscale/<InstanceName>/auth-key` (full path `s3://<BucketName>/tailscale/<InstanceName>/auth-key`). `tailscale-setup.sh` reads it only when enrollment or `--reauth` is needed, into root-only temporary files that are shredded on exit; it is never in CDK context, the template, user data, outputs, MOTD, `secrets.env`, or backups. It is not automatically deleted; rotate with `apply --reauth`, then delete the object and revoke the old key in the Tailscale admin console. Deleting the object does not deauthorize the enrolled device.
+The operator-created Tailscale auth key (tagged `tag:opencode-lightsail`, preauthorized, non-ephemeral, single-use preferred with short expiry) stored in the private Backup bucket at `tailscale/<InstanceName>/auth-key` (full path `s3://<BucketName>/tailscale/<InstanceName>/auth-key`). The downloaded `tailscale-setup.sh` reads it only when enrollment or `--reauth` is needed, into root-only temporary files that are shredded on exit; it is never in CDK context, the template, user data, outputs, MOTD, `secrets.env`, or backups. It is not automatically deleted; rotate with `apply --reauth`, then delete the object and revoke the old key in the Tailscale admin console. Deleting the object does not deauthorize the enrolled device.
+
+## Tailscale setup script object
+
+The operator-rendered full `tailscale-setup.sh` stored in the private Backup bucket at `tailscale/<InstanceName>/tailscale-setup.sh` (full path `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh`). User data installs only a small root-owned loader at `/opt/opencode/bin/tailscale-setup.sh`; every `apply`, `remove`, and `status` invocation downloads the object into a root-only temporary directory, verifies its SHA-256 against the deployment, passes arguments through, and deletes the temporary copy. It contains only public deployment configuration (no secrets), is rendered with `pnpm render:tailscale-setup` using the same CDK account, region, and context as the deploy, and is never cached. Missing or stale objects fail clearly with render/upload instructions; the object is not automatically deleted.
 
 ## Serve ownership state
 
@@ -30,7 +34,7 @@ The root-owned mode `0600` file `/opt/opencode/tailscale-serve.state` recording 
 
 ## Backup bucket
 
-A private Lightsail bucket in the `OpenCodeLightsail` stack that stores `secrets.env`, database backups, and config archives, plus any optional Auth key object at `tailscale/<InstanceName>/auth-key`. It is retained when the stack is deleted. Deploying with an existing bucket requires importing it into the stack; replacing the Instance requires re-granting bucket access manually.
+A private Lightsail bucket in the `OpenCodeLightsail` stack that stores `secrets.env`, database backups, and config archives, plus any optional Auth key object at `tailscale/<InstanceName>/auth-key` and the operator-managed Tailscale setup script object at `tailscale/<InstanceName>/tailscale-setup.sh`. It is retained when the stack is deleted. Deploying with an existing bucket requires importing it into the stack; replacing the Instance requires re-granting bucket access manually.
 
 ## OpenCode server
 

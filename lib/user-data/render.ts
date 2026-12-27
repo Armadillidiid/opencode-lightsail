@@ -8,6 +8,7 @@ import {
   FILE_MARKER,
   FILES_PLACEHOLDER,
   TAILSCALE_BOOTSTRAP_ASSET,
+  TAILSCALE_SETUP_SCRIPT_ASSET,
 } from "./constants.ts";
 import { writeHeredoc } from "./heredoc.ts";
 import {
@@ -85,4 +86,17 @@ export const renderUserData = (values: UserDataValues): string => {
   );
   assertNoResidualTokens(rendered);
   return wrapForLightsail(rendered);
+};
+
+/**
+ * Renders the full Tailscale setup script installed only in the private bucket.
+ * The instance loader downloads it, verifies its SHA-256, and executes it.
+ */
+export const renderTailscaleSetupScript = (values: UserDataValues): string => {
+  const rendered = substituteTokens(
+    readAsset(TAILSCALE_SETUP_SCRIPT_ASSET),
+    values,
+  );
+  assertNoResidualTokens(rendered);
+  return rendered;
 };

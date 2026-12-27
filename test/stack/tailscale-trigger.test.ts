@@ -185,9 +185,7 @@ const runHandler = (
   writeFileSync(
     join(dir, "runner.mjs"),
     [
-      'import { createRequire } from "node:module";',
-      "const require = createRequire(import.meta.url);",
-      'const { handler } = require("./index.js");',
+      'import { handler } from "./index.mjs";',
       "try {",
       "  const result = await handler();",
       '  process.stdout.write("\\n" + JSON.stringify({ ok: true, result }));',
@@ -199,19 +197,23 @@ const runHandler = (
   );
   const recordPath = join(dir, "s3-records.json");
   const ssmRecordPath = join(dir, "ssm-record.json");
-  const result = spawnSync(process.execPath, ["runner.mjs"], {
-    cwd: dir,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      NODE_PATH: runtimeModules,
-      FAKE_S3_OUT: recordPath,
-      FAKE_S3_FAIL_ON: options.s3FailOn ?? "",
-      FAKE_SSM_OUT: ssmRecordPath,
-      FAKE_SSM_MODE: options.ssmMode ?? "ok",
-      FAKE_SSM_VALUE: options.ssmValue ?? AUTH_KEY_SENTINEL,
+  const result = spawnSync(
+    process.execPath,
+    ["--no-strip-types", "runner.mjs"],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_PATH: runtimeModules,
+        FAKE_S3_OUT: recordPath,
+        FAKE_S3_FAIL_ON: options.s3FailOn ?? "",
+        FAKE_SSM_OUT: ssmRecordPath,
+        FAKE_SSM_MODE: options.ssmMode ?? "ok",
+        FAKE_SSM_VALUE: options.ssmValue ?? AUTH_KEY_SENTINEL,
+      },
     },
-  });
+  );
   expect(result.error).toBeUndefined();
   const lines = result.stdout.trim().split("\n");
   const rawSummary: unknown = JSON.parse(lines.at(-1) ?? "");
@@ -234,8 +236,8 @@ const runHandler = (
     summary,
     records: readRecords(recordPath),
     ssmRecord: readSsmRecord(),
-    handlerSource: readFileSync(join(dir, "handler.ts"), "utf8"),
-    entrySource: readFileSync(join(dir, "index.js"), "utf8"),
+    handlerSource: readFileSync(join(dir, "handler.mjs"), "utf8"),
+    entrySource: readFileSync(join(dir, "index.mjs"), "utf8"),
     configJson: readFileSync(join(dir, "config.json"), "utf8"),
     packageEntries: readdirSync(dir).sort(),
   };
@@ -273,33 +275,39 @@ describe("tailscale setup upload trigger handler", () => {
     expect(uploadConfig.triggerInputSha256).toMatch(/^[0-9a-f]{64}$/);
     const packageDir = tempDir();
     writeTailscaleSetupUploadPackage(packageDir, uploadConfig);
-    const handlerSource = readFileSync(join(packageDir, "handler.ts"), "utf8");
-    const entrySource = readFileSync(join(packageDir, "index.js"), "utf8");
+    const packageEntries = readdirSync(packageDir).sort();
+    const handlerSource = readFileSync(join(packageDir, "handler.mjs"), "utf8");
+    const entrySource = readFileSync(join(packageDir, "index.mjs"), "utf8");
     const configJson = readFileSync(join(packageDir, "config.json"), "utf8");
-    expect(readdirSync(packageDir).sort()).toEqual([
-      "config.json",
-      "handler.ts",
-      "index.js",
-    ]);
-    expect(entrySource).toBe(readAsset("tailscale-setup-upload-wrapper.js"));
-    expect(handlerSource).toContain(
-      "export interface TailscaleSetupUploadConfig",
-    );
+    expect(packageEntries).toEqual(["config.json", "handler.mjs", "index.mjs"]);
+    expect(packageEntries.some((entry) => entry.endsWith(".ts"))).toBe(false);
+    expect(packageEntries.some((entry) => entry.endsWith(".js"))).toBe(false);
+    expect(entrySource).toBe(readAsset("tailscale-setup-upload-wrapper.mjs"));
     expect(handlerSource).toContain("export const createHandler");
-    expect(handlerSource).toContain('from "@aws-sdk/client-s3"');
-    expect(handlerSource).toContain('from "@aws-sdk/client-ssm"');
-    expect(handlerSource).not.toContain("interface S3");
-    expect(handlerSource).not.toContain("interface SSM");
+    expect(handlerSource).not.toContain("interface ");
+    expect(handlerSource).not.toContain("import type");
+    expect(handlerSource).not.toContain("satisfies ");
     expect(handlerSource).not.toContain("module.exports");
+    expect(handlerSource).toContain("//# sourceURL=handler.mjs");
+    expect(entrySource).toContain('import { readFileSync } from "node:fs"');
+    expect(entrySource).toContain(
+      'import { createRequire } from "node:module"',
+    );
+    expect(entrySource).toContain(
+      'import { createHandler } from "./handler.mjs"',
+    );
+    expect(entrySource).toContain(
+      "const require = createRequire(import.meta.url)",
+    );
     expect(entrySource).toContain('require("@aws-sdk/client-s3")');
     expect(entrySource).toContain('require("@aws-sdk/client-ssm")');
-    expect(entrySource).toContain('require("./handler.ts")');
+    expect(entrySource).toContain('new URL("./config.json", import.meta.url)');
     expect(entrySource).toContain(
-      'readFileSync(join(__dirname, "config.json"), "utf8")',
+      "export const handler = createHandler(config, S3, SSM)",
     );
-    expect(entrySource).toContain(
-      "module.exports = { handler: createHandler(config, S3, SSM) }",
-    );
+    expect(entrySource).not.toContain("module.exports");
+    expect(entrySource).not.toContain("handler.ts");
+    expect(entrySource).not.toContain("index.js");
     expect(configJson).toContain(
       '"objectKey": "tailscale/custom-tailscale/tailscale-setup.sh"',
     );
@@ -408,8 +416,8 @@ describe("tailscale setup upload trigger handler", () => {
     expect(result.configJson).not.toContain(AUTH_KEY_SENTINEL);
     expect(result.packageEntries).toEqual([
       "config.json",
-      "handler.ts",
-      "index.js",
+      "handler.mjs",
+      "index.mjs",
       "runner.mjs",
       "s3-records.json",
       "ssm-record.json",

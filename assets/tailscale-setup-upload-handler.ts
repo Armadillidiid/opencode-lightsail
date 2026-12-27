@@ -1,7 +1,7 @@
-// Checked-in Lambda handler packaged into the Tailscale deployment trigger
-// asset as handler.ts and executed under Node.js native TypeScript type
-// stripping. Keep it erasable-only TypeScript (no enums, namespaces, or
-// parameter properties) and note that the SDK imports are type-only so the
+// Checked-in TypeScript source for the Tailscale deployment trigger handler.
+// At synthesis it is stripped into plain ESM handler.mjs, so keep it
+// erasable-only TypeScript (no enums, namespaces, or parameter properties);
+// strip mode fails synth fast otherwise. The SDK imports are type-only so the
 // runtime wrapper injects the real @aws-sdk/client-s3 and
 // @aws-sdk/client-ssm modules from the Lambda runtime.
 import type {

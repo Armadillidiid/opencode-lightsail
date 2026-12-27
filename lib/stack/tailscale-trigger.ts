@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duration, Stack } from "aws-cdk-lib";
@@ -21,7 +22,7 @@ export type { TailscaleSetupUploadConfig };
 export const TAILSCALE_UPLOAD_HANDLER_ASSET =
   "tailscale-setup-upload-handler.ts";
 export const TAILSCALE_UPLOAD_WRAPPER_ASSET =
-  "tailscale-setup-upload-wrapper.js";
+  "tailscale-setup-upload-wrapper.mjs";
 
 const sha256 = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
@@ -65,24 +66,29 @@ export const buildTailscaleSetupUploadConfig = (
 };
 
 /**
- * Writes the real Lambda asset directory: the checked-in TypeScript handler,
- * the checked-in CommonJS index.js entry wrapper, and the generated public
- * config.json. Lambda's Node.js runtime entry lookup requires a .js/.mjs/.cjs
- * file; index.js loads sibling config.json, resolves the AWS SDK v3 modules
- * from the runtime NODE_PATH, and requires ./handler.ts (executed via Node.js
- * native type stripping) to export index.handler.
+ * Writes the real Lambda asset directory: the checked-in TypeScript handler
+ * source stripped at synthesis time to plain ESM handler.mjs, the checked-in
+ * ESM index.mjs entry wrapper, and the generated public config.json. The
+ * package contains no .ts files, so Node.js runs it without type stripping.
+ * index.mjs reads sibling config.json, resolves the AWS SDK v3 modules from
+ * the runtime NODE_PATH via createRequire, imports ./handler.mjs, and exports
+ * index.handler.
  */
 export const writeTailscaleSetupUploadPackage = (
   directory: string,
   uploadConfig: TailscaleSetupUploadConfig,
 ): void => {
   mkdirSync(directory, { recursive: true });
+  const handlerSource = readAsset(TAILSCALE_UPLOAD_HANDLER_ASSET);
   writeFileSync(
-    join(directory, "handler.ts"),
-    readAsset(TAILSCALE_UPLOAD_HANDLER_ASSET),
+    join(directory, "handler.mjs"),
+    stripTypeScriptTypes(handlerSource, {
+      mode: "strip",
+      sourceUrl: "handler.mjs",
+    }),
   );
   writeFileSync(
-    join(directory, "index.js"),
+    join(directory, "index.mjs"),
     readAsset(TAILSCALE_UPLOAD_WRAPPER_ASSET),
   );
   writeFileSync(

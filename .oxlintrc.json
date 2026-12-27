@@ -82,7 +82,7 @@
   },
   "overrides": [
     {
-      "files": ["assets/tailscale-setup-upload-wrapper.js"],
+      "files": ["assets/tailscale-setup-upload-wrapper.mjs"],
       "rules": {
         "typescript/no-require-imports": "off",
         "typescript/no-unsafe-assignment": "off",

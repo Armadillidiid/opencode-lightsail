@@ -218,7 +218,9 @@ type TailscaleTriggerResources = {
   readonly versionId: string;
   readonly functionId: string;
   readonly functionProperties: JsonObject;
-  readonly zipFile: string;
+  readonly code: JsonObject;
+  readonly codeS3Bucket: string;
+  readonly codeS3Key: string;
   readonly policy: JsonObject;
 };
 
@@ -277,9 +279,17 @@ const expectTailscaleTriggerResources = (
     "upload handler Properties",
   );
   expect(functionProperties.Handler).toBe("index.handler");
-  expect(functionProperties.Runtime).toBe("nodejs22.x");
+  expect(functionProperties.Runtime).toBe("nodejs26.x");
   const code = expectJsonObject(functionProperties.Code, "upload handler Code");
-  const zipFile = expectString(code.ZipFile, "upload handler ZipFile");
+  expect(code.ZipFile).toBeUndefined();
+  expect(code.InlineCode).toBeUndefined();
+  const codeS3Bucket = expectString(
+    code.S3Bucket,
+    "upload handler Code.S3Bucket",
+  );
+  const codeS3Key = expectString(code.S3Key, "upload handler Code.S3Key");
+  expect(codeS3Bucket).toContain("123456789012-eu-west-2");
+  expect(codeS3Key).toMatch(/^[0-9a-f]{64}\.zip$/);
   const role = expectJsonObject(functionProperties.Role, "upload handler Role");
   const roleGetAtt = expectStringArray(
     role["Fn::GetAtt"],
@@ -302,7 +312,9 @@ const expectTailscaleTriggerResources = (
     versionId,
     functionId,
     functionProperties,
-    zipFile,
+    code,
+    codeS3Bucket,
+    codeS3Key,
     policy: policyEntry[1],
   };
 };
@@ -748,34 +760,12 @@ describe("OpenCodeLightsailStack", () => {
       findResources(tailscale, "AWS::Lightsail::Bucket"),
     )[0];
     expect(dependsOnResource(resources.trigger, bucketId)).toBe(true);
-    const renderedScript = renderTailscaleSetupScript({
-      ...TAILSCALE_FIXTURE,
-      tailscale: {
-        ...TAILSCALE_FIXTURE.tailscale!,
-        hostname: "box.tail1234.ts.net",
-      },
-    });
-    expect(resources.zipFile).toContain(JSON.stringify(renderedScript));
     expect(JSON.stringify(tailscale.toJSON())).not.toContain(
       "tskey-auth-SENTINEL",
     );
-    expect(resources.zipFile).not.toContain("tskey-auth-SENTINEL");
-    expect(resources.zipFile).toContain(
-      '"objectKey": "tailscale/opencode-lightsail/tailscale-setup.sh"',
-    );
-    expect(resources.zipFile).toContain(
-      '"authKeyObject": "tailscale/opencode-lightsail/auth-key"',
-    );
-    expect(resources.zipFile).toContain(
-      '"authKeyParameterName": "/opencode-lightsail/opencode-lightsail/tailscale-auth-key"',
-    );
-    expect(resources.zipFile).toContain(
-      '"bucketName": "opencode-lightsail-123456789012"',
-    );
-    expect(resources.zipFile).toContain('require("@aws-sdk/client-ssm")');
-    expect(resources.zipFile).toContain(
-      "module.exports.handler = createHandler(CONFIG, S3, SSM)",
-    );
+    expect(JSON.stringify(resources.code)).not.toContain("tskey-auth-SENTINEL");
+    expect(JSON.stringify(resources.code)).not.toContain("ZipFile");
+    expect(resources.codeS3Key).toMatch(/^[0-9a-f]{64}\.zip$/);
     const policyDocument = expectJsonObject(
       expectJsonObject(resources.policy.Properties, "policy Properties")
         .PolicyDocument,
@@ -855,11 +845,9 @@ describe("OpenCodeLightsailStack", () => {
       "TriggerCustomParam",
     );
     const resources = expectTailscaleTriggerResources(custom);
-    expect(resources.zipFile).toContain(
-      '"authKeyParameterName": "/custom/team/tailscale-auth-key"',
-    );
     expect(resources.versionId).not.toBe(base.versionId);
-    expect(resources.zipFile).not.toBe(base.zipFile);
+    expect(resources.codeS3Key).not.toBe(base.codeS3Key);
+    expect(resources.codeS3Bucket).toBe(base.codeS3Bucket);
     const policyDocument = expectJsonObject(
       expectJsonObject(resources.policy.Properties, "policy Properties")
         .PolicyDocument,
@@ -895,7 +883,8 @@ describe("OpenCodeLightsailStack", () => {
     const same = expectTailscaleTriggerResources(
       templateFor(baseContext, "TriggerSameOtherStackId"),
     );
-    expect(same.zipFile).toBe(base.zipFile);
+    expect(same.codeS3Key).toBe(base.codeS3Key);
+    expect(same.codeS3Bucket).toBe(base.codeS3Bucket);
     expect(same.versionId).toBe(base.versionId);
 
     const variants: Array<[string, Record<string, unknown>]> = [
@@ -930,7 +919,7 @@ describe("OpenCodeLightsailStack", () => {
         templateFor(context, `TriggerRerun${name}`),
       );
       expect(variant.versionId, name).not.toBe(base.versionId);
-      expect(variant.zipFile, name).not.toBe(base.zipFile);
+      expect(variant.codeS3Key, name).not.toBe(base.codeS3Key);
     }
   });
 

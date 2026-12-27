@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Duration, Stack } from "aws-cdk-lib";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import { Code, Runtime } from "aws-cdk-lib/aws-lambda";
 import type { CfnBucket } from "aws-cdk-lib/aws-lightsail";
 import { TriggerFunction } from "aws-cdk-lib/triggers";
 import type { Construct } from "constructs";
+import type { TailscaleSetupUploadConfig } from "../../assets/tailscale-setup-upload-handler.ts";
 import type { ResolvedConfig } from "../config/types.ts";
 import { readAsset } from "../user-data/assets.ts";
 import {
@@ -12,19 +16,12 @@ import {
   renderUserData,
 } from "../user-data/render.ts";
 
-export const TAILSCALE_UPLOAD_HANDLER_ASSET =
-  "tailscale-setup-upload-handler.js.txt";
+export type { TailscaleSetupUploadConfig };
 
-export interface TailscaleSetupUploadConfig {
-  readonly bucketName: string;
-  readonly authKeyObject: string;
-  readonly authKeyParameterName: string;
-  readonly objectKey: string;
-  readonly region: string;
-  readonly setupScript: string;
-  readonly setupScriptSha256: string;
-  readonly triggerInputSha256: string;
-}
+export const TAILSCALE_UPLOAD_HANDLER_ASSET =
+  "tailscale-setup-upload-handler.ts";
+export const TAILSCALE_UPLOAD_WRAPPER_ASSET =
+  "tailscale-setup-upload-wrapper.js";
 
 const sha256 = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
@@ -39,13 +36,13 @@ const requireTailscale = (config: ResolvedConfig) => {
 };
 
 /**
- * Builds the public inline handler configuration. The trigger input hash covers
- * the rendered setup script, the rendered instance user data (assets and
- * expected script hash), and all resolved config (including the public
- * auth-key parameter name) so any setup-script, parameter-name, or
- * Instance-replacement-relevant change produces a new handler version and
- * re-executes the trigger. The parameter value is never read at synthesis time
- * and changing only its value does not change this fingerprint.
+ * Builds the public handler configuration. The trigger input hash covers the
+ * rendered setup script, the rendered instance user data (assets and expected
+ * script hash), and all resolved config (including the public auth-key
+ * parameter name) so any setup-script, parameter-name, or
+ * Instance-replacement-relevant change produces a new handler asset/version
+ * and re-executes the trigger. The parameter value is never read at synthesis
+ * time and changing only its value does not change this fingerprint.
  */
 export const buildTailscaleSetupUploadConfig = (
   config: ResolvedConfig,
@@ -67,19 +64,32 @@ export const buildTailscaleSetupUploadConfig = (
   };
 };
 
-/** Renders the self-contained inline Lambda handler source from its asset. */
-export const renderTailscaleSetupUploadHandlerCode = (
+/**
+ * Writes the real Lambda asset directory: the checked-in TypeScript handler,
+ * the checked-in CommonJS index.js entry wrapper, and the generated public
+ * config.json. Lambda's Node.js runtime entry lookup requires a .js/.mjs/.cjs
+ * file; index.js loads sibling config.json, resolves the AWS SDK v3 modules
+ * from the runtime NODE_PATH, and requires ./handler.ts (executed via Node.js
+ * native type stripping) to export index.handler.
+ */
+export const writeTailscaleSetupUploadPackage = (
+  directory: string,
   uploadConfig: TailscaleSetupUploadConfig,
-): string =>
-  [
-    readAsset(TAILSCALE_UPLOAD_HANDLER_ASSET).trimEnd(),
-    "",
-    `const CONFIG = ${JSON.stringify(uploadConfig, null, 2)};`,
-    'const S3 = require("@aws-sdk/client-s3");',
-    'const SSM = require("@aws-sdk/client-ssm");',
-    "module.exports.handler = createHandler(CONFIG, S3, SSM);",
-    "",
-  ].join("\n");
+): void => {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, "handler.ts"),
+    readAsset(TAILSCALE_UPLOAD_HANDLER_ASSET),
+  );
+  writeFileSync(
+    join(directory, "index.js"),
+    readAsset(TAILSCALE_UPLOAD_WRAPPER_ASSET),
+  );
+  writeFileSync(
+    join(directory, "config.json"),
+    `${JSON.stringify(uploadConfig, null, 2)}\n`,
+  );
+};
 
 const parameterArn = (
   partition: string,
@@ -109,36 +119,44 @@ export const createTailscaleSetupUploadTrigger = (
 ): TriggerFunction => {
   const uploadConfig = buildTailscaleSetupUploadConfig(config);
   const stack = Stack.of(scope);
-  const handler = new TriggerFunction(scope, "TailscaleSetupUpload", {
-    runtime: Runtime.NODEJS_22_X,
-    handler: "index.handler",
-    code: Code.fromInline(renderTailscaleSetupUploadHandlerCode(uploadConfig)),
-    timeout: Duration.seconds(60),
-    description:
-      "Uploads the Tailscale auth key and rendered Tailscale setup script to the private Backup bucket during deployment",
-  });
-  handler.addToRolePolicy(
-    new PolicyStatement({
-      actions: ["s3:PutObject"],
-      resources: [
-        `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.authKeyObject}`,
-        `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.objectKey}`,
-      ],
-    }),
+  const assetDirectory = mkdtempSync(
+    join(tmpdir(), "opencode-lightsail-tailscale-trigger-"),
   );
-  handler.addToRolePolicy(
-    new PolicyStatement({
-      actions: ["ssm:GetParameter"],
-      resources: [
-        parameterArn(
-          stack.partition,
-          uploadConfig.region,
-          stack.account,
-          uploadConfig.authKeyParameterName,
-        ),
-      ],
-    }),
-  );
-  handler.executeAfter(bucket);
-  return handler;
+  try {
+    writeTailscaleSetupUploadPackage(assetDirectory, uploadConfig);
+    const handler = new TriggerFunction(scope, "TailscaleSetupUpload", {
+      runtime: Runtime.NODEJS_26_X,
+      handler: "index.handler",
+      code: Code.fromAsset(assetDirectory),
+      timeout: Duration.seconds(60),
+      description:
+        "Uploads the Tailscale auth key and rendered Tailscale setup script to the private Backup bucket during deployment",
+    });
+    handler.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["s3:PutObject"],
+        resources: [
+          `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.authKeyObject}`,
+          `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.objectKey}`,
+        ],
+      }),
+    );
+    handler.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          parameterArn(
+            stack.partition,
+            uploadConfig.region,
+            stack.account,
+            uploadConfig.authKeyParameterName,
+          ),
+        ],
+      }),
+    );
+    handler.executeAfter(bucket);
+    return handler;
+  } finally {
+    rmSync(assetDirectory, { recursive: true, force: true });
+  }
 };

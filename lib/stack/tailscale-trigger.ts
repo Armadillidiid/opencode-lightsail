@@ -1,0 +1,144 @@
+import { createHash } from "node:crypto";
+import { Duration, Stack } from "aws-cdk-lib";
+import { PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Code, Runtime } from "aws-cdk-lib/aws-lambda";
+import type { CfnBucket } from "aws-cdk-lib/aws-lightsail";
+import { TriggerFunction } from "aws-cdk-lib/triggers";
+import type { Construct } from "constructs";
+import type { ResolvedConfig } from "../config/types.ts";
+import { readAsset } from "../user-data/assets.ts";
+import {
+  renderTailscaleSetupScript,
+  renderUserData,
+} from "../user-data/render.ts";
+
+export const TAILSCALE_UPLOAD_HANDLER_ASSET =
+  "tailscale-setup-upload-handler.js.txt";
+
+export interface TailscaleSetupUploadConfig {
+  readonly bucketName: string;
+  readonly authKeyObject: string;
+  readonly authKeyParameterName: string;
+  readonly objectKey: string;
+  readonly region: string;
+  readonly setupScript: string;
+  readonly setupScriptSha256: string;
+  readonly triggerInputSha256: string;
+}
+
+const sha256 = (value: string): string =>
+  createHash("sha256").update(value, "utf8").digest("hex");
+
+const requireTailscale = (config: ResolvedConfig) => {
+  if (config.exposure !== "tailscale" || config.tailscale === undefined) {
+    throw new Error(
+      "Tailscale setup script upload trigger requires exposure=tailscale",
+    );
+  }
+  return config.tailscale;
+};
+
+/**
+ * Builds the public inline handler configuration. The trigger input hash covers
+ * the rendered setup script, the rendered instance user data (assets and
+ * expected script hash), and all resolved config (including the public
+ * auth-key parameter name) so any setup-script, parameter-name, or
+ * Instance-replacement-relevant change produces a new handler version and
+ * re-executes the trigger. The parameter value is never read at synthesis time
+ * and changing only its value does not change this fingerprint.
+ */
+export const buildTailscaleSetupUploadConfig = (
+  config: ResolvedConfig,
+): TailscaleSetupUploadConfig => {
+  const tailscale = requireTailscale(config);
+  const setupScript = renderTailscaleSetupScript(config);
+  const userData = renderUserData(config);
+  return {
+    bucketName: config.bucketName,
+    authKeyObject: tailscale.authKeyObject,
+    authKeyParameterName: tailscale.authKeyParameterName,
+    objectKey: tailscale.setupScriptObject,
+    region: config.region,
+    setupScript,
+    setupScriptSha256: sha256(setupScript),
+    triggerInputSha256: sha256(
+      JSON.stringify({ config, setupScript, userData }),
+    ),
+  };
+};
+
+/** Renders the self-contained inline Lambda handler source from its asset. */
+export const renderTailscaleSetupUploadHandlerCode = (
+  uploadConfig: TailscaleSetupUploadConfig,
+): string =>
+  [
+    readAsset(TAILSCALE_UPLOAD_HANDLER_ASSET).trimEnd(),
+    "",
+    `const CONFIG = ${JSON.stringify(uploadConfig, null, 2)};`,
+    'const S3 = require("@aws-sdk/client-s3");',
+    'const SSM = require("@aws-sdk/client-ssm");',
+    "module.exports.handler = createHandler(CONFIG, S3, SSM);",
+    "",
+  ].join("\n");
+
+const parameterArn = (
+  partition: string,
+  region: string,
+  account: string,
+  parameterName: string,
+): string =>
+  `arn:${partition}:ssm:${region}:${account}:parameter${
+    parameterName.startsWith("/") ? parameterName : `/${parameterName}`
+  }`;
+
+/**
+ * Tailscale-only deployment trigger: reads the operator-managed SecureString
+ * auth-key parameter with decryption, uploads the auth key object first and
+ * the exact rendered setup script second, after the private Backup bucket
+ * exists. The function role can only GetParameter the configured parameter and
+ * PutObject those two object paths; the default AWS-managed aws/ssm key
+ * handles SecureString decryption for IAM principals in the account, so no
+ * kms:Decrypt statement or customer-managed KMS key resource is needed.
+ * Handler failure fails the stack deployment through the CDK trigger custom
+ * resource.
+ */
+export const createTailscaleSetupUploadTrigger = (
+  scope: Construct,
+  config: ResolvedConfig,
+  bucket: CfnBucket,
+): TriggerFunction => {
+  const uploadConfig = buildTailscaleSetupUploadConfig(config);
+  const stack = Stack.of(scope);
+  const handler = new TriggerFunction(scope, "TailscaleSetupUpload", {
+    runtime: Runtime.NODEJS_22_X,
+    handler: "index.handler",
+    code: Code.fromInline(renderTailscaleSetupUploadHandlerCode(uploadConfig)),
+    timeout: Duration.seconds(60),
+    description:
+      "Uploads the Tailscale auth key and rendered Tailscale setup script to the private Backup bucket during deployment",
+  });
+  handler.addToRolePolicy(
+    new PolicyStatement({
+      actions: ["s3:PutObject"],
+      resources: [
+        `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.authKeyObject}`,
+        `arn:${stack.partition}:s3:::${uploadConfig.bucketName}/${uploadConfig.objectKey}`,
+      ],
+    }),
+  );
+  handler.addToRolePolicy(
+    new PolicyStatement({
+      actions: ["ssm:GetParameter"],
+      resources: [
+        parameterArn(
+          stack.partition,
+          uploadConfig.region,
+          stack.account,
+          uploadConfig.authKeyParameterName,
+        ),
+      ],
+    }),
+  );
+  handler.executeAfter(bucket);
+  return handler;
+};

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   BUCKET_NAME_PATTERN,
+  defaultTailscaleAuthKeyParameterName,
   tailscaleAuthKeyObject,
   tailscaleSetupScriptObject,
 } from "./constants.ts";
@@ -18,11 +19,13 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  * through loadConfig.
  *
  * Exposure defaults to caddy; tailscale resolves to an object with hostname,
- * access (serve/funnel), httpsPort (443/8443/10000), and per-instance
- * authKeyObject and setupScriptObject. Tailscale requires tailscaleHostname, and rejects route53 DNS
- * and tlsMode=http. Under caddy, valid tailscale fields are accepted and
- * ignored while tailscaleAccess=funnel is rejected; resolved tailscale is
- * explicitly undefined.
+ * access (serve/funnel), httpsPort (443/8443/10000), authKeyParameterName,
+ * and per-instance authKeyObject and setupScriptObject. Tailscale requires
+ * tailscaleHostname, and rejects route53 DNS and tlsMode=http. Under caddy,
+ * valid tailscale fields are accepted and ignored while tailscaleAccess=funnel
+ * is rejected; resolved tailscale is explicitly undefined. The auth key
+ * parameter name is public config only; the Parameter Store value is never
+ * read at synthesis time.
  *
  * Derivation: account and region come from the parsed CDK environment.
  * availabilityZone defaults to `<region>a` and is validated against the
@@ -131,6 +134,9 @@ export const configSchema = z
             hostname: value.tailscaleHostname,
             access: value.tailscaleAccess,
             httpsPort: value.tailscaleHttpsPort,
+            authKeyParameterName:
+              value.tailscaleAuthKeyParameterName ??
+              defaultTailscaleAuthKeyParameterName(value.instanceName),
             authKeyObject: tailscaleAuthKeyObject(value.instanceName),
             setupScriptObject: tailscaleSetupScriptObject(value.instanceName),
           }

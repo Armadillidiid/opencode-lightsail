@@ -1,0 +1,115 @@
+"use strict";
+
+// The CDK stack inlines this module into the Tailscale-only deployment trigger
+// and appends the public config plus the runtime S3 and SSM client bootstrap.
+const errorCode = (error) => {
+  if (!error || typeof error !== "object") return "";
+  return String(error.name || error.Code || error.__type || "").replace(
+    /^.*#/,
+    "",
+  );
+};
+
+const parameterFailure = (config, reason) =>
+  new Error(
+    `Cannot read Tailscale auth key SecureString parameter "${config.authKeyParameterName}" in ${config.region}: ${reason}. Create or update it as a SecureString (for example: aws ssm put-parameter --name "${config.authKeyParameterName}" --type SecureString --value file://tailscale-auth.key --region "${config.region}") and redeploy.`,
+  );
+
+const readAuthKey = async (config, ssm) => {
+  const client = new ssm.SSMClient({ region: config.region });
+  let parameter;
+  try {
+    parameter = await client.send(
+      new ssm.GetParameterCommand({
+        Name: config.authKeyParameterName,
+        WithDecryption: true,
+      }),
+    );
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "ParameterNotFound") {
+      throw parameterFailure(config, "parameter not found");
+    }
+    if (
+      code.startsWith("KMS") ||
+      code === "InvalidKeyId" ||
+      code === "DisabledException"
+    ) {
+      throw parameterFailure(
+        config,
+        `KMS could not decrypt the SecureString (${code || "KMS error"}); expected the default AWS-managed aws/ssm key, or the parameter uses an unsupported customer-managed KMS key or hit a KMS failure`,
+      );
+    }
+    if (
+      code === "AccessDeniedException" ||
+      code === "AccessDenied" ||
+      code === "UnauthorizedOperation"
+    ) {
+      throw parameterFailure(
+        config,
+        "access denied reading the parameter; verify the deployment role can call ssm:GetParameter",
+      );
+    }
+    throw parameterFailure(
+      config,
+      code ? `unreadable (${code})` : "unreadable",
+    );
+  }
+  const value = parameter?.Parameter?.Value;
+  const type = parameter?.Parameter?.Type;
+  if (typeof type === "string" && type !== "SecureString") {
+    throw parameterFailure(config, "parameter is not a SecureString");
+  }
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw parameterFailure(config, "parameter is missing or empty");
+  }
+  return value;
+};
+
+const createHandler = (config, s3, ssm) => async () => {
+  const authKey = await readAuthKey(config, ssm);
+  const client = new s3.S3Client({ region: config.region });
+
+  const authResponse = await client.send(
+    new s3.PutObjectCommand({
+      Bucket: config.bucketName,
+      Key: config.authKeyObject,
+      Body: Buffer.from(authKey, "utf8"),
+      ContentType: "text/plain",
+    }),
+  );
+  console.log(
+    JSON.stringify({
+      message: "Tailscale auth key uploaded",
+      bucket: config.bucketName,
+      key: config.authKeyObject,
+      etag:
+        typeof authResponse?.ETag === "string" ? authResponse.ETag : undefined,
+    }),
+  );
+
+  const response = await client.send(
+    new s3.PutObjectCommand({
+      Bucket: config.bucketName,
+      Key: config.objectKey,
+      Body: Buffer.from(config.setupScript, "utf8"),
+      ContentType: "text/x-shellscript",
+    }),
+  );
+  const summary = {
+    bucket: config.bucketName,
+    key: config.objectKey,
+    sha256: config.setupScriptSha256,
+    etag: typeof response?.ETag === "string" ? response.ETag : undefined,
+    authKey: {
+      bucket: config.bucketName,
+      key: config.authKeyObject,
+    },
+  };
+  console.log(
+    JSON.stringify({ message: "Tailscale setup script uploaded", ...summary }),
+  );
+  return summary;
+};
+
+module.exports = { createHandler };

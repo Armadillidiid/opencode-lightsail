@@ -24,6 +24,8 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     hostname: "box.tail1234.ts.net",
     access: "serve",
     httpsPort: 443,
+    authKeyParameterName:
+      "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
     authKeyObject: "tailscale/opencode-lightsail/auth-key",
     setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
   },

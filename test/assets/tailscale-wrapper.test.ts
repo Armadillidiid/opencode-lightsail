@@ -79,6 +79,13 @@ case "\${FAKE_AWS_MODE:-}" in
     fi
     cp "\${FAKE_AWS_SOURCE}" "\${dst}"
     ;;
+  missing-once)
+    if [ "\${count}" -eq 1 ]; then
+      echo "fatal error: An error occurred (404) when calling the HeadObject operation: Key 'invalid' does not exist" >&2
+      exit 254
+    fi
+    cp "\${FAKE_AWS_SOURCE}" "\${dst}"
+    ;;
   mismatch)
     cp "\${FAKE_AWS_MISMATCH}" "\${dst}"
     ;;
@@ -187,7 +194,17 @@ describe("tailscale-setup-wrapper.sh", () => {
     expect(result.tmpLeftovers).toEqual([]);
   });
 
-  it("fails clearly with render/upload instructions when the bucket object is missing", () => {
+  it("retries a missing bucket object while deployment uploads it, then succeeds", () => {
+    const result = runWrapper({ mode: "missing-once", args: ["--help"] });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("apply [--reauth]|remove|status");
+    expect(result.stderr).toContain("waiting for setup script upload (1/20)");
+    expect(result.stderr).not.toContain("tailscale setup script missing at");
+    expect(result.attempts).toBe(2);
+    expect(result.tmpLeftovers).toEqual([]);
+  });
+
+  it("fails clearly with render/upload instructions after retrying a missing bucket object", () => {
     const result = runWrapper({ mode: "missing", args: ["apply"] });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
@@ -201,6 +218,9 @@ describe("tailscale-setup-wrapper.sh", () => {
     expect(result.stderr).toContain(
       "then rerun: sudo /opt/opencode/bin/tailscale-setup.sh apply",
     );
+    expect(result.stderr).toContain("waiting for setup script upload (1/20)");
+    expect(result.stderr).toContain("waiting for setup script upload (19/20)");
+    expect(result.attempts).toBe(20);
     expect(result.stdout).toBe("");
     expect(result.tmpLeftovers).toEqual([]);
   });
@@ -212,6 +232,7 @@ describe("tailscale-setup-wrapper.sh", () => {
     expect(result.stderr).toContain("expected " + setupSha256);
     expect(result.stderr).toContain("stale or wrong-context object");
     expect(result.stderr).toContain(UPLOAD_SETUP);
+    expect(result.attempts).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.tmpLeftovers).toEqual([]);
   });

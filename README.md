@@ -42,7 +42,14 @@ Use **Tailscale Funnel** only when public access is genuinely required. It reduc
 
 In the Tailscale admin console, enable MagicDNS and HTTPS Certificates, define `tag:opencode-lightsail` with access grants, and create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
 
+Store the auth key in an operator-managed Parameter Store SecureString before deploying. The default parameter path is `/opencode-lightsail/<InstanceName>/tailscale-auth-key`; override the name/path (never the value) with the optional `tailscaleAuthKeyParameterName` context key:
+
 ```bash
+chmod 0600 tailscale-auth.key
+aws ssm put-parameter \
+  --name /opencode-lightsail/<InstanceName>/tailscale-auth-key \
+  --type SecureString --value file://tailscale-auth.key --region <region>
+
 pnpm install
 pnpm deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net
@@ -50,7 +57,11 @@ pnpm deploy --profile <profile> \
 
 `tailscaleHostname` is a lowercase MagicDNS FQDN like `box.tail1234.ts.net`. `tailscaleAccess` defaults to `serve`. Tailscale mode rejects `dnsMode=route53` and `tlsMode=http`.
 
-Tailscale mode offloads the full setup script from user data to the private bucket at `tailscale/<InstanceName>/tailscale-setup.sh`. The instance installs only a small root-owned loader at `/opt/opencode/bin/tailscale-setup.sh` that downloads the configured script from the bucket, verifies its SHA-256 against the deployment, executes it with the requested arguments, and removes its temporary copy. Render the script with the same CDK account, region, and context as the deploy:
+Tailscale mode keeps the full setup script out of user data and primes the bucket automatically during deployment. The stack renders the script at synthesis time, and a Tailscale-only deployment trigger runs after the private bucket exists. It reads the SecureString with decryption, uploads the auth key object to `tailscale/<InstanceName>/auth-key` first, then uploads the exact rendered script to `tailscale/<InstanceName>/tailscale-setup.sh`; a missing or unreadable parameter or upload failure fails the deployment with an actionable message naming the parameter. The trigger role can call `ssm:GetParameter` only on the configured parameter and `s3:PutObject` only on those two object paths. No `kms:Decrypt` statement or customer-managed KMS key resource is needed or created; the default AWS-managed `aws/ssm` key handles SecureString decryption through `GetParameter` for IAM principals in the account. The handler carries only public configuration and never logs key material. The trigger re-runs when the rendered script, parameter name, or any Instance-replacement-relevant configuration changes; changing only the Parameter Store value does not re-run it (accepted design). The instance installs only a small root-owned loader at `/opt/opencode/bin/tailscale-setup.sh` that downloads the configured script from the bucket, verifies its SHA-256 against the deployment, executes it with the requested arguments, and removes its temporary copy. The loader retries a briefly missing setup script object for about five minutes during deployment, then fails with clear recovery instructions.
+
+Fresh deployments need no manual S3 auth-key upload or SSH `apply`: bootstrap enables OpenCode and cron, then runs the loader's `apply`. `tailscale-setup.sh` removes the bucket auth-key object only after enrollment succeeds and the node is verified Running with the expected identity, tag, hostname, and DNS; it leaves the object in place on failure, never touches Parameter Store, and never deletes the setup script object. The MOTD shows `Tailscale Serve not configured` with recovery instructions if setup has not completed. If you change only the SecureString value, re-run the trigger by changing a trigger input such as the parameter-name override or manually overwrite the bucket auth-key object before `apply --reauth`; see the runbook.
+
+The standalone render command remains available for offline inspection (not required for deployment):
 
 ```bash
 CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
@@ -59,18 +70,7 @@ CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
   > tailscale-setup.rendered.sh
 ```
 
-Fresh deployments are two-step. Wait for `/var/log/opencode-bootstrap.log` to finish or fail (a fresh bucket first fails clearly because the setup script object is missing), then upload both objects and run `apply`:
-
-```bash
-aws s3 cp tailscale-setup.rendered.sh \
-  s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh --region <region>
-aws s3 cp tailscale-auth.key \
-  s3://<BucketName>/tailscale/<InstanceName>/auth-key --region <region>
-ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp>
-sudo /opt/opencode/bin/tailscale-setup.sh apply
-```
-
-With an existing retained bucket, upload both objects before deploying so first boot can run `apply` unattended. The loader rejects missing, stale, or wrong-context script objects with the exact upload commands. Include the same `instanceName`, `bucketName`, `tailscaleAccess`, and `tailscaleHttpsPort` flags in the render command when you override them for the deploy. Open `OpenCodeUrl` from a granted tailnet device; only TCP 22 should be open. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
+The loader rejects stale or wrong-context script objects on hash mismatch. Open `OpenCodeUrl` from a granted tailnet device; only TCP 22 should be open. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
 
 ## Deploy Tailscale Funnel
 
@@ -82,7 +82,7 @@ pnpm deploy --profile <profile> \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
 
-Use the same render, upload, and `apply` steps as Serve, keeping `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in both the deploy and render commands.
+Use the same Parameter Store SecureString setup and deploy steps as Serve, keeping `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in the deploy command. The deployment trigger uploads the matching auth key and Funnel setup script automatically; fresh deployments need no manual upload or SSH `apply`.
 
 ## Deploy Caddy
 
@@ -101,7 +101,7 @@ ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp>
 sudo cat /opt/opencode/secrets.env
 ```
 
-Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`. The MOTD shows the URL, status, workspace, and pairing commands. In Tailscale mode it shows upload and `apply` instructions until configured.
+Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`. The MOTD shows the URL, status, workspace, and pairing commands. In Tailscale mode it shows recovery instructions (the auth-key upload fallback and `apply`) until Serve/Funnel is configured and verified.
 
 ## Connect clients
 
@@ -133,7 +133,7 @@ The private bucket is retained and keeps billing until you delete it. See [teard
 
 ## Configuration
 
-Override defaults with `-c key=value`. Common keys are `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, and `hostname`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation.
+Override defaults with `-c key=value`. Common keys are `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, optional `tailscaleAuthKeyParameterName`, and `hostname`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation.
 
 ## Cost breakdown
 
@@ -153,3 +153,4 @@ See [Lightsail pricing](https://aws.amazon.com/lightsail/pricing/).
 
 - [Runbook](docs/runbook.md)
 - [Architecture](docs/architecture.md)
+- [ADR 0001: Tailscale deployment trigger and Parameter Store auth key](docs/adr/0001-tailscale-trigger-parameter-store-auth-key.md)

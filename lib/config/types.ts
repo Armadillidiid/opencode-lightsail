@@ -23,6 +23,7 @@ export interface TailscaleConfig {
   hostname: string;
   access: TailscaleAccess;
   httpsPort: TailscaleHttpsPort;
+  authKeyParameterName: string;
   authKeyObject: string;
   setupScriptObject: string;
 }

@@ -383,6 +383,15 @@ fetch_auth_key() {
   KEY_FILE="$key_path"
 }
 
+# Remove only the bucket auth key object after successful enrollment and
+# verification. Never delete the setup script object.
+remove_auth_key_object() {
+  local error
+  if ! error="$(aws s3 rm "s3://$B/$K" --region "$R" 2>&1 >/dev/null)"; then
+    echo "warning: could not delete auth key object $U: $error; delete it manually" >&2
+  fi
+}
+
 check_cert_domains() {
   local domain
   for domain in $(TS | jq -r '.CertDomains[]?' 2>/dev/null); do
@@ -494,6 +503,7 @@ run_up() {
 run_apply() {
   local reauth=0
   local force_reauth=""
+  local enrolled=0
   local backend_state
 
   [ "$#" -le 1 ] || fail usage
@@ -540,10 +550,14 @@ run_apply() {
     run_up $force_reauth || fail up
     wait_for 120 '.BackendState=="Running" and((.Self.DNSName//"")|length>0)' || fail timeout
     verify_node
+    enrolled=1
   fi
 
   check_cert_domains
   apply_serve
+  if [ "$enrolled" = 1 ]; then
+    remove_auth_key_object
+  fi
 }
 
 run_remove() {

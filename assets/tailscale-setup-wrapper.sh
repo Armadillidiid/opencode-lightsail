@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-
 B="__BUCKET__"
 R="__REGION__"
 K="__TAILSCALE_SETUP_SCRIPT_OBJECT__"
@@ -12,13 +11,12 @@ U="s3://$B/$K"
 I="${K#*/}"
 I="${I%%/*}"
 N=40
+M=20
 D=15
-
 fail() {
   echo "$*" >&2
   exit 1
 }
-
 usage() {
   {
     echo "$1"
@@ -29,34 +27,35 @@ usage() {
   } >&2
   exit 1
 }
-
-command -v aws >/dev/null 2>&1 || fail "aws CLI missing; wait for bootstrap, then retry"
-command -v sha256sum >/dev/null 2>&1 || fail "sha256sum missing; install coreutils"
-
+command -v aws >/dev/null 2>&1 || fail "aws CLI missing; wait for bootstrap"
+command -v sha256sum >/dev/null 2>&1 || fail "sha256sum missing"
 T="$(mktemp -d "${TMPDIR:-/tmp}/opencode-tailscale-setup.XXXXXX")"
 chmod 0700 "$T"
 trap 'rm -rf "$T"' EXIT
 P="$T/s"
-
-n=0
+access_attempts=0
+missing_attempts=0
 while :; do
-  n=$((n + 1))
   rm -f "$P"
   if e="$(aws s3 cp "$U" "$P" --region "$R" 2>&1 >/dev/null)"; then
     break
   fi
   if grep -qiE 'AccessDenied|Access Denied|Forbidden|403' <<<"$e"; then
-    [ "$n" -lt "$N" ] || usage "access denied reading $U after $N attempts; grant: aws lightsail set-resource-access-for-bucket --bucket-name $B --resource-name $I --access allow --region $R" "$*"
-    echo "[tailscale-setup] access to $U denied while permissions propagate (attempt $n/$N); retrying" >&2
+    access_attempts=$((access_attempts + 1))
+    [ "$access_attempts" -lt "$N" ] || usage "access denied reading $U after $N attempts; grant: aws lightsail set-resource-access-for-bucket --bucket-name $B --resource-name $I --access allow --region $R" "$*"
+    echo "[tailscale-setup] access to $U denied while permissions propagate (attempt $access_attempts/$N); retrying" >&2
     sleep "$D"
     continue
   fi
   if grep -q '(404)' <<<"$e"; then
-    usage "tailscale setup script missing at $U" "$*"
+    missing_attempts=$((missing_attempts + 1))
+    [ "$missing_attempts" -lt "$M" ] || usage "tailscale setup script missing at $U" "$*"
+    echo "waiting for setup script upload ($missing_attempts/$M)" >&2
+    sleep "$D"
+    continue
   fi
   fail "cannot download $U: $e"
 done
-
 a="$(sha256sum "$P" | awk '{print $1}')"
 [ "$a" = "$SHA" ] || usage "tailscale setup script at $U does not match this deployment (sha256 $a, expected $SHA); stale or wrong-context object" "$*"
 chmod 0700 "$P"

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -119,12 +125,23 @@ describe("tailscale-setup.sh static contract", () => {
     );
   });
 
-  it("keeps destructive reset, down, uninstall, and bucket deletion commands absent", () => {
+  it("removes only the auth key object and keeps destructive reset, down, and uninstall commands absent", () => {
     expect(setup).not.toMatch(/tailscale\s+(?:serve|funnel)\s+reset/);
     expect(setup).not.toContain("--reset");
     expect(setup).not.toMatch(/tailscale\s+down/);
     expect(setup).not.toMatch(/systemctl\s+(?:stop|disable)\s+tailscaled/);
-    expect(setup).not.toContain("aws s3 rm");
+    const rmLines = setup
+      .split("\n")
+      .filter((line) => line.includes("aws s3 rm"));
+    expect(rmLines).toEqual([
+      '  if ! error="$(aws s3 rm "s3://$B/$K" --region "$R" 2>&1 >/dev/null)"; then',
+    ]);
+    expect(setup).not.toMatch(
+      /aws s3 rm[^\n]*(?:tailscale-setup\.sh|SETUP|\$W\b)/,
+    );
+    expect(setup).not.toMatch(
+      /\baws ssm\b|ssm:GetParameter|ssm get-parameter|Parameter Store/i,
+    );
     expect(setup).not.toMatch(/\bset\s+-x\b|xtrace/);
   });
 
@@ -680,6 +697,121 @@ describe("tailscale-setup.sh pure functions", () => {
     for (const malformed of ["1.52", "1.52.0.1", "banana", ""]) {
       expect(invokeStatus("version_at_least", [malformed, "1.52.0"])).toBe(2);
     }
+  });
+});
+
+describe("tailscale-setup.sh auth key cleanup lifecycle", () => {
+  let applyLogIndex = 0;
+  const verifiedStatus = JSON.stringify({
+    BackendState: "Running",
+    Self: {
+      DNSName: HOST + ".",
+      Tags: ["tag:opencode-lightsail"],
+    },
+    CurrentTailnet: {
+      MagicDNSSuffix: "tail1234.ts.net.",
+      MagicDNSEnabled: true,
+    },
+  });
+
+  const apply = (
+    options: {
+      args?: string[];
+      waitState?: "Running" | "NeedsLogin";
+      status?: string;
+      fetchFail?: boolean;
+      upFail?: boolean;
+      certFail?: boolean;
+      serveFail?: boolean;
+    } = {},
+  ) => {
+    const logPath = join(tempDir, `aws-${applyLogIndex}.log`);
+    applyLogIndex += 1;
+    const command = [
+      "S=/nonexistent/opencode-tailscale-serve.state",
+      "ensure_tailscale(){ :; }",
+      "systemctl(){ :; }",
+      `wait_for(){ O='{"BackendState":"${options.waitState ?? "NeedsLogin"}"}'; return 0; }`,
+      `fetch_auth_key(){ ${options.fetchFail ? "fail fetch" : ":"}; }`,
+      `run_up(){ ${options.upFail ? "fail up" : ":"}; }`,
+      `check_cert_domains(){ ${options.certFail ? "fail cert" : ":"}; }`,
+      `apply_serve(){ ${options.serveFail ? "fail serve" : ":"}; }`,
+      `aws(){ printf 'AWS:%s\\n' "$*" >> ${shellQuote(logPath)}; }`,
+      `tailscale(){ printf '%s' ${shellQuote(options.status ?? verifiedStatus)}; }`,
+      `run_apply ${(options.args ?? []).join(" ")}`,
+    ].join("\n");
+    const result = run(command);
+    const awsLog = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+    return {
+      status: result.status ?? 1,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      awsLog,
+    };
+  };
+
+  const expectedRm =
+    "AWS:s3 rm s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2";
+
+  it("deletes the auth key object only after enrollment and verified node success", () => {
+    for (const options of [
+      {},
+      { args: ["--reauth"], waitState: "Running" as const },
+    ]) {
+      const result = apply(options);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.awsLog.trim()).toBe(expectedRm);
+      expect(result.awsLog).not.toContain("tailscale-setup.sh --region");
+      expect(result.awsLog).not.toContain("ssm");
+    }
+  });
+
+  it("leaves the auth key object in place when enrollment or verification fails", () => {
+    const failedCases = [
+      { fetchFail: true },
+      { upFail: true },
+      {
+        status: JSON.stringify({
+          ...JSON.parse(verifiedStatus),
+          BackendState: "NeedsLogin",
+        }),
+      },
+      {
+        status: JSON.stringify({
+          ...JSON.parse(verifiedStatus),
+          Self: { DNSName: HOST + ".", Tags: ["tag:wrong"] },
+        }),
+      },
+      {
+        status: JSON.stringify({
+          ...JSON.parse(verifiedStatus),
+          Self: {
+            DNSName: "other.tail1234.ts.net.",
+            Tags: ["tag:opencode-lightsail"],
+          },
+        }),
+      },
+      {
+        status: JSON.stringify({
+          ...JSON.parse(verifiedStatus),
+          CurrentTailnet: { MagicDNSSuffix: "other.ts.net." },
+        }),
+      },
+      { certFail: true },
+      { serveFail: true },
+    ];
+    for (const options of failedCases) {
+      const result = apply(options);
+      expect(result.status, JSON.stringify(options)).not.toBe(0);
+      expect(result.awsLog, JSON.stringify(options)).toBe("");
+    }
+  });
+
+  it("does not delete an auth key object when a running node skips enrollment without --reauth", () => {
+    const result = apply({ waitState: "Running" });
+    expect(result.status).toBe(0);
+    expect(result.awsLog).toBe("");
   });
 });
 

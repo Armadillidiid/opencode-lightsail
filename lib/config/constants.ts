@@ -41,6 +41,7 @@ export const CONFIG_CONTEXT_KEYS = [
   "tailscaleHostname",
   "tailscaleAccess",
   "tailscaleHttpsPort",
+  "tailscaleAuthKeyParameterName",
 ] as const;
 
 export const HOSTNAME_PATTERN =
@@ -54,6 +55,13 @@ export const OPENCODE_VERSION_PATTERN =
 export const TAILSCALE_HOSTNAME_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
 export const TAILSCALE_AUTH_KEY_PREFIX = "tailscale";
+export const TAILSCALE_AUTH_KEY_PARAMETER_PREFIX = "/opencode-lightsail";
+export const TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN =
+  /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;
+export const defaultTailscaleAuthKeyParameterName = (
+  instanceName: string,
+): string =>
+  `${TAILSCALE_AUTH_KEY_PARAMETER_PREFIX}/${instanceName}/tailscale-auth-key`;
 export const tailscaleAuthKeyObject = (instanceName: string): string =>
   `${TAILSCALE_AUTH_KEY_PREFIX}/${instanceName}/auth-key`;
 export const tailscaleSetupScriptObject = (instanceName: string): string =>

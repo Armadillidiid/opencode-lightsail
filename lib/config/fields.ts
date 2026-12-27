@@ -11,6 +11,7 @@ import {
   MAX_BACKUP_RETENTION_DAYS,
   OPENCODE_VERSION_PATTERN,
   TAILSCALE_ACCESS_MODES,
+  TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN,
   TAILSCALE_HOSTNAME_PATTERN,
   TLS_MODES,
 } from "./constants.ts";
@@ -176,6 +177,16 @@ const tailscaleHttpsPortSchema = z
   .pipe(tailscaleHttpsPortValueSchema)
   .default(DEFAULTS.tailscaleHttpsPort);
 
+const tailscaleAuthKeyParameterNameSchema = z
+  .string({ error: stringError("tailscaleAuthKeyParameterName") })
+  .regex(TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN, {
+    error: invalidValue(
+      "tailscaleAuthKeyParameterName",
+      "must be a valid Parameter Store parameter name/path (letters, digits, '.', '_', '-', '/', at most 1011 characters, with no empty, '.' or '..' segments)",
+    ),
+  })
+  .optional();
+
 /** Field schemas keyed by CDK context key. */
 export const configFields = {
   hostname: hostnameSchema,
@@ -194,4 +205,5 @@ export const configFields = {
   tailscaleHostname: tailscaleHostnameSchema,
   tailscaleAccess: tailscaleAccessSchema,
   tailscaleHttpsPort: tailscaleHttpsPortSchema,
+  tailscaleAuthKeyParameterName: tailscaleAuthKeyParameterNameSchema,
 };

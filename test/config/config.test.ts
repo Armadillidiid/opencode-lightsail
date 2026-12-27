@@ -433,6 +433,7 @@ describe("loadConfig", () => {
       "tailscaleHostname",
       "tailscaleAccess",
       "tailscaleHttpsPort",
+      "tailscaleAuthKeyParameterName",
     ]);
   });
 
@@ -452,6 +453,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
+      authKeyParameterName:
+        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
       setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
@@ -472,6 +475,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
+      authKeyParameterName:
+        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
       setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
@@ -490,6 +495,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
+      authKeyParameterName:
+        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
       authKeyObject: "tailscale/opencode-lightsail/auth-key",
       setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
     });
@@ -525,6 +532,72 @@ describe("loadConfig", () => {
     expect(config.tailscale?.setupScriptObject).toBe(
       "tailscale/custom-box/tailscale-setup.sh",
     );
+    expect(config.tailscale?.authKeyParameterName).toBe(
+      "/opencode-lightsail/custom-box/tailscale-auth-key",
+    );
+  });
+
+  it("accepts a valid Tailscale auth key parameter name override", () => {
+    for (const tailscaleAuthKeyParameterName of [
+      "/custom/tailscale/auth-key",
+      "custom/tailscale/auth-key",
+      "/team.opencode_key-1/auth",
+    ]) {
+      const config = loadConfig(
+        reader({
+          exposure: "tailscale",
+          tailscaleHostname: "box.tail1234.ts.net",
+          instanceName: "custom-box",
+          tailscaleAuthKeyParameterName,
+        }),
+      );
+      expect(config.tailscale?.authKeyParameterName).toBe(
+        tailscaleAuthKeyParameterName,
+      );
+    }
+  });
+
+  it("rejects invalid Tailscale auth key parameter name overrides", () => {
+    for (const tailscaleAuthKeyParameterName of [
+      null,
+      "",
+      " ",
+      "/",
+      "//",
+      "/a//b",
+      "/a/",
+      "/a/./b",
+      "/a/../b",
+      "..",
+      "has space",
+      "https://ssm/key",
+      "arn:aws:ssm:eu-west-2:123456789012:parameter/key",
+      "key?version=1",
+      "key:value",
+      "a".repeat(1012),
+      42,
+      true,
+      {},
+    ]) {
+      expect(() =>
+        loadConfig(reader({ tailscaleAuthKeyParameterName })),
+      ).toThrow(/Context "tailscaleAuthKeyParameterName"/);
+    }
+  });
+
+  it("accepts and ignores a valid parameter-name override under Caddy exposure but rejects malformed ones", () => {
+    const config = loadConfig(
+      reader({
+        exposure: "caddy",
+        tailscaleAuthKeyParameterName: "/custom/tailscale/auth-key",
+      }),
+    );
+    expect(config.tailscale).toBeUndefined();
+    expect(() =>
+      loadConfig(
+        reader({ exposure: "caddy", tailscaleAuthKeyParameterName: "" }),
+      ),
+    ).toThrow(/Context "tailscaleAuthKeyParameterName"/);
   });
 
   it("rejects invalid exposure values", () => {
@@ -681,6 +754,7 @@ describe("loadConfig", () => {
         tailscaleHostname: "box.tail1234.ts.net",
         tailscaleAccess: "serve",
         tailscaleHttpsPort: 8443,
+        tailscaleAuthKeyParameterName: "/custom/tailscale/auth-key",
       }),
     );
     expect(config.exposure).toBe("caddy");

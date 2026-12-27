@@ -574,9 +574,7 @@ describe("user data rendering invariants", () => {
       'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
     );
     expect(motd).toContain('SETUP="/opt/opencode/bin/tailscale-setup.sh"');
-    expect(motd).toContain(
-      "aws s3 cp tailscale-setup.rendered.sh s3://%s/%s --region %s",
-    );
+    expect(motd).not.toContain("tailscale-setup.rendered.sh");
     expect(motd).toContain("sudo %s apply");
     expect(motd).not.toMatch(/caddy/i);
     expect(bootstrap).toContain("host=box.tail1234.ts.net");

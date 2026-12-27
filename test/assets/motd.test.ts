@@ -245,15 +245,11 @@ describe("tailscale motd", () => {
     expect(motd).not.toContain("Caddyfile");
   });
 
-  it("prints setup/auth-key upload and apply instructions without a dead URL when unconfigured", () => {
+  it("prints auth-key upload and apply instructions without a dead URL when unconfigured", () => {
     const result = runTailscaleMotd({ state: "" });
     expect(result.stdout).toContain("Tailscale Serve not configured");
-    expect(result.stdout).toContain(
-      "render setup: pnpm render:tailscale-setup with deploy context > tailscale-setup.rendered.sh",
-    );
-    expect(result.stdout).toContain(
-      "aws s3 cp tailscale-setup.rendered.sh s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/tailscale-setup.sh --region eu-west-2",
-    );
+    expect(result.stdout).not.toContain("render setup:");
+    expect(result.stdout).not.toContain("tailscale-setup.rendered.sh");
     expect(result.stdout).toContain(
       "aws s3 cp tailscale-auth.key s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2",
     );

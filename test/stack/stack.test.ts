@@ -182,18 +182,129 @@ const expectFiveOutputs = (template: Template): Record<string, JsonObject> => {
 };
 
 const expectNoComputedResources = (template: Template): void => {
-  const resources = findNamedObjects(template.findResources("*"), "resources");
-  const resourceTypes = Object.values(resources).map((resource) =>
-    expectString(resource.Type, "resource Type"),
-  );
-  expect(resourceTypes).not.toContain("AWS::Lambda::Function");
-  expect(resourceTypes).not.toContain("AWS::IAM::Role");
-  expect(resourceTypes).not.toContain("AWS::CloudFormation::CustomResource");
-  expect(resourceTypes.filter((type) => type.startsWith("Custom::"))).toEqual(
-    [],
-  );
   template.resourceCountIs("AWS::Lambda::Function", 0);
+  template.resourceCountIs("AWS::Lambda::Version", 0);
   template.resourceCountIs("AWS::IAM::Role", 0);
+  template.resourceCountIs("AWS::IAM::Policy", 0);
+  template.resourceCountIs("AWS::CloudFormation::CustomResource", 0);
+  template.resourceCountIs("Custom::Trigger", 0);
+  template.resourceCountIs("AWS::SSM::Parameter", 0);
+  template.resourceCountIs("AWS::KMS::Key", 0);
+  template.resourceCountIs("AWS::KMS::Alias", 0);
+};
+
+const policyStatementForAction = (
+  statements: readonly unknown[],
+  action: string,
+): JsonObject => {
+  const matches = statements
+    .map((value, index) =>
+      expectJsonObject(value, `policy statement[${index}]`),
+    )
+    .filter((statement) => {
+      const actions = statement.Action;
+      return Array.isArray(actions)
+        ? actions.includes(action)
+        : actions === action;
+    });
+  expect(matches).toHaveLength(1);
+  return matches[0];
+};
+
+type TailscaleTriggerResources = {
+  readonly trigger: JsonObject;
+  readonly triggerId: string;
+  readonly triggerProperties: JsonObject;
+  readonly versionId: string;
+  readonly functionId: string;
+  readonly functionProperties: JsonObject;
+  readonly zipFile: string;
+  readonly policy: JsonObject;
+};
+
+const expectTailscaleTriggerResources = (
+  template: Template,
+): TailscaleTriggerResources => {
+  const versionResources = findResources(template, "AWS::Lambda::Version");
+  const functionResources = findResources(template, "AWS::Lambda::Function");
+  const policyResources = findResources(template, "AWS::IAM::Policy");
+  const resources: Record<string, JsonObject | undefined> = {
+    ...functionResources,
+    ...versionResources,
+    ...policyResources,
+  };
+  const triggerEntry = Object.entries(
+    findResources(template, "Custom::Trigger"),
+  ).find(
+    ([, resource]) =>
+      expectString(resource.Type, "resource Type") === "Custom::Trigger",
+  );
+  if (!triggerEntry) throw new Error("Expected a Custom::Trigger resource");
+  const [triggerId, trigger] = triggerEntry;
+  const triggerProperties = expectJsonObject(
+    trigger.Properties,
+    "trigger Properties",
+  );
+  expect(triggerProperties.InvocationType).toBe("RequestResponse");
+  expect(triggerProperties.ExecuteOnHandlerChange).toBe(true);
+  expect(triggerProperties.Timeout).toBe("60000");
+  const handlerArn = expectJsonObject(
+    triggerProperties.HandlerArn,
+    "trigger HandlerArn",
+  );
+  const versionId = expectString(handlerArn.Ref, "trigger HandlerArn.Ref");
+  const version = resources[versionId];
+  if (!version) throw new Error("Expected a Lambda version resource");
+  expect(expectString(version.Type, "version Type")).toBe(
+    "AWS::Lambda::Version",
+  );
+  const versionProperties = expectJsonObject(
+    version.Properties,
+    "version Properties",
+  );
+  const functionName = expectJsonObject(
+    versionProperties.FunctionName,
+    "version FunctionName",
+  );
+  const functionId = expectString(functionName.Ref, "version FunctionName.Ref");
+  const handler = resources[functionId];
+  if (!handler) throw new Error("Expected a Lambda handler function resource");
+  expect(expectString(handler.Type, "handler Type")).toBe(
+    "AWS::Lambda::Function",
+  );
+  const functionProperties = expectJsonObject(
+    handler.Properties,
+    "upload handler Properties",
+  );
+  expect(functionProperties.Handler).toBe("index.handler");
+  expect(functionProperties.Runtime).toBe("nodejs22.x");
+  const code = expectJsonObject(functionProperties.Code, "upload handler Code");
+  const zipFile = expectString(code.ZipFile, "upload handler ZipFile");
+  const role = expectJsonObject(functionProperties.Role, "upload handler Role");
+  const roleGetAtt = expectStringArray(
+    role["Fn::GetAtt"],
+    "upload handler Role Fn::GetAtt",
+  );
+  const roleId = roleGetAtt[0];
+  const policyEntry = Object.entries(policyResources).find(([, resource]) => {
+    const properties = expectJsonObject(
+      resource.Properties,
+      "policy Properties",
+    );
+    const roles = expectArray(properties.Roles, "policy Roles");
+    return roles.some((entry) => isJsonObject(entry) && entry.Ref === roleId);
+  });
+  if (!policyEntry) throw new Error("Expected the upload handler role policy");
+  return {
+    trigger,
+    triggerId,
+    triggerProperties,
+    versionId,
+    functionId,
+    functionProperties,
+    zipFile,
+    policy: policyEntry[1],
+  };
 };
 
 const expectCompressedWithinBudget = (template: Template): void => {
@@ -575,7 +686,7 @@ describe("OpenCodeLightsailStack", () => {
     });
     expectInstancePorts(tailscale, [22]);
     expectFiveOutputs(tailscale);
-    expectNoComputedResources(tailscale);
+    expectTailscaleTriggerResources(tailscale);
     expectCompressedWithinBudget(tailscale);
     tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
     tailscale.resourceCountIs("AWS::Route53::HostedZone", 0);
@@ -624,6 +735,205 @@ describe("OpenCodeLightsailStack", () => {
     expect(userData).not.toContain("reverse_proxy");
   });
 
+  it("synthesizes a Tailscale deployment trigger after the bucket with scoped upload permissions", () => {
+    const context = {
+      exposure: "tailscale",
+      tailscaleHostname: "box.tail1234.ts.net",
+      tailscaleAuthKey: "tskey-auth-SENTINEL",
+      tailscaleAuthKeyParameter: "tskey-auth-SENTINEL",
+    };
+    const tailscale = templateFor(context, "TailscaleTrigger");
+    const resources = expectTailscaleTriggerResources(tailscale);
+    const bucketId = Object.keys(
+      findResources(tailscale, "AWS::Lightsail::Bucket"),
+    )[0];
+    expect(dependsOnResource(resources.trigger, bucketId)).toBe(true);
+    const renderedScript = renderTailscaleSetupScript({
+      ...TAILSCALE_FIXTURE,
+      tailscale: {
+        ...TAILSCALE_FIXTURE.tailscale!,
+        hostname: "box.tail1234.ts.net",
+      },
+    });
+    expect(resources.zipFile).toContain(JSON.stringify(renderedScript));
+    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
+      "tskey-auth-SENTINEL",
+    );
+    expect(resources.zipFile).not.toContain("tskey-auth-SENTINEL");
+    expect(resources.zipFile).toContain(
+      '"objectKey": "tailscale/opencode-lightsail/tailscale-setup.sh"',
+    );
+    expect(resources.zipFile).toContain(
+      '"authKeyObject": "tailscale/opencode-lightsail/auth-key"',
+    );
+    expect(resources.zipFile).toContain(
+      '"authKeyParameterName": "/opencode-lightsail/opencode-lightsail/tailscale-auth-key"',
+    );
+    expect(resources.zipFile).toContain(
+      '"bucketName": "opencode-lightsail-123456789012"',
+    );
+    expect(resources.zipFile).toContain('require("@aws-sdk/client-ssm")');
+    expect(resources.zipFile).toContain(
+      "module.exports.handler = createHandler(CONFIG, S3, SSM)",
+    );
+    const policyDocument = expectJsonObject(
+      expectJsonObject(resources.policy.Properties, "policy Properties")
+        .PolicyDocument,
+      "policy document",
+    );
+    const statements = expectArray(
+      policyDocument.Statement,
+      "policy statements",
+    );
+    expect(statements).toHaveLength(2);
+    const statementActions = statements
+      .map(
+        (value, index) =>
+          expectJsonObject(value, `policy statement[${index}]`).Action,
+      )
+      .map((action) => JSON.stringify(action));
+    expect(statementActions).toEqual([
+      JSON.stringify("s3:PutObject"),
+      JSON.stringify("ssm:GetParameter"),
+    ]);
+    const s3Statement = policyStatementForAction(statements, "s3:PutObject");
+    expect(s3Statement).toMatchObject({
+      Effect: "Allow",
+      Action: "s3:PutObject",
+    });
+    expect(Array.isArray(s3Statement.Resource)).toBe(true);
+    const s3Resources = expectArray(s3Statement.Resource, "s3 resources");
+    expect(s3Resources).toHaveLength(2);
+    const serializedS3Resources = s3Resources.map((entry) =>
+      JSON.stringify(entry),
+    );
+    expect(serializedS3Resources.join("\n")).toContain(
+      ":s3:::opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key",
+    );
+    expect(serializedS3Resources.join("\n")).toContain(
+      ":s3:::opencode-lightsail-123456789012/tailscale/opencode-lightsail/tailscale-setup.sh",
+    );
+    expect(JSON.stringify(s3Statement.Resource)).not.toContain("*");
+    const ssmStatement = policyStatementForAction(
+      statements,
+      "ssm:GetParameter",
+    );
+    const ssmResource = JSON.stringify(ssmStatement.Resource);
+    expect(ssmResource).toContain(
+      ":ssm:eu-west-2:123456789012:parameter/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
+    );
+    expect(ssmResource).not.toContain("*");
+    const serializedPolicy = JSON.stringify(resources.policy);
+    expect(serializedPolicy).not.toContain("kms:");
+    expect(serializedPolicy).not.toContain("alias/aws/ssm");
+    expect(serializedPolicy).not.toContain("s3:*");
+    expect(serializedPolicy).not.toContain("ssm:*");
+    expect(serializedPolicy).not.toContain("s3:DeleteObject");
+    tailscale.resourceCountIs("AWS::KMS::Key", 0);
+    tailscale.resourceCountIs("AWS::KMS::Alias", 0);
+    expect(resources.functionProperties.Description).toContain(
+      "Tailscale setup script",
+    );
+  });
+
+  it("uses the configured Tailscale auth key parameter override for IAM and handler config", () => {
+    const base = expectTailscaleTriggerResources(
+      templateFor(
+        {
+          exposure: "tailscale",
+          tailscaleHostname: "box.tail1234.ts.net",
+        },
+        "TriggerDefaultParam",
+      ),
+    );
+    const custom = templateFor(
+      {
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAuthKeyParameterName: "/custom/team/tailscale-auth-key",
+      },
+      "TriggerCustomParam",
+    );
+    const resources = expectTailscaleTriggerResources(custom);
+    expect(resources.zipFile).toContain(
+      '"authKeyParameterName": "/custom/team/tailscale-auth-key"',
+    );
+    expect(resources.versionId).not.toBe(base.versionId);
+    expect(resources.zipFile).not.toBe(base.zipFile);
+    const policyDocument = expectJsonObject(
+      expectJsonObject(resources.policy.Properties, "policy Properties")
+        .PolicyDocument,
+      "policy document",
+    );
+    const statements = expectArray(
+      policyDocument.Statement,
+      "policy statements",
+    );
+    expect(statements).toHaveLength(2);
+    expect(JSON.stringify(resources.policy)).not.toContain("kms:");
+    const ssmStatement = policyStatementForAction(
+      statements,
+      "ssm:GetParameter",
+    );
+    const customSsmResource = JSON.stringify(ssmStatement.Resource);
+    expect(customSsmResource).toContain(
+      ":ssm:eu-west-2:123456789012:parameter/custom/team/tailscale-auth-key",
+    );
+    expect(customSsmResource).not.toContain("*");
+    custom.resourceCountIs("AWS::SSM::Parameter", 0);
+    custom.resourceCountIs("AWS::KMS::Key", 0);
+  });
+
+  it("reruns the Tailscale trigger when the setup script or replacement config changes", () => {
+    const baseContext = {
+      exposure: "tailscale",
+      tailscaleHostname: "box.tail1234.ts.net",
+    };
+    const base = expectTailscaleTriggerResources(
+      templateFor(baseContext, "TriggerBase"),
+    );
+    const same = expectTailscaleTriggerResources(
+      templateFor(baseContext, "TriggerSameOtherStackId"),
+    );
+    expect(same.zipFile).toBe(base.zipFile);
+    expect(same.versionId).toBe(base.versionId);
+
+    const variants: Array<[string, Record<string, unknown>]> = [
+      [
+        "hostname",
+        { ...baseContext, tailscaleHostname: "other.tail1234.ts.net" },
+      ],
+      ["access", { ...baseContext, tailscaleAccess: "funnel" }],
+      ["port", { ...baseContext, tailscaleHttpsPort: "8443" }],
+      ["version", { ...baseContext, opencodeVersion: "2.7.0" }],
+      ["bundle", { ...baseContext, bundleId: "large_3_0" }],
+      ["blueprint", { ...baseContext, blueprintId: "ubuntu_22_04" }],
+      ["instance", { ...baseContext, instanceName: "custom-tailscale" }],
+      ["bucket", { ...baseContext, bucketName: "custom-tailscale-bucket" }],
+      [
+        "parameterName",
+        {
+          ...baseContext,
+          tailscaleAuthKeyParameterName: "/custom/tailscale/auth-key",
+        },
+      ],
+    ];
+    const scriptWithVersionChange = renderTailscaleSetupScript({
+      ...TAILSCALE_FIXTURE,
+      opencodeVersion: "2.7.0",
+    });
+    expect(scriptWithVersionChange).toBe(
+      renderTailscaleSetupScript(TAILSCALE_FIXTURE),
+    );
+    for (const [name, context] of variants) {
+      const variant = expectTailscaleTriggerResources(
+        templateFor(context, `TriggerRerun${name}`),
+      );
+      expect(variant.versionId, name).not.toBe(base.versionId);
+      expect(variant.zipFile, name).not.toBe(base.zipFile);
+    }
+  });
+
   it("exposes Tailscale Funnel on 8443 with the port in OpenCodeUrl", () => {
     const tailscale = templateFor(
       {
@@ -637,7 +947,7 @@ describe("OpenCodeLightsailStack", () => {
     );
     expectInstancePorts(tailscale, [22]);
     expectFiveOutputs(tailscale);
-    expectNoComputedResources(tailscale);
+    expectTailscaleTriggerResources(tailscale);
     expectCompressedWithinBudget(tailscale);
     tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
     tailscale.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });

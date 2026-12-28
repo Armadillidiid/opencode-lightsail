@@ -3,12 +3,14 @@ import { Duration, Effect, Redacted } from "effect";
 import {
   ConnectorForbidden,
   ConnectorHttp,
+  ConnectorHttpCache,
   ConnectorInvalidRequest,
   ConnectorProtocolError,
   ConnectorTimeout,
   ConnectorUnauthorized,
   ConnectorUnreachable,
   layerConnectorHttp,
+  layerConnectorHttpCache,
 } from "../src/index.ts";
 
 const token = "A".repeat(43);
@@ -460,6 +462,67 @@ it.effect("maps undeclared error statuses to ConnectorProtocolError", () => {
     ),
   );
 });
+
+it.effect(
+  "reuses one connector client for identical credentials and invalidates it",
+  () => {
+    const mock = makeFetch(() =>
+      jsonResponse({ name: "opencode-bazook", version: "0.1.0" }),
+    );
+    const options = {
+      baseUrl,
+      token: Redacted.make(token),
+      fetch: mock.fetch,
+    };
+    return Effect.gen(function* () {
+      const cache = yield* ConnectorHttpCache;
+      const first = yield* cache.get(options);
+      const second = yield* cache.get({
+        ...options,
+        token: Redacted.make(token),
+      });
+      assert.strictEqual(second, first);
+
+      yield* first.describe();
+      yield* second.describe();
+      assert.strictEqual(mock.requests.length, 2);
+
+      yield* cache.invalidate();
+      const afterInvalidate = yield* cache.get(options);
+      assert.notStrictEqual(afterInvalidate, first);
+    }).pipe(Effect.provide(layerConnectorHttpCache));
+  },
+);
+
+it.effect(
+  "builds a new connector client when credentials or base URL change",
+  () => {
+    const mock = makeFetch(() =>
+      jsonResponse({ name: "opencode-bazook", version: "0.1.0" }),
+    );
+    return Effect.gen(function* () {
+      const cache = yield* ConnectorHttpCache;
+      const first = yield* cache.get({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      });
+      const newToken = yield* cache.get({
+        baseUrl,
+        token: Redacted.make("B".repeat(43)),
+        fetch: mock.fetch,
+      });
+      assert.notStrictEqual(newToken, first);
+
+      const newBaseUrl = yield* cache.get({
+        baseUrl: "http://127.0.0.1:48457",
+        token: Redacted.make("B".repeat(43)),
+        fetch: mock.fetch,
+      });
+      assert.notStrictEqual(newBaseUrl, newToken);
+    }).pipe(Effect.provide(layerConnectorHttpCache));
+  },
+);
 
 it.effect(
   "maps malformed declared error bodies with status diagnostics",

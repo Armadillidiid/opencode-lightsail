@@ -197,9 +197,9 @@ const resolveBaseUrl = (baseUrl: string | URL): string => {
   return href.endsWith("/") ? href.slice(0, -1) : href;
 };
 
-export const layerConnectorHttp = (
+const makeConnectorHttp = (
   options: ConnectorHttpOptions,
-): Layer.Layer<ConnectorHttp> => {
+): Effect.Effect<ConnectorHttpShape> => {
   const timeout = Duration.fromInputUnsafe(
     options.timeout ?? DefaultConnectorTimeout,
   );
@@ -217,40 +217,124 @@ export const layerConnectorHttp = (
   );
   const authLayer = layerConnectorAuth(options.token);
 
-  return Layer.effect(
-    ConnectorHttp,
-    Effect.gen(function* () {
-      const client = yield* HttpApiClient.make(Api, {
-        baseUrl: resolveBaseUrl(options.baseUrl),
+  return Effect.gen(function* () {
+    const client = yield* HttpApiClient.make(Api, {
+      baseUrl: resolveBaseUrl(options.baseUrl),
+    });
+
+    const run = <A, E>(effect: Effect.Effect<A, E>) =>
+      effect.pipe(
+        // Effect's FetchHttpClient propagates trace context in `b3` and
+        // `traceparent` headers by default, which triggers a browser CORS
+        // preflight for headers the connector intentionally does not allow.
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        // Classify transport and contract failures before the timeout
+        // boundary so the timeout result is emitted directly as
+        // `ConnectorTimeout` instead of being reclassified.
+        Effect.catch((error) => Effect.fail(classifyError(error))),
+        // A single timeout bounds the whole request, including response
+        // headers and body decoding.
+        Effect.timeoutOrElse({
+          duration: timeout,
+          orElse: () => Effect.fail(timeoutError()),
+        }),
+      );
+
+    const describe: ConnectorHttpShape["describe"] = Effect.fn(
+      "ConnectorHttp.describe",
+    )(() => run(client.connector.describe()));
+
+    const health: ConnectorHttpShape["health"] = Effect.fn(
+      "ConnectorHttp.health",
+    )(() => run(client.health()));
+
+    return { describe, health };
+  }).pipe(Effect.provide(Layer.mergeAll(httpClientLayer, authLayer)));
+};
+
+export const layerConnectorHttp = (
+  options: ConnectorHttpOptions,
+): Layer.Layer<ConnectorHttp> =>
+  Layer.effect(ConnectorHttp, makeConnectorHttp(options));
+
+interface CachedConnectorHttp {
+  readonly baseUrl: string;
+  readonly token: Redacted.Redacted<string>;
+  readonly timeoutMillis: number;
+  readonly fetch: typeof globalThis.fetch | undefined;
+  readonly client: Effect.Effect<ConnectorHttpShape>;
+}
+
+const timeoutMillis = (options: ConnectorHttpOptions): number =>
+  Duration.toMillis(options.timeout ?? DefaultConnectorTimeout);
+
+const sameHttpOptions = (
+  cached: CachedConnectorHttp,
+  options: ConnectorHttpOptions,
+  baseUrl: string,
+  timeout: number,
+): boolean =>
+  cached.baseUrl === baseUrl &&
+  cached.timeoutMillis === timeout &&
+  cached.fetch === options.fetch &&
+  Redacted.value(cached.token) === Redacted.value(options.token);
+
+export interface ConnectorHttpCacheShape {
+  readonly get: (
+    options: ConnectorHttpOptions,
+  ) => Effect.Effect<ConnectorHttpShape>;
+  readonly invalidate: () => Effect.Effect<void>;
+}
+
+/**
+ * Reuses the expensive generated `HttpApiClient` across requests and
+ * validation retries for the active connector credentials. Holds at most one
+ * client; a changed base URL, token, timeout, or fetch implementation replaces
+ * the previous client, and `invalidate` drops it on disconnect or credential
+ * clear.
+ */
+export class ConnectorHttpCache extends Context.Service<
+  ConnectorHttpCache,
+  ConnectorHttpCacheShape
+>()("opencode-bazook/client-runtime/ConnectorHttpCache") {}
+
+export const layerConnectorHttpCache: Layer.Layer<ConnectorHttpCache> =
+  Layer.effect(
+    ConnectorHttpCache,
+    Effect.sync(() => {
+      let current: CachedConnectorHttp | undefined;
+
+      const get: ConnectorHttpCacheShape["get"] = Effect.fn(
+        "ConnectorHttpCache.get",
+      )(function* (options: ConnectorHttpOptions) {
+        const baseUrl = resolveBaseUrl(options.baseUrl);
+        const timeout = timeoutMillis(options);
+        let entry = current;
+        if (
+          entry === undefined ||
+          !sameHttpOptions(entry, options, baseUrl, timeout)
+        ) {
+          const client = yield* Effect.cached(makeConnectorHttp(options));
+          entry = {
+            baseUrl,
+            token: options.token,
+            timeoutMillis: timeout,
+            fetch: options.fetch,
+            client,
+          };
+          current = entry;
+        }
+        return yield* entry.client;
       });
 
-      const run = <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(
-          // Effect's FetchHttpClient propagates trace context in `b3` and
-          // `traceparent` headers by default, which triggers a browser CORS
-          // preflight for headers the connector intentionally does not allow.
-          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-          // Classify transport and contract failures before the timeout
-          // boundary so the timeout result is emitted directly as
-          // `ConnectorTimeout` instead of being reclassified.
-          Effect.catch((error) => Effect.fail(classifyError(error))),
-          // A single timeout bounds the whole request, including response
-          // headers and body decoding.
-          Effect.timeoutOrElse({
-            duration: timeout,
-            orElse: () => Effect.fail(timeoutError()),
-          }),
-        );
+      const invalidate: ConnectorHttpCacheShape["invalidate"] = Effect.fn(
+        "ConnectorHttpCache.invalidate",
+      )(() =>
+        Effect.sync(() => {
+          current = undefined;
+        }),
+      );
 
-      const describe: ConnectorHttpShape["describe"] = Effect.fn(
-        "ConnectorHttp.describe",
-      )(() => run(client.connector.describe()));
-
-      const health: ConnectorHttpShape["health"] = Effect.fn(
-        "ConnectorHttp.health",
-      )(() => run(client.health()));
-
-      return { describe, health };
+      return { get, invalidate };
     }),
-  ).pipe(Layer.provide(Layer.mergeAll(httpClientLayer, authLayer)));
-};
+  );

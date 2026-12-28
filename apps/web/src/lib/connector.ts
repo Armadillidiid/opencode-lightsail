@@ -1,10 +1,10 @@
 import {
   ConnectorConnection,
-  ConnectorHttp,
+  ConnectorHttpCache,
   browserSessionStorage,
   connectorBaseUrl,
   layerConnectorConnection,
-  layerConnectorHttp,
+  layerConnectorHttpCache,
   layerConnectorStorage,
   type ConnectorClientError,
   type ConnectorCredentials,
@@ -41,8 +41,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       ? browserSessionStorage()
       : options.sessionStorage;
   const storageLayer = layerConnectorStorage(sessionStorage);
-  const connectorLayer = layerConnectorConnection.pipe(
-    Layer.provideMerge(storageLayer),
+  const connectorLayer = Layer.merge(
+    layerConnectorConnection.pipe(Layer.provideMerge(storageLayer)),
+    layerConnectorHttpCache,
   );
 
   /**
@@ -57,16 +58,17 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
-  ): Effect.fn.Return<ConnectorDescriptor, ConnectorClientError> {
-    const http = yield* ConnectorHttp.pipe(
-      Effect.provide(
-        layerConnectorHttp({
-          baseUrl: connectorBaseUrl(credentials.port),
-          token: credentials.token,
-          fetch: options.fetch,
-        }),
-      ),
-    );
+  ): Effect.fn.Return<
+    ConnectorDescriptor,
+    ConnectorClientError,
+    ConnectorHttpCache
+  > {
+    const httpCache = yield* ConnectorHttpCache;
+    const http = yield* httpCache.get({
+      baseUrl: connectorBaseUrl(credentials.port),
+      token: credentials.token,
+      fetch: options.fetch,
+    });
     return yield* http.describe();
   });
 
@@ -74,8 +76,13 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     credentials: ConnectorCredentials,
     origin: CredentialOrigin,
     previous?: ConnectorConnectedSnapshot,
-  ): Effect.fn.Return<ConnectorState, never, ConnectorConnection> {
+  ): Effect.fn.Return<
+    ConnectorState,
+    never,
+    ConnectorConnection | ConnectorHttpCache
+  > {
     const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
     const result = yield* Effect.result(requestDescriptor(credentials));
     if (Result.isSuccess(result)) {
       if (origin === "fragment") {
@@ -101,14 +108,24 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     if (outcome.clearCredentials && origin === "stored") {
       yield* connection.clear();
     }
+    // Keep validated clients for transport retries, but drop a rejected
+    // candidate and any credential that was cleared.
+    if (outcome.clearCredentials || origin === "fragment") {
+      yield* httpCache.invalidate();
+    }
     return outcome.state;
   });
 
   const initializeConnector = Effect.fn("initializeConnector")(function* (
     get: Atom.AtomContext,
-  ): Effect.fn.Return<ConnectorState, never, ConnectorConnection> {
+  ): Effect.fn.Return<
+    ConnectorState,
+    never,
+    ConnectorConnection | ConnectorHttpCache
+  > {
     get.set(stateAtom, { status: "initializing" });
     const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
     const fragment = yield* Effect.result(connection.takeFragment());
 
     let candidate: ConnectorCandidate | undefined;
@@ -125,6 +142,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     }
 
     if (candidate === undefined) {
+      yield* httpCache.invalidate();
       const next: ConnectorState =
         notice === undefined
           ? { status: "disconnected" }
@@ -159,8 +177,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     get: Atom.FnContext,
   ) {
     const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
     const stored = yield* connection.load();
     if (Option.isNone(stored)) {
+      yield* httpCache.invalidate();
       get.set(stateAtom, { status: "disconnected" });
       return;
     }
@@ -183,7 +203,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     get: Atom.FnContext,
   ) {
     const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
     yield* connection.clear();
+    yield* httpCache.invalidate();
     get.set(stateAtom, { status: "disconnected" });
   });
 

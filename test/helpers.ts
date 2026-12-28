@@ -1,14 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
 import { expect } from "vitest";
-import { renderUserData } from "../lib/user-data/render.ts";
+import {
+  renderBootstrap,
+  renderUserDataStub,
+  type BootstrapAssetLocation,
+} from "../lib/user-data/render.ts";
+import { MAX_USER_DATA_RAW_BYTES } from "../lib/user-data/constants.ts";
 import type { UserDataValues } from "../lib/user-data/types.ts";
 
 export const USER_DATA_FIXTURE: UserDataValues = {
   hostname: "test.example.com",
-  bucketName: "opencode-lightsail-123456789012",
+  bucketName: "bazook-123456789012",
+  secretsParameterName: "/bazook/bazook/secrets.env",
   region: "eu-west-2",
   opencodeVersion: "2.6.4",
   backupRetentionDays: 30,
@@ -24,18 +29,19 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     hostname: "box.tail1234.ts.net",
     access: "serve",
     httpsPort: 443,
-    authKeyParameterName:
-      "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
-    authKeyObject: "tailscale/opencode-lightsail/auth-key",
-    setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
+    authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
   },
 };
 
-/** Effective raw UserData budget before CloudFormation base64 expansion. */
-export const USER_DATA_BUDGET_BYTES = 12 * 1024;
-/** Current alias matching the CloudFormation/Lightsail encoded 16 KiB limit. */
-export const USER_DATA_RAW_BUDGET_BYTES = USER_DATA_BUDGET_BYTES;
-/** Outer base64-encoded UserData size limit enforced by Lightsail. */
+export const STUB_ASSET_FIXTURE: BootstrapAssetLocation = {
+  bucket: "cdk-assets-bucket",
+  key: "bootstrap-asset-hash.sh",
+  sha256: "a".repeat(64),
+};
+
+/** Raw UserData budget enforced by the stub renderer. */
+export const USER_DATA_BUDGET_BYTES = MAX_USER_DATA_RAW_BYTES;
+/** Outer base64-encoded EC2 UserData limit. */
 export const USER_DATA_ENCODED_BUDGET_BYTES = 16 * 1024;
 
 /** Measures raw UTF-8 and CloudFormation outer base64 UserData sizes. */
@@ -51,11 +57,20 @@ export const userDataSizes = (
 
 export const renderFixture = (
   overrides: Partial<UserDataValues> = {},
-): string => renderUserData({ ...USER_DATA_FIXTURE, ...overrides });
+): string => renderBootstrap({ ...USER_DATA_FIXTURE, ...overrides });
+
+export const renderStubFixture = (
+  overrides: Partial<UserDataValues> = {},
+  asset: Partial<BootstrapAssetLocation> = {},
+): string =>
+  renderUserDataStub(
+    { ...USER_DATA_FIXTURE, ...overrides },
+    { ...STUB_ASSET_FIXTURE, ...asset },
+  );
 
 export const renderTailscaleFixture = (
   overrides: Partial<UserDataValues> = {},
-): string => renderUserData({ ...TAILSCALE_FIXTURE, ...overrides });
+): string => renderBootstrap({ ...TAILSCALE_FIXTURE, ...overrides });
 
 export const readAsset = (name: string): string =>
   readFileSync(
@@ -95,17 +110,13 @@ export const extractInstalledFile = (
   return script.slice(bodyStart, end);
 };
 
-export const extractBootstrap = (script: string): string =>
-  extractInstalledFile(script, "/usr/local/sbin/opencode-bootstrap.sh");
+export const extractBootstrap = (script: string): string => script;
 
 export const decodeUserData = (raw: unknown): string => {
-  expect(typeof raw).toBe("string");
-  if (typeof raw !== "string")
-    throw new Error("Expected user data to be a string");
-  const userData = raw;
-  const match = userData.match(
-    /^#!\/bin\/sh\nset -eu\necho '([A-Za-z0-9+/=]+)' \| base64 -d \| gzip -dc > \/usr\/local\/sbin\/opencode-user-data\.sh\nchmod 0700 \/usr\/local\/sbin\/opencode-user-data\.sh\nexec \/bin\/sh \/usr\/local\/sbin\/opencode-user-data\.sh\n$/,
-  );
-  if (!match) return userData;
-  return gunzipSync(Buffer.from(match[1], "base64")).toString("utf8");
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "object" && raw !== null && "Fn::Base64" in raw) {
+    const encoded = raw["Fn::Base64"];
+    if (typeof encoded === "string") return encoded;
+  }
+  return JSON.stringify(raw);
 };

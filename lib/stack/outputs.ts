@@ -19,23 +19,21 @@ const hostnameOutput = (config: ResolvedConfig): string =>
 
 /**
  * Emits the five stack outputs: PublicIp, BucketName, Hostname, InstanceName,
- * and OpenCodeUrl. BucketName is the configured durable bucket name. In Caddy
- * mode OpenCodeUrl is https://<hostname> in auto TLS mode and http://<PublicIp>
- * in http mode; in Tailscale mode Hostname and OpenCodeUrl use the Tailscale
- * FQDN with an optional non-443 port for OpenCodeUrl. PublicIp remains the SSH
- * and manual-DNS target.
+ * and OpenCodeUrl. PublicIp is the Elastic IP address. BucketName is the
+ * configured durable bucket name and InstanceName is the configured instance
+ * name. In Caddy mode OpenCodeUrl is https://<hostname> in auto TLS mode and
+ * http://<PublicIp> in http mode; in Tailscale mode Hostname and OpenCodeUrl
+ * use the Tailscale FQDN with an optional non-443 port for OpenCodeUrl.
  */
 export const createOutputs = (
   scope: Construct,
   config: ResolvedConfig,
   resources: StackResources,
 ): void => {
-  const publicIp = resources.staticIp.attrIpAddress;
+  const publicIp = resources.eip.attrPublicIp;
   new CfnOutput(scope, "PublicIp", { value: publicIp });
-  new CfnOutput(scope, "BucketName", { value: resources.bucket.bucketName });
+  new CfnOutput(scope, "BucketName", { value: config.bucketName });
   new CfnOutput(scope, "Hostname", { value: hostnameOutput(config) });
-  new CfnOutput(scope, "InstanceName", {
-    value: resources.instance.instanceName,
-  });
+  new CfnOutput(scope, "InstanceName", { value: config.instanceName });
   new CfnOutput(scope, "OpenCodeUrl", { value: openCodeUrl(config, publicIp) });
 };

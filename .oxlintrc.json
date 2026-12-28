@@ -79,16 +79,5 @@
         "assertionStyle": "never"
       }
     ]
-  },
-  "overrides": [
-    {
-      "files": ["assets/tailscale-setup-upload-wrapper.mjs"],
-      "rules": {
-        "typescript/no-require-imports": "off",
-        "typescript/no-unsafe-assignment": "off",
-        "typescript/no-unsafe-call": "off",
-        "typescript/no-unsafe-argument": "off"
-      }
-    }
-  ]
+  }
 }

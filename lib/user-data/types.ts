@@ -5,6 +5,7 @@ export type UserDataValues = Pick<
   ResolvedConfig,
   | "hostname"
   | "bucketName"
+  | "secretsParameterName"
   | "region"
   | "opencodeVersion"
   | "backupRetentionDays"

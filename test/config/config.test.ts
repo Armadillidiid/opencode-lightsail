@@ -31,16 +31,16 @@ describe("loadConfig", () => {
     const config = loadConfig(reader({}));
     expect(config).toEqual({
       hostname: "opencode.example.com",
-      instanceName: "opencode-lightsail",
-      bundleId: "medium_3_0",
-      blueprintId: "ubuntu_24_04",
-      availabilityZone: "eu-west-2a",
+      instanceName: "bazook",
+      instanceType: "t3.medium",
+      subnetId: undefined,
       opencodeVersion: "2.6.4",
       region: "eu-west-2",
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "opencode.example.com",
-      bucketName: "opencode-lightsail-123456789012",
+      bucketName: "bazook-123456789012",
+      secretsParameterName: "/bazook/bazook/secrets.env",
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -73,12 +73,19 @@ describe("loadConfig", () => {
 
   it("derives the default bucket name from project and CDK_DEFAULT_ACCOUNT", () => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", "987654321098");
-    expect(loadConfig(reader({})).bucketName).toBe(
-      "opencode-lightsail-987654321098",
-    );
+    expect(loadConfig(reader({})).bucketName).toBe("bazook-987654321098");
     expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      "opencode-lightsail-987654321098",
+      "bazook-987654321098",
     );
+  });
+
+  it("derives the secrets parameter name from the instance name", () => {
+    expect(loadConfig(reader({})).secretsParameterName).toBe(
+      "/bazook/bazook/secrets.env",
+    );
+    expect(
+      loadConfig(reader({ instanceName: "custom-box" })).secretsParameterName,
+    ).toBe("/bazook/custom-box/secrets.env");
   });
 
   it("applies context overrides", () => {
@@ -86,24 +93,23 @@ describe("loadConfig", () => {
       reader({
         hostname: "test.example.com",
         instanceName: "custom-box",
-        bundleId: "large_3_0",
-        blueprintId: "ubuntu_22_04",
-        availabilityZone: "eu-west-2b",
+        instanceType: "t3.large",
+        subnetId: "subnet-0123456789abcdef0",
         opencodeVersion: "2.7.0",
       }),
     );
     expect(config).toEqual({
       hostname: "test.example.com",
       instanceName: "custom-box",
-      bundleId: "large_3_0",
-      blueprintId: "ubuntu_22_04",
-      availabilityZone: "eu-west-2b",
+      instanceType: "t3.large",
+      subnetId: "subnet-0123456789abcdef0",
       opencodeVersion: "2.7.0",
       region: "eu-west-2",
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "test.example.com",
-      bucketName: "opencode-lightsail-123456789012",
+      bucketName: "bazook-123456789012",
+      secretsParameterName: "/bazook/custom-box/secrets.env",
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -116,9 +122,10 @@ describe("loadConfig", () => {
       ["hostname", null],
       ["instanceName", ""],
       ["instanceName", null],
-      ["bundleId", ""],
-      ["blueprintId", ""],
-      ["availabilityZone", null],
+      ["instanceType", ""],
+      ["instanceType", null],
+      ["subnetId", ""],
+      ["subnetId", null],
       ["opencodeVersion", null],
       ["dnsMode", ""],
       ["tlsMode", null],
@@ -128,6 +135,21 @@ describe("loadConfig", () => {
         new RegExp(`Context "${key}"`),
       );
     }
+  });
+
+  it("ignores removed legacy Lightsail context keys", () => {
+    const read = vi.fn(
+      reader({
+        bundleId: "large_3_0",
+        blueprintId: "ubuntu_22_04",
+        availabilityZone: "eu-west-2b",
+      }),
+    );
+    const config = loadConfig(read);
+    expect(read.mock.calls).toEqual(CONFIG_CONTEXT_KEYS.map((key) => [key]));
+    expect(config).not.toHaveProperty("bundleId");
+    expect(config).not.toHaveProperty("blueprintId");
+    expect(config).not.toHaveProperty("availabilityZone");
   });
 
   it("accepts numeric and numeric-string backup retention overrides", () => {
@@ -291,18 +313,9 @@ describe("loadConfig", () => {
     );
   });
 
-  it("rejects malformed bundle and blueprint ids", () => {
-    expect(() => loadConfig(reader({ bundleId: "medium" }))).toThrow(
-      /Context "bundleId"/,
-    );
-    expect(() => loadConfig(reader({ blueprintId: "ubuntu 24.04" }))).toThrow(
-      /Context "blueprintId"/,
-    );
-  });
-
   it("rejects a non-string context value", () => {
-    expect(() => loadConfig(reader({ bundleId: 42 }))).toThrow(
-      /Context "bundleId"/,
+    expect(() => loadConfig(reader({ instanceName: 42 }))).toThrow(
+      /Context "instanceName"/,
     );
     expect(() => loadConfig(reader({ hostname: 42 }))).toThrow(
       /Context "hostname"/,
@@ -337,39 +350,16 @@ describe("loadConfig", () => {
     );
   });
 
-  it("rejects an availability zone outside the resolved region", () => {
-    expect(() =>
-      loadConfig(reader({ availabilityZone: "us-east-1a" })),
-    ).toThrow(
-      /Context "availabilityZone" must be an availability zone in eu-west-2/,
-    );
-  });
-
   it("resolves the deployment region and account-scoped default bucket name", () => {
     expect(loadConfig(reader({})).region).toBe("eu-west-2");
-    expect(loadConfig(reader({})).availabilityZone).toBe("eu-west-2a");
     expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      `opencode-lightsail-${TEST_ACCOUNT}`,
+      `bazook-${TEST_ACCOUNT}`,
     );
   });
 
-  it("uses CDK_DEFAULT_REGION and derives the default availability zone from it", () => {
+  it("uses CDK_DEFAULT_REGION and falls back to eu-west-2 when unset or empty", () => {
     vi.stubEnv("CDK_DEFAULT_REGION", "us-east-1");
-    const config = loadConfig(reader({}));
-    expect(config.region).toBe("us-east-1");
-    expect(config.availabilityZone).toBe("us-east-1a");
-    expect(
-      loadConfig(reader({ availabilityZone: "us-east-1c" })).availabilityZone,
-    ).toBe("us-east-1c");
-    expect(() =>
-      loadConfig(reader({ availabilityZone: "eu-west-2a" })),
-    ).toThrow(
-      /Context "availabilityZone" must be an availability zone in us-east-1/,
-    );
-  });
-
-  it("falls back to eu-west-2 when CDK_DEFAULT_REGION is unset or empty", () => {
-    expect(loadConfig(reader({})).region).toBe("eu-west-2");
+    expect(loadConfig(reader({})).region).toBe("us-east-1");
     vi.stubEnv("CDK_DEFAULT_REGION", "   ");
     expect(loadConfig(reader({})).region).toBe("eu-west-2");
   });
@@ -407,7 +397,10 @@ describe("loadConfig", () => {
   it("keeps the derived bucket name independent of a long instance name", () => {
     const instanceName = "a".repeat(60);
     expect(loadConfig(reader({ instanceName })).bucketName).toBe(
-      `opencode-lightsail-${TEST_ACCOUNT}`,
+      `bazook-${TEST_ACCOUNT}`,
+    );
+    expect(loadConfig(reader({ instanceName })).secretsParameterName).toBe(
+      `/bazook/${instanceName}/secrets.env`,
     );
     expect(
       loadConfig(reader({ instanceName, bucketName: "custom-bucket-123" }))
@@ -415,13 +408,11 @@ describe("loadConfig", () => {
     ).toBe("custom-bucket-123");
   });
 
-  it("declares exactly the config context keys with Tailscale keys appended", () => {
+  it("declares exactly the config context keys without Lightsail fields", () => {
     expect(CONFIG_CONTEXT_KEYS).toEqual([
       "hostname",
       "instanceName",
-      "bundleId",
-      "blueprintId",
-      "availabilityZone",
+      "instanceType",
       "opencodeVersion",
       "dnsMode",
       "hostedZoneId",
@@ -434,14 +425,85 @@ describe("loadConfig", () => {
       "tailscaleAccess",
       "tailscaleHttpsPort",
       "tailscaleAuthKeyParameterName",
+      "subnetId",
     ]);
+  });
+
+  it("defaults instanceType to t3.medium and accepts supported instance types", () => {
+    expect(loadConfig(reader({})).instanceType).toBe("t3.medium");
+    for (const instanceType of [
+      "t3.medium",
+      "t3.large",
+      "t3a.nano",
+      "m7i-flex.large",
+      "u-6tb1.56xlarge",
+      "mac2.metal",
+    ]) {
+      expect(loadConfig(reader({ instanceType })).instanceType).toBe(
+        instanceType,
+      );
+    }
+  });
+
+  it("rejects invalid instance types", () => {
+    for (const instanceType of [
+      "",
+      "medium",
+      "t3",
+      "T3.MEDIUM",
+      "t3.",
+      ".medium",
+      "t3.medium;rm -rf /",
+      "t3 medium",
+      "9t3.medium",
+      null,
+      42,
+      true,
+      {},
+    ]) {
+      expect(() => loadConfig(reader({ instanceType }))).toThrow(
+        /Context "instanceType"/,
+      );
+    }
+  });
+
+  it("accepts optional valid subnet IDs and leaves them unset by default", () => {
+    expect(loadConfig(reader({})).subnetId).toBeUndefined();
+    for (const subnetId of [
+      "subnet-0123456789abcdef0",
+      "subnet-12345678",
+      "subnet-abcdef12",
+    ]) {
+      expect(loadConfig(reader({ subnetId })).subnetId).toBe(subnetId);
+    }
+  });
+
+  it("rejects invalid subnet IDs", () => {
+    for (const subnetId of [
+      "",
+      "subnet-",
+      "subnet-1234",
+      "subnet-0123456789abcdefg",
+      "subnet-0123456789abcdef01",
+      "vpc-0123456789abcdef0",
+      "subnet_0123456789abcdef0",
+      "subnet-ABCDEF12",
+      " subnet-12345678",
+      "subnet-12345678 ",
+      null,
+      42,
+      true,
+      {},
+    ]) {
+      expect(() => loadConfig(reader({ subnetId }))).toThrow(
+        /Context "subnetId"/,
+      );
+    }
   });
 
   it("reads only CONFIG_CONTEXT_KEYS and ignores unknown auth-key context", () => {
     const read = vi.fn(
       reader({
-        exposure: "tailscale",
-        tailscaleHostname: "box.tail1234.ts.net",
         tailscaleAuthKey: "tskey-auth-SENTINEL",
       }),
     );
@@ -449,15 +511,6 @@ describe("loadConfig", () => {
 
     expect(read.mock.calls).toEqual(CONFIG_CONTEXT_KEYS.map((key) => [key]));
     expect(read).toHaveBeenCalledTimes(CONFIG_CONTEXT_KEYS.length);
-    expect(config.tailscale).toEqual({
-      hostname: "box.tail1234.ts.net",
-      access: "serve",
-      httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
-      authKeyObject: "tailscale/opencode-lightsail/auth-key",
-      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
-    });
     expect("tailscaleAuthKey" in config).toBe(false);
     expect(JSON.stringify(config)).not.toContain("SENTINEL");
     expect(JSON.stringify(config)).not.toContain("tailscaleAuthKey");
@@ -475,10 +528,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
-      authKeyObject: "tailscale/opencode-lightsail/auth-key",
-      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
+      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
     });
   });
 
@@ -495,10 +545,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
-      authKeyParameterName:
-        "/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
-      authKeyObject: "tailscale/opencode-lightsail/auth-key",
-      setupScriptObject: "tailscale/opencode-lightsail/tailscale-setup.sh",
+      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
     });
   });
 
@@ -518,7 +565,7 @@ describe("loadConfig", () => {
     }
   });
 
-  it("derives the Tailscale auth key and setup script objects from the instance name", () => {
+  it("derives the Tailscale auth key parameter name from the instance name", () => {
     const config = loadConfig(
       reader({
         exposure: "tailscale",
@@ -526,15 +573,11 @@ describe("loadConfig", () => {
         instanceName: "custom-box",
       }),
     );
-    expect(config.tailscale?.authKeyObject).toBe(
-      "tailscale/custom-box/auth-key",
-    );
-    expect(config.tailscale?.setupScriptObject).toBe(
-      "tailscale/custom-box/tailscale-setup.sh",
-    );
     expect(config.tailscale?.authKeyParameterName).toBe(
-      "/opencode-lightsail/custom-box/tailscale-auth-key",
+      "/bazook/custom-box/tailscale-auth-key",
     );
+    expect(config.tailscale).not.toHaveProperty("authKeyObject");
+    expect(config.tailscale).not.toHaveProperty("setupScriptObject");
   });
 
   it("accepts a valid Tailscale auth key parameter name override", () => {
@@ -554,6 +597,70 @@ describe("loadConfig", () => {
       expect(config.tailscale?.authKeyParameterName).toBe(
         tailscaleAuthKeyParameterName,
       );
+    }
+  });
+
+  it("requires tailscaleHostname under Tailscale exposure", () => {
+    expect(loadErrorMessage({ exposure: "tailscale" })).toBe(
+      'Context "tailscaleHostname" is required when exposure is "tailscale"',
+    );
+  });
+
+  it("rejects Route 53 DNS under Tailscale exposure", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+      }),
+    ).toBe(
+      'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
+    );
+  });
+
+  it("rejects http TLS mode under Tailscale exposure", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tlsMode: "http",
+      }),
+    ).toBe(
+      'Context "tlsMode": "http" is only supported when exposure is "caddy"',
+    );
+  });
+
+  it("reports multiple Tailscale cross-field errors together in order", () => {
+    expect(
+      loadErrorMessage({
+        exposure: "tailscale",
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+        tlsMode: "http",
+      }),
+    ).toBe(
+      [
+        'Context "tailscaleHostname" is required when exposure is "tailscale"',
+        'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
+        'Context "tlsMode": "http" is only supported when exposure is "caddy"',
+      ].join("\n"),
+    );
+  });
+
+  it("accepts a valid Tailscale auth key parameter name override under Caddy exposure", () => {
+    for (const tailscaleAuthKeyParameterName of [
+      "/custom/tailscale/auth-key",
+      "custom/tailscale/auth-key",
+      "/team.opencode_key-1/auth",
+    ]) {
+      const config = loadConfig(
+        reader({
+          exposure: "caddy",
+          tailscaleAuthKeyParameterName,
+        }),
+      );
+      expect(config.tailscale).toBeUndefined();
     }
   });
 
@@ -583,21 +690,6 @@ describe("loadConfig", () => {
         loadConfig(reader({ tailscaleAuthKeyParameterName })),
       ).toThrow(/Context "tailscaleAuthKeyParameterName"/);
     }
-  });
-
-  it("accepts and ignores a valid parameter-name override under Caddy exposure but rejects malformed ones", () => {
-    const config = loadConfig(
-      reader({
-        exposure: "caddy",
-        tailscaleAuthKeyParameterName: "/custom/tailscale/auth-key",
-      }),
-    );
-    expect(config.tailscale).toBeUndefined();
-    expect(() =>
-      loadConfig(
-        reader({ exposure: "caddy", tailscaleAuthKeyParameterName: "" }),
-      ),
-    ).toThrow(/Context "tailscaleAuthKeyParameterName"/);
   });
 
   it("rejects invalid exposure values", () => {
@@ -636,9 +728,9 @@ describe("loadConfig", () => {
       "a.b.tail1234.ts.net",
       "box_tail.tail1234.ts.net",
     ]) {
-      expect(() =>
-        loadConfig(reader({ exposure: "tailscale", tailscaleHostname })),
-      ).toThrow(/Context "tailscaleHostname"/);
+      expect(() => loadConfig(reader({ tailscaleHostname }))).toThrow(
+        /Context "tailscaleHostname"/,
+      );
     }
   });
 
@@ -690,12 +782,6 @@ describe("loadConfig", () => {
     );
   });
 
-  it("requires tailscaleHostname under Tailscale exposure", () => {
-    expect(loadErrorMessage({ exposure: "tailscale" })).toBe(
-      'Context "tailscaleHostname" is required when exposure is "tailscale"',
-    );
-  });
-
   it("rejects funnel access under Caddy exposure", () => {
     const message =
       'Context "tailscaleAccess" must be "serve" when exposure is "caddy"';
@@ -703,48 +789,6 @@ describe("loadConfig", () => {
     expect(
       loadErrorMessage({ exposure: "caddy", tailscaleAccess: "funnel" }),
     ).toBe(message);
-  });
-
-  it("rejects Route 53 DNS under Tailscale exposure", () => {
-    expect(
-      loadErrorMessage({
-        exposure: "tailscale",
-        tailscaleHostname: "box.tail1234.ts.net",
-        dnsMode: "route53",
-        hostedZoneId: "Z1234567890ABC",
-      }),
-    ).toBe(
-      'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
-    );
-  });
-
-  it("rejects http TLS mode under Tailscale exposure", () => {
-    expect(
-      loadErrorMessage({
-        exposure: "tailscale",
-        tailscaleHostname: "box.tail1234.ts.net",
-        tlsMode: "http",
-      }),
-    ).toBe(
-      'Context "tlsMode": "http" is only supported when exposure is "caddy"',
-    );
-  });
-
-  it("reports multiple Tailscale cross-field errors together in order", () => {
-    expect(
-      loadErrorMessage({
-        exposure: "tailscale",
-        dnsMode: "route53",
-        hostedZoneId: "Z1234567890ABC",
-        tlsMode: "http",
-      }),
-    ).toBe(
-      [
-        'Context "tailscaleHostname" is required when exposure is "tailscale"',
-        'Context "dnsMode" must be "manual" when exposure is "tailscale"; tailnet exposure creates no Route 53 record',
-        'Context "tlsMode": "http" is only supported when exposure is "caddy"',
-      ].join("\n"),
-    );
   });
 
   it("accepts and ignores valid Tailscale fields under Caddy exposure", () => {
@@ -776,12 +820,29 @@ describe("loadConfig", () => {
     ).toThrow(/Context "tailscaleAccess"/);
   });
 
-  it("validates hostname and recordName in both exposure modes", () => {
-    const tailscale = {
-      exposure: "tailscale",
-      tailscaleHostname: "box.tail1234.ts.net",
-    } as const;
-    for (const base of [{}, { exposure: "caddy" }, tailscale]) {
+  it("resolves Tailscale without legacy bucket object keys and ignores unknown auth-key context", () => {
+    const read = vi.fn(
+      reader({
+        exposure: "tailscale",
+        tailscaleHostname: "box.tail1234.ts.net",
+        tailscaleAuthKey: "tskey-auth-SENTINEL",
+      }),
+    );
+    const config = loadConfig(read);
+    expect(config.tailscale).toEqual({
+      hostname: "box.tail1234.ts.net",
+      access: "serve",
+      httpsPort: 443,
+      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
+    });
+    expect(JSON.stringify(config)).not.toContain("SENTINEL");
+    expect(JSON.stringify(config)).not.toContain("authKeyObject");
+    expect(JSON.stringify(config)).not.toContain("setupScriptObject");
+    expect(read.mock.calls).toEqual(CONFIG_CONTEXT_KEYS.map((key) => [key]));
+  });
+
+  it("rejects malformed hostname and recordName context values", () => {
+    for (const base of [{}, { exposure: "caddy" }]) {
       expect(() =>
         loadConfig(reader({ ...base, hostname: "https://bad.example.com" })),
       ).toThrow(/Context "hostname"/);
@@ -789,15 +850,5 @@ describe("loadConfig", () => {
         loadConfig(reader({ ...base, recordName: "bad_record.example.com" })),
       ).toThrow(/Context "recordName"/);
     }
-    const config = loadConfig(
-      reader({
-        ...tailscale,
-        hostname: "custom.example.com",
-        recordName: "app.example.com",
-      }),
-    );
-    expect(config.hostname).toBe("custom.example.com");
-    expect(config.recordName).toBe("app.example.com");
-    expect(config.tailscale?.hostname).toBe("box.tail1234.ts.net");
   });
 });

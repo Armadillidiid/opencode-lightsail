@@ -24,8 +24,6 @@ export interface TailscaleConfig {
   access: TailscaleAccess;
   httpsPort: TailscaleHttpsPort;
   authKeyParameterName: string;
-  authKeyObject: string;
-  setupScriptObject: string;
 }
 
 export interface DnsManual {
@@ -44,15 +42,15 @@ export type DnsConfig = DnsManual | DnsRoute53;
 export interface ResolvedConfig {
   hostname: string;
   instanceName: string;
-  bundleId: string;
-  blueprintId: string;
-  availabilityZone: string;
+  instanceType: string;
+  subnetId: string | undefined;
   opencodeVersion: string;
   region: string;
   dns: DnsConfig;
   tlsMode: TlsMode;
   recordName: string;
   bucketName: string;
+  secretsParameterName: string;
   backupRetentionDays: number;
   exposure: ExposureMode;
   tailscale: TailscaleConfig | undefined;

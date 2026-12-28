@@ -51,8 +51,14 @@ describe("deployment constants", () => {
       mode: "0750",
     });
     expect(INSTALLED_FILES).toContainEqual({
+      asset: "tailscale-setup.sh",
+      target: DEPLOYMENT.tailscaleSetupScriptPath,
+      mode: "0750",
+      exposures: ["tailscale"],
+    });
+    expect(INSTALLED_FILES).toContainEqual({
       asset: "motd",
-      target: "/etc/update-motd.d/99-opencode-lightsail",
+      target: "/etc/update-motd.d/99-bazook",
       mode: "0755",
       exposures: ["caddy"],
     });
@@ -64,14 +70,8 @@ describe("deployment constants", () => {
       exposures: ["caddy"],
     });
     expect(INSTALLED_FILES).toContainEqual({
-      asset: "tailscale-setup-wrapper.sh",
-      target: DEPLOYMENT.tailscaleSetupScriptPath,
-      mode: "0750",
-      exposures: ["tailscale"],
-    });
-    expect(INSTALLED_FILES).toContainEqual({
       asset: "motd-tailscale.sh",
-      target: "/etc/update-motd.d/99-opencode-lightsail",
+      target: "/etc/update-motd.d/99-bazook",
       mode: "0755",
       exposures: ["tailscale"],
     });
@@ -86,11 +86,10 @@ describe("deployment constants", () => {
     const tailscaleAssets = tailscale.map((file) => file.asset);
     expect(caddyAssets).toContain("motd");
     expect(caddyAssets).toContain("Caddyfile");
-    expect(caddyAssets).not.toContain("tailscale-setup-wrapper.sh");
     expect(caddyAssets).not.toContain("tailscale-setup.sh");
     expect(caddyAssets).not.toContain("motd-tailscale.sh");
-    expect(tailscaleAssets).toContain("tailscale-setup-wrapper.sh");
-    expect(tailscaleAssets).not.toContain("tailscale-setup.sh");
+    expect(tailscaleAssets).not.toContain("tailscale-setup-wrapper.sh");
+    expect(tailscaleAssets).toContain("tailscale-setup.sh");
     expect(tailscaleAssets).toContain("motd-tailscale.sh");
     expect(tailscaleAssets).not.toContain("motd");
     expect(tailscaleAssets).not.toContain("Caddyfile");
@@ -106,7 +105,7 @@ describe("deployment constants", () => {
   });
 
   it("installs exactly one MOTD target per exposure", () => {
-    const target = "/etc/update-motd.d/99-opencode-lightsail";
+    const target = "/etc/update-motd.d/99-bazook";
     for (const [exposure, asset] of [
       ["caddy", "motd"],
       ["tailscale", "motd-tailscale.sh"],
@@ -136,7 +135,6 @@ describe("deployment constants", () => {
       "bootstrap-tailscale.sh",
       "motd-tailscale.sh",
       "tailscale-setup.sh",
-      "tailscale-setup-wrapper.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(String(DEPLOYMENT.port));
@@ -158,43 +156,51 @@ describe("deployment constants", () => {
       "__TAILSCALE_SETUP_SCRIPT__",
     );
     expect(readAsset("motd-tailscale.sh")).toContain(
-      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
+      "__TAILSCALE_AUTH_KEY_PARAMETER_NAME__",
     );
+    expect(readAsset("motd-tailscale.sh")).toContain("__TAILSCALE_NODE_TAG__");
     expect(readAsset("motd-tailscale.sh")).not.toMatch(/caddy/i);
     for (const asset of [
       "bootstrap-tailscale.sh",
       "motd-tailscale.sh",
       "tailscale-setup.sh",
-      "tailscale-setup-wrapper.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(DEPLOYMENT.tailscaleSetupScriptPath);
       expect(content).not.toContain(DEPLOYMENT.tailscaleServeStatePath);
       expect(content).not.toContain(DEPLOYMENT.tailscaleLockPath);
+      expect(content).not.toContain("tailscale-setup-wrapper");
+      expect(content).not.toContain("TAILSCALE_AUTH_KEY_OBJECT");
+      expect(content).not.toContain("TAILSCALE_SETUP_SCRIPT_OBJECT");
+    }
+    for (const stale of [
+      "tailscale-setup-wrapper",
+      "TAILSCALE_AUTH_KEY_OBJECT",
+      "TAILSCALE_SETUP_SCRIPT_OBJECT",
+      "set-resource-access-for-bucket",
+      "s3 rm",
+      "s3 cp",
+      "head-object",
+      "auth-key object",
+    ]) {
+      expect(readAsset("tailscale-setup.sh")).not.toContain(stale);
+      expect(readAsset("motd-tailscale.sh")).not.toContain(stale);
+      expect(readAsset("bootstrap-tailscale.sh")).not.toContain(stale);
     }
     for (const token of [
-      "__BUCKET__",
       "__REGION__",
       "__OPENCODE_PORT__",
       "__TAILSCALE_HOSTNAME__",
       "__TAILSCALE_ACCESS__",
       "__TAILSCALE_HTTPS_PORT__",
-      "__TAILSCALE_AUTH_KEY_OBJECT__",
+      "__TAILSCALE_AUTH_KEY_PARAMETER_NAME__",
+      "__TAILSCALE_NODE_TAG__",
       "__TAILSCALE_SERVE_STATE_PATH__",
       "__TAILSCALE_LOCK_PATH__",
     ]) {
       expect(readAsset("tailscale-setup.sh")).toContain(token);
     }
-    for (const token of [
-      "__BUCKET__",
-      "__REGION__",
-      "__TAILSCALE_AUTH_KEY_OBJECT__",
-      "__TAILSCALE_SETUP_SCRIPT_OBJECT__",
-      "__TAILSCALE_SETUP_SCRIPT_SHA256__",
-      "__TAILSCALE_SETUP_SCRIPT__",
-    ]) {
-      expect(readAsset("tailscale-setup-wrapper.sh")).toContain(token);
-    }
+    expect(readAsset("tailscale-setup.sh")).not.toContain("__BUCKET__");
   });
 
   it("renders the shared deployment values into installed files", () => {

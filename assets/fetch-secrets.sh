@@ -1,88 +1,122 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 
-BUCKET="__BUCKET__"
+PARAMETER_NAME="__SECRETS_PARAMETER_NAME__"
 REGION="__REGION__"
-KEY="secrets.env"
 TARGET="__OPENCODE_SECRETS_PATH__"
-OBJECT="s3://${BUCKET}/${KEY}"
 ATTEMPTS=40
 SLEEP_SECONDS=15
+TMP_FILE=""
 
-wait_for_bucket() {
-  for attempt in $(seq 1 "${ATTEMPTS}"); do
-    if aws s3api head-bucket --bucket "${BUCKET}" --region "${REGION}" >/dev/null 2>&1; then
-      return 0
-    fi
-    echo "[secrets] bucket ${BUCKET} not reachable yet (attempt ${attempt}/${ATTEMPTS})"
-    sleep "${SLEEP_SECONDS}"
-  done
-  return 1
+log() { printf '%s [secrets] %s\n' "$(date -u +%FT%TZ)" "$*"; }
+fail() {
+  echo "[secrets] ERROR: $*" >&2
+  exit 1
+}
+
+cleanup() {
+  if [ -n "${TMP_FILE}" ]; then
+    rm -f "${TMP_FILE}"
+  fi
+}
+trap cleanup EXIT
+
+is_parameter_not_found() {
+  grep -q "ParameterNotFound" <<<"$1"
+}
+
+is_already_exists() {
+  grep -q "ParameterAlreadyExists" <<<"$1"
 }
 
 is_access_denied() {
-  grep -Eiq "AccessDenied|Access Denied|403|Forbidden" <<<"$1"
+  grep -Eiq "AccessDenied|Access Denied|Forbidden|403|UnauthorizedOperation" <<<"$1"
 }
 
-run_s3_with_access_retry() {
-  local label="$1"
-  shift
-  local attempt=0
-  local output
-  local status
-  while true; do
-    attempt=$((attempt + 1))
-    if output="$("$@" 2>&1)"; then
-      return 0
-    else
-      status=$?
-    fi
-    if ! is_access_denied "${output}"; then
-      printf '%s\n' "${output}" >&2
-      return "${status}"
-    fi
-    if [ "${attempt}" -ge "${ATTEMPTS}" ]; then
-      echo "[secrets] ${label} failed after ${attempt} attempts: ${output}" >&2
-      return 1
-    fi
-    echo "[secrets] ${label} access denied while permissions propagate (attempt ${attempt}/${ATTEMPTS}); retrying"
-    sleep "${SLEEP_SECONDS}"
-  done
+write_target_value() {
+  local value="$1"
+  local tmp
+  tmp="$(mktemp "${TARGET}.XXXXXX")"
+  chmod 0600 "${tmp}"
+  printf '%s\n' "${value}" >"${tmp}"
+  mv -f "${tmp}" "${TARGET}"
+  chmod 0600 "${TARGET}"
 }
 
-umask 077
-if ! wait_for_bucket; then
-  echo "[secrets] bucket ${BUCKET} unreachable after $((ATTEMPTS * SLEEP_SECONDS)) seconds" >&2
-  exit 1
-fi
+create_parameter() {
+  local password
+  TMP_FILE="$(mktemp "${TARGET}.XXXXXX")"
+  chmod 0600 "${TMP_FILE}"
+  password="$(openssl rand -hex 32)"
+  printf 'OPENCODE_PASSWORD=%s\n' "${password}" >"${TMP_FILE}"
+  unset password
+}
 
-head_attempt=0
+mode="read"
+read_attempt=0
+create_attempt=0
+
 while true; do
-  head_attempt=$((head_attempt + 1))
-  if head_error=$(aws s3api head-object --bucket "${BUCKET}" --key "${KEY}" --region "${REGION}" 2>&1 >/dev/null); then
-    if ! run_s3_with_access_retry "download ${OBJECT}" aws s3 cp "${OBJECT}" "${TARGET}" --region "${REGION}" >/dev/null; then
-      echo "[secrets] cannot download ${OBJECT}" >&2
-      exit 1
+  if [ "${mode}" = "read" ]; then
+    read_attempt=$((read_attempt + 1))
+    if [ "${read_attempt}" -gt "${ATTEMPTS}" ]; then
+      fail "cannot read SSM parameter \"${PARAMETER_NAME}\" after ${ATTEMPTS} attempts; check the instance role ssm:GetParameter permission and region ${REGION}"
     fi
-    echo "[secrets] downloaded from ${OBJECT}"
-    break
-  elif grep -q "(404)" <<<"${head_error}"; then
-    echo "[secrets] no object at ${OBJECT}, generating new secrets"
-    {
-      echo "OPENCODE_PASSWORD=$(openssl rand -hex 32)"
-    } > "${TARGET}"
-    if ! run_s3_with_access_retry "upload ${OBJECT}" aws s3 cp "${TARGET}" "${OBJECT}" --region "${REGION}" >/dev/null; then
-      echo "[secrets] cannot upload ${OBJECT}" >&2
-      exit 1
+    if output="$(aws ssm get-parameter --name "${PARAMETER_NAME}" --with-decryption --region "${REGION}" --output json 2>&1)"; then
+      if ! value="$(printf '%s\n' "${output}" | jq -er '.Parameter.Value')"; then
+        fail "SSM parameter \"${PARAMETER_NAME}\" returned an unexpected response without Parameter.Value"
+      fi
+      if [ -z "${value}" ]; then
+        fail "SSM parameter \"${PARAMETER_NAME}\" is empty; set OPENCODE_PASSWORD and provider keys with aws ssm put-parameter --overwrite --type SecureString --name \"${PARAMETER_NAME}\" --value file://secrets.env"
+      fi
+      write_target_value "${value}"
+      unset value output
+      log "loaded secrets from SSM parameter ${PARAMETER_NAME}"
+      exit 0
     fi
-    echo "[secrets] uploaded to ${OBJECT}"
-    break
-  elif is_access_denied "${head_error}" && [ "${head_attempt}" -lt "${ATTEMPTS}" ]; then
-    echo "[secrets] access to ${OBJECT} denied while permissions propagate (attempt ${head_attempt}/${ATTEMPTS}); retrying"
-    sleep "${SLEEP_SECONDS}"
+    if is_parameter_not_found "${output}"; then
+      mode="create"
+      continue
+    fi
+    if is_access_denied "${output}" && [ "${read_attempt}" -lt "${ATTEMPTS}" ]; then
+      log "access to SSM parameter ${PARAMETER_NAME} denied while permissions propagate (attempt ${read_attempt}/${ATTEMPTS}); retrying"
+      sleep "${SLEEP_SECONDS}"
+      continue
+    fi
+    if grep -Eiq "KMS|Decrypt|IncorrectKey|InvalidKey" <<<"${output}"; then
+      fail "cannot decrypt SSM parameter \"${PARAMETER_NAME}\"; ensure the instance role can call ssm:GetParameter on the exact parameter ARN and decrypt with the default aws/ssm key: ${output}"
+    fi
+    fail "cannot read SSM parameter \"${PARAMETER_NAME}\" in ${REGION}; check the instance role ssm:GetParameter and ssm:PutParameter permissions on the exact parameter ARN: ${output}"
   else
-    echo "[secrets] cannot check ${OBJECT}: ${head_error}" >&2
-    exit 1
+    create_attempt=$((create_attempt + 1))
+    if [ "${create_attempt}" -gt "${ATTEMPTS}" ]; then
+      fail "cannot create SSM parameter \"${PARAMETER_NAME}\" after ${ATTEMPTS} attempts; check the instance role ssm:GetParameter and ssm:PutParameter permissions"
+    fi
+    if [ -z "${TMP_FILE}" ]; then
+      create_parameter
+    fi
+    if put_output="$(aws ssm put-parameter --name "${PARAMETER_NAME}" --type SecureString --value "file://${TMP_FILE}" --region "${REGION}" 2>&1)"; then
+      install -m 0600 "${TMP_FILE}" "${TARGET}"
+      chmod 0600 "${TARGET}"
+      rm -f "${TMP_FILE}"
+      TMP_FILE=""
+      unset put_output
+      log "created SSM parameter ${PARAMETER_NAME} with a generated OPENCODE_PASSWORD"
+      exit 0
+    fi
+    if is_already_exists "${put_output}"; then
+      log "SSM parameter ${PARAMETER_NAME} already exists; loading existing value"
+      rm -f "${TMP_FILE}"
+      TMP_FILE=""
+      mode="read"
+      continue
+    fi
+    if is_access_denied "${put_output}" && [ "${create_attempt}" -lt "${ATTEMPTS}" ]; then
+      log "access to create SSM parameter ${PARAMETER_NAME} denied while permissions propagate (attempt ${create_attempt}/${ATTEMPTS}); retrying"
+      sleep "${SLEEP_SECONDS}"
+      continue
+    fi
+    fail "cannot create SSM parameter \"${PARAMETER_NAME}\" in ${REGION}; check the instance role ssm:GetParameter and ssm:PutParameter permissions on the exact parameter ARN: ${put_output}"
   fi
 done
-chmod 600 "${TARGET}"

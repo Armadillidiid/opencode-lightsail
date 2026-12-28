@@ -1,14 +1,22 @@
 import { createHash } from "node:crypto";
 import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { KeyPair } from "aws-cdk-lib/aws-ec2";
+import { Template } from "aws-cdk-lib/assertions";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
-import { OpenCodeLightsailStack } from "../../lib/stack/stack.ts";
-import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
+import { publicPortsFor } from "../../lib/stack/constants.ts";
+import { resolveStackNetwork } from "../../lib/stack/network.ts";
+import type {
+  Ec2ClientLike,
+  Ec2Command,
+  Ec2Response,
+} from "../../lib/stack/network.ts";
+import { BazookStack } from "../../lib/stack/stack.ts";
+import type { ResolvedNetwork } from "../../lib/stack/network.ts";
+import { renderBootstrap } from "../../lib/user-data/render.ts";
 import {
-  decodeUserData,
-  extractInstalledFile,
-  TAILSCALE_FIXTURE,
+  assertShellSyntax,
   USER_DATA_BUDGET_BYTES,
   USER_DATA_ENCODED_BUDGET_BYTES,
   userDataSizes,
@@ -16,531 +24,586 @@ import {
 
 type JsonObject = Record<string, unknown>;
 
-type Port = {
-  AccessDirection: string;
-  FromPort: number;
-  ToPort: number;
-  Cidrs: string[];
-  Ipv6Cidrs: string[];
-  Protocol: string;
+const TEST_ACCOUNT = "123456789012";
+const TEST_REGION = "eu-west-2";
+const AMI_ID = "ami-0123456789abcdef0";
+const AMI_CONTEXT_KEY = `ssm:account=${TEST_ACCOUNT}:parameterName=${AMI_SSM_PARAMETER}:region=${TEST_REGION}`;
+const TEST_NETWORK: ResolvedNetwork = {
+  vpcId: "vpc-0123456789abcdef0",
+  subnetId: "subnet-0123456789abcdef0",
+  availabilityZone: "eu-west-2a",
 };
 
 const isJsonObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isUnknownArray = (value: unknown): value is unknown[] =>
-  Array.isArray(value);
-
-const expectJsonObject = (value: unknown, label: string): JsonObject => {
+const asObject = (value: unknown, label: string): JsonObject => {
   if (!isJsonObject(value))
     throw new Error(`Expected ${label} to be an object`);
   return value;
 };
 
-const expectArray = (value: unknown, label: string): unknown[] => {
-  if (!isUnknownArray(value))
+const asArray = (value: unknown, label: string): unknown[] => {
+  if (!Array.isArray(value))
     throw new Error(`Expected ${label} to be an array`);
   return value;
-};
-
-const expectString = (value: unknown, label: string): string => {
-  if (typeof value !== "string")
-    throw new Error(`Expected ${label} to be a string`);
-  return value;
-};
-
-const expectNumber = (value: unknown, label: string): number => {
-  if (typeof value !== "number")
-    throw new Error(`Expected ${label} to be a number`);
-  return value;
-};
-
-const expectStringArray = (value: unknown, label: string): string[] =>
-  expectArray(value, label).map((item, index) =>
-    expectString(item, `${label}[${index}]`),
-  );
-
-const expectPort = (value: unknown, label: string): Port => {
-  const port = expectJsonObject(value, label);
-  return {
-    AccessDirection: expectString(
-      port.AccessDirection,
-      `${label}.AccessDirection`,
-    ),
-    FromPort: expectNumber(port.FromPort, `${label}.FromPort`),
-    ToPort: expectNumber(port.ToPort, `${label}.ToPort`),
-    Cidrs: expectStringArray(port.Cidrs, `${label}.Cidrs`),
-    Ipv6Cidrs: expectStringArray(port.Ipv6Cidrs, `${label}.Ipv6Cidrs`),
-    Protocol: expectString(port.Protocol, `${label}.Protocol`),
-  };
-};
-
-const findNamedObjects = (
-  raw: unknown,
-  label: string,
-): Record<string, JsonObject> => {
-  const objects = expectJsonObject(raw, label);
-  return Object.fromEntries(
-    Object.entries(objects).map(([name, value]) => [
-      name,
-      expectJsonObject(value, `${label} ${name}`),
-    ]),
-  );
 };
 
 const findResources = (
   template: Template,
   type: string,
-): Record<string, JsonObject> =>
-  findNamedObjects(template.findResources(type), type);
+): Array<{ logicalId: string; resource: JsonObject }> =>
+  Object.entries(
+    asObject(template.findResources(type), `resources ${type}`),
+  ).map(([logicalId, value]) => ({
+    logicalId,
+    resource: asObject(value, `${type} ${logicalId}`),
+  }));
 
-const findOutputs = (template: Template): Record<string, JsonObject> =>
-  findNamedObjects(template.findOutputs("*"), "outputs");
-
-const firstResource = (template: Template, type: string): JsonObject => {
-  const resource = Object.values(findResources(template, type)).at(0);
-  if (!resource) throw new Error(`Expected a ${type} resource`);
-  return resource;
+const firstResource = (
+  template: Template,
+  type: string,
+): { logicalId: string; resource: JsonObject } => {
+  const entry = findResources(template, type).at(0);
+  if (!entry) throw new Error(`Expected a ${type} resource`);
+  return entry;
 };
 
-const getInstanceUserData = (template: Template): unknown => {
-  const instance = firstResource(template, "AWS::Lightsail::Instance");
-  const properties = expectJsonObject(
-    instance.Properties,
-    "Lightsail instance Properties",
-  );
-  return properties.UserData;
-};
+const propertiesOf = (entry: {
+  logicalId: string;
+  resource: JsonObject;
+}): JsonObject =>
+  asObject(entry.resource.Properties, `${entry.logicalId} Properties`);
 
-const dependsOnResource = (
-  resource: JsonObject,
-  logicalId: string,
-): boolean => {
-  const dependsOn = resource.DependsOn;
-  return isUnknownArray(dependsOn)
-    ? dependsOn.includes(logicalId)
-    : dependsOn === logicalId;
-};
+const outputs = (template: Template): JsonObject =>
+  asObject(template.findOutputs("*"), "outputs");
 
-const TEST_ACCOUNT = "123456789012";
+const createAppStack = (
+  context: Record<string, unknown> = {},
+  network: ResolvedNetwork = TEST_NETWORK,
+  id = "Test",
+) => {
+  const app = new App({
+    context: { ...context, [AMI_CONTEXT_KEY]: AMI_ID },
+  });
+  const config = loadConfig((key) => app.node.tryGetContext(key));
+  const stack = new BazookStack(app, id, {
+    config,
+    network,
+    env: { account: TEST_ACCOUNT, region: TEST_REGION },
+  });
+  return { app, config, stack };
+};
 
 const templateFor = (
   context: Record<string, unknown> = {},
   id = "Test",
-): Template => {
-  const app = new App();
-  const stack = new OpenCodeLightsailStack(app, id, {
-    config: loadConfig((key) => context[key]),
-    env: { account: TEST_ACCOUNT, region: "eu-west-2" },
-  });
-  return Template.fromStack(stack);
-};
+): Template =>
+  Template.fromStack(createAppStack(context, TEST_NETWORK, id).stack);
 
-const expectInstancePorts = (
-  template: Template,
-  expectedPorts: number[],
-): void => {
-  const instances = Object.values(
-    findResources(template, "AWS::Lightsail::Instance"),
+const stubFor = (template: Template): string => {
+  const instance = firstResource(template, "AWS::EC2::Instance");
+  const userData = asObject(
+    propertiesOf(instance).UserData,
+    "instance UserData",
   );
-  expect(instances).toHaveLength(1);
-  const instanceProperties = expectJsonObject(
-    instances[0].Properties,
-    "Lightsail instance Properties",
-  );
-  const networking = expectJsonObject(
-    instanceProperties.Networking,
-    "Lightsail instance Networking",
-  );
-  const ports = expectArray(networking.Ports, "Lightsail instance Ports").map(
-    (port, index) => expectPort(port, `Lightsail instance Ports[${index}]`),
-  );
-  expect(ports.map((p) => p.FromPort).sort((a, b) => a - b)).toEqual(
-    expectedPorts,
-  );
-  for (const port of ports) {
-    expect(port.ToPort).toBe(port.FromPort);
-    expect(port.Protocol).toBe("tcp");
-    expect(port.AccessDirection).toBe("inbound");
-    expect(port.Cidrs).toEqual(["0.0.0.0/0"]);
-    expect(port.Ipv6Cidrs).toEqual(["::/0"]);
+  const content = userData["Fn::Base64"];
+  if (typeof content !== "string") {
+    throw new Error("Expected Fn::Base64 string for instance UserData");
   }
+  return content;
 };
 
-const expectFiveOutputs = (template: Template): Record<string, JsonObject> => {
-  const outputs = findOutputs(template);
-  expect(Object.keys(outputs).sort()).toEqual(
-    [
-      "BucketName",
-      "Hostname",
-      "InstanceName",
-      "OpenCodeUrl",
-      "PublicIp",
-    ].sort(),
-  );
-  return outputs;
+const findTag = (tags: unknown, key: string): string | undefined => {
+  for (const tag of asArray(tags, "tags")) {
+    const object = asObject(tag, "tag");
+    if (object.Key === key && typeof object.Value === "string") {
+      return object.Value;
+    }
+  }
+  return undefined;
 };
 
-const expectNoComputedResources = (template: Template): void => {
-  template.resourceCountIs("AWS::Lambda::Function", 0);
-  template.resourceCountIs("AWS::Lambda::Version", 0);
-  template.resourceCountIs("AWS::IAM::Role", 0);
-  template.resourceCountIs("AWS::IAM::Policy", 0);
-  template.resourceCountIs("AWS::CloudFormation::CustomResource", 0);
-  template.resourceCountIs("Custom::Trigger", 0);
-  template.resourceCountIs("AWS::SSM::Parameter", 0);
-  template.resourceCountIs("AWS::KMS::Key", 0);
-  template.resourceCountIs("AWS::KMS::Alias", 0);
-};
-
-const policyStatementForAction = (
-  statements: readonly unknown[],
-  action: string,
-): JsonObject => {
-  const matches = statements
-    .map((value, index) =>
-      expectJsonObject(value, `policy statement[${index}]`),
-    )
-    .filter((statement) => {
-      const actions = statement.Action;
-      return Array.isArray(actions)
-        ? actions.includes(action)
-        : actions === action;
-    });
-  expect(matches).toHaveLength(1);
-  return matches[0];
-};
-
-type TailscaleTriggerResources = {
-  readonly trigger: JsonObject;
-  readonly triggerId: string;
-  readonly triggerProperties: JsonObject;
-  readonly versionId: string;
-  readonly functionId: string;
-  readonly functionProperties: JsonObject;
-  readonly code: JsonObject;
-  readonly codeS3Bucket: string;
-  readonly codeS3Key: string;
-  readonly policy: JsonObject;
-};
-
-const expectTailscaleTriggerResources = (
-  template: Template,
-): TailscaleTriggerResources => {
-  const versionResources = findResources(template, "AWS::Lambda::Version");
-  const functionResources = findResources(template, "AWS::Lambda::Function");
-  const policyResources = findResources(template, "AWS::IAM::Policy");
-  const resources: Record<string, JsonObject | undefined> = {
-    ...functionResources,
-    ...versionResources,
-    ...policyResources,
-  };
-  const triggerEntry = Object.entries(
-    findResources(template, "Custom::Trigger"),
-  ).find(
-    ([, resource]) =>
-      expectString(resource.Type, "resource Type") === "Custom::Trigger",
-  );
-  if (!triggerEntry) throw new Error("Expected a Custom::Trigger resource");
-  const [triggerId, trigger] = triggerEntry;
-  const triggerProperties = expectJsonObject(
-    trigger.Properties,
-    "trigger Properties",
-  );
-  expect(triggerProperties.InvocationType).toBe("RequestResponse");
-  expect(triggerProperties.ExecuteOnHandlerChange).toBe(true);
-  expect(triggerProperties.Timeout).toBe("120000");
-  const handlerArn = expectJsonObject(
-    triggerProperties.HandlerArn,
-    "trigger HandlerArn",
-  );
-  const versionId = expectString(handlerArn.Ref, "trigger HandlerArn.Ref");
-  const version = resources[versionId];
-  if (!version) throw new Error("Expected a Lambda version resource");
-  expect(expectString(version.Type, "version Type")).toBe(
-    "AWS::Lambda::Version",
-  );
-  const versionProperties = expectJsonObject(
-    version.Properties,
-    "version Properties",
-  );
-  const functionName = expectJsonObject(
-    versionProperties.FunctionName,
-    "version FunctionName",
-  );
-  const functionId = expectString(functionName.Ref, "version FunctionName.Ref");
-  const handler = resources[functionId];
-  if (!handler) throw new Error("Expected a Lambda handler function resource");
-  expect(expectString(handler.Type, "handler Type")).toBe(
-    "AWS::Lambda::Function",
-  );
-  const functionProperties = expectJsonObject(
-    handler.Properties,
-    "upload handler Properties",
-  );
-  expect(functionProperties.Handler).toBe("index.handler");
-  expect(functionProperties.Runtime).toBe("nodejs26.x");
-  expect(functionProperties.Timeout).toBe(120);
-  const code = expectJsonObject(functionProperties.Code, "upload handler Code");
-  expect(code.ZipFile).toBeUndefined();
-  expect(code.InlineCode).toBeUndefined();
-  const codeS3Bucket = expectString(
-    code.S3Bucket,
-    "upload handler Code.S3Bucket",
-  );
-  const codeS3Key = expectString(code.S3Key, "upload handler Code.S3Key");
-  expect(codeS3Bucket).toContain("123456789012-eu-west-2");
-  expect(codeS3Key).toMatch(/^[0-9a-f]{64}\.zip$/);
-  const role = expectJsonObject(functionProperties.Role, "upload handler Role");
-  const roleGetAtt = expectStringArray(
-    role["Fn::GetAtt"],
-    "upload handler Role Fn::GetAtt",
-  );
-  const roleId = roleGetAtt[0];
-  const policyEntry = Object.entries(policyResources).find(([, resource]) => {
-    const properties = expectJsonObject(
-      resource.Properties,
-      "policy Properties",
+const instanceRoleAndPolicy = (template: Template) => {
+  const roles = findResources(template, "AWS::IAM::Role");
+  const instanceRole = roles.find(({ resource }) => {
+    const properties = propertiesOf({ logicalId: "", resource });
+    const assume = asObject(
+      properties.AssumeRolePolicyDocument,
+      "assume policy",
     );
-    const roles = expectArray(properties.Roles, "policy Roles");
-    return roles.some((entry) => isJsonObject(entry) && entry.Ref === roleId);
+    const statements = asArray(assume.Statement, "assume statements");
+    return statements.some((statement) => {
+      const object = asObject(statement, "assume statement");
+      const principal = asObject(object.Principal, "principal");
+      return principal.Service === "ec2.amazonaws.com";
+    });
   });
-  if (!policyEntry) throw new Error("Expected the upload handler role policy");
+  if (!instanceRole) throw new Error("Expected an EC2 instance role");
+  const policies = findResources(template, "AWS::IAM::Policy");
+  const policy = policies.find(({ resource }) => {
+    const properties = propertiesOf({ logicalId: "", resource });
+    return asArray(properties.Roles, "policy roles").some(
+      (role) => isJsonObject(role) && role.Ref === instanceRole.logicalId,
+    );
+  });
+  if (!policy) throw new Error("Expected an inline instance role policy");
+  const policyDocument = asObject(
+    propertiesOf(policy).PolicyDocument,
+    "instance policy document",
+  );
   return {
-    trigger,
-    triggerId,
-    triggerProperties,
-    versionId,
-    functionId,
-    functionProperties,
-    code,
-    codeS3Bucket,
-    codeS3Key,
-    policy: policyEntry[1],
+    role: instanceRole,
+    roleProperties: propertiesOf(instanceRole),
+    policy,
+    statements: asArray(
+      policyDocument.Statement,
+      "instance policy statements",
+    ).map((statement, index) =>
+      asObject(statement, `instance policy statement ${index}`),
+    ),
   };
 };
 
-const expectCompressedWithinBudget = (template: Template): void => {
-  const rawUserData = expectString(
-    getInstanceUserData(template),
-    "Lightsail instance UserData",
-  );
-  const sizes = userDataSizes(rawUserData);
-  expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
-  expect(sizes.base64Bytes).toBeLessThanOrEqual(USER_DATA_ENCODED_BUDGET_BYTES);
+const statementBySid = (statements: JsonObject[], sid: string): JsonObject => {
+  const match = statements.find((statement) => statement.Sid === sid);
+  if (!match) throw new Error(`Expected policy statement ${sid}`);
+  return match;
 };
 
-const setupScriptSha256 = createHash("sha256")
-  .update(renderTailscaleSetupScript(TAILSCALE_FIXTURE), "utf8")
-  .digest("hex");
-
-describe("OpenCodeLightsailStack", () => {
+describe("BazookStack", () => {
   let template: Template;
 
   beforeAll(() => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
-    vi.stubEnv("CDK_DEFAULT_REGION", "eu-west-2");
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "Test", {
-      config: loadConfig(() => undefined),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    template = Template.fromStack(stack);
+    vi.stubEnv("CDK_DEFAULT_REGION", TEST_REGION);
+    template = templateFor({}, "DefaultTemplate");
   });
 
   afterAll(() => {
     vi.unstubAllEnvs();
   });
 
-  it("creates one Lightsail instance with tags and daily snapshots", () => {
-    template.resourceCountIs("AWS::Lightsail::Instance", 1);
-    template.hasResourceProperties("AWS::Lightsail::Instance", {
-      InstanceName: "opencode-lightsail",
-      BlueprintId: "ubuntu_24_04",
-      BundleId: "medium_3_0",
-      AvailabilityZone: "eu-west-2a",
-      AddOns: [
+  it("creates an EC2 KeyPair with the derived name, ED25519 type, and PEM format", () => {
+    const keyPairs = findResources(template, "AWS::EC2::KeyPair");
+    expect(keyPairs).toHaveLength(1);
+    expect(propertiesOf(keyPairs[0])).toEqual({
+      KeyName: "bazook-key",
+      KeyType: "ed25519",
+      KeyFormat: "pem",
+    });
+  });
+
+  it("exposes the CDK-managed private key SSM parameter path for the key pair", () => {
+    const { stack } = createAppStack({}, TEST_NETWORK, "KeyPairParameter");
+    const keyPair = stack.node.findChild("KeyPair");
+    if (!(keyPair instanceof KeyPair)) {
+      throw new Error("Expected the EC2 KeyPair construct");
+    }
+    expect(keyPair.privateKey.parameterName).toContain("/ec2/keypair/");
+  });
+
+  it("creates an IPv4-only security group with 22/80/443 ingress and IPv4 egress", () => {
+    const groups = findResources(template, "AWS::EC2::SecurityGroup");
+    expect(groups).toHaveLength(1);
+    const properties = propertiesOf(groups[0]);
+    expect(properties.VpcId).toBe(TEST_NETWORK.vpcId);
+    expect(properties.GroupDescription).toBe(
+      "Bazook instance ingress (SSH and exposure ports)",
+    );
+    const ingress = asArray(
+      properties.SecurityGroupIngress,
+      "SecurityGroupIngress",
+    ).map((rule) => asObject(rule, "ingress rule"));
+    expect(ingress).toHaveLength(3);
+    expect(
+      ingress.map((rule) => Number(rule.FromPort)).sort((a, b) => a - b),
+    ).toEqual([22, 80, 443]);
+    for (const rule of ingress) {
+      expect(rule.ToPort).toBe(rule.FromPort);
+      expect(rule.IpProtocol).toBe("tcp");
+      expect(rule.CidrIp).toBe("0.0.0.0/0");
+      expect(rule.CidrIpv6).toBeUndefined();
+    }
+    const egress = asArray(
+      properties.SecurityGroupEgress,
+      "SecurityGroupEgress",
+    ).map((rule) => asObject(rule, "egress rule"));
+    expect(egress).toEqual([
+      expect.objectContaining({
+        CidrIp: "0.0.0.0/0",
+        IpProtocol: "-1",
+      }),
+    ]);
+    expect(JSON.stringify(properties)).not.toContain("::/0");
+    expect(JSON.stringify(properties)).not.toContain("Ipv6");
+  });
+
+  it("uses exposure-specific public ports", () => {
+    expect(publicPortsFor("caddy")).toEqual([22, 80, 443]);
+    expect(publicPortsFor("tailscale")).toEqual([22]);
+  });
+
+  it("creates one instance with the Canonical AMI, instance type, key pair, root volume, and IMDSv2", () => {
+    const instances = findResources(template, "AWS::EC2::Instance");
+    expect(instances).toHaveLength(1);
+    const properties = propertiesOf(instances[0]);
+    const keyPair = firstResource(template, "AWS::EC2::KeyPair");
+    const instanceProfile = firstResource(
+      template,
+      "AWS::IAM::InstanceProfile",
+    );
+    const securityGroup = firstResource(template, "AWS::EC2::SecurityGroup");
+    expect(properties).toMatchObject({
+      ImageId: AMI_ID,
+      InstanceType: "t3.medium",
+      AvailabilityZone: TEST_NETWORK.availabilityZone,
+      SubnetId: TEST_NETWORK.subnetId,
+      KeyName: { Ref: keyPair.logicalId },
+      IamInstanceProfile: { Ref: instanceProfile.logicalId },
+      SecurityGroupIds: [
+        { "Fn::GetAtt": [securityGroup.logicalId, "GroupId"] },
+      ],
+      MetadataOptions: {
+        HttpTokens: "required",
+      },
+      PropagateTagsToVolumeOnCreation: true,
+      BlockDeviceMappings: [
         {
-          AddOnType: "AutoSnapshot",
-          AutoSnapshotAddOnRequest: { SnapshotTimeOfDay: "03:00" },
+          DeviceName: "/dev/sda1",
+          Ebs: {
+            DeleteOnTermination: true,
+            Encrypted: true,
+            VolumeSize: 80,
+            VolumeType: "gp3",
+          },
         },
       ],
-      Tags: Match.arrayWith([
-        { Key: "managed-by", Value: "cdk" },
-        { Key: "project", Value: "opencode-lightsail" },
-      ]),
     });
+    expect(findTag(properties.Tags, "Name")).toBe("bazook");
+    expect(findTag(properties.Tags, "project")).toBe("bazook");
+    expect(findTag(properties.Tags, "managed-by")).toBe("cdk");
+    expect(properties.UserDataCausesReplacement).toBeUndefined();
   });
 
-  it("opens exactly inbound TCP 22, 80 and 443 to IPv4 and IPv6", () => {
-    expectInstancePorts(template, [22, 80, 443]);
-  });
-
-  it("creates one private, small, retained bucket accessible only to the instance", () => {
-    template.resourceCountIs("AWS::Lightsail::Bucket", 1);
-    const bucket = firstResource(template, "AWS::Lightsail::Bucket");
-    expect(bucket.DeletionPolicy).toBe("Retain");
-    expect(bucket.UpdateReplacePolicy).toBe("Retain");
-    const properties = expectJsonObject(bucket.Properties, "bucket Properties");
-    expect(properties).toMatchObject({
-      BucketName: "opencode-lightsail-123456789012",
-      BundleId: "small_1_0",
-      ObjectVersioning: false,
-      AccessRules: { GetObject: "private", AllowPublicOverrides: false },
-      ResourcesReceivingAccess: ["opencode-lightsail"],
-    });
-    const tags = expectArray(properties.Tags, "bucket Tags");
-    expect(tags).toHaveLength(2);
-    expect(properties.Tags).toEqual(
-      expect.arrayContaining([
-        { Key: "project", Value: "opencode-lightsail" },
-        { Key: "managed-by", Value: "cdk" },
-      ]),
-    );
-    const instanceLogicalId = Object.keys(
-      findResources(template, "AWS::Lightsail::Instance"),
-    )[0];
-    expect(dependsOnResource(bucket, instanceLogicalId)).toBe(true);
-    template.hasOutput("BucketName", {
-      Value: "opencode-lightsail-123456789012",
-    });
-  });
-
-  it("creates no Lambda functions, IAM roles, or custom resources", () => {
-    expectNoComputedResources(template);
-  });
-
-  it("creates one static IP attached to and dependent on the instance", () => {
-    template.resourceCountIs("AWS::Lightsail::StaticIp", 1);
-    const instanceLogicalId = Object.keys(
-      findResources(template, "AWS::Lightsail::Instance"),
-    )[0];
-    const staticIp = firstResource(template, "AWS::Lightsail::StaticIp");
-    expect(staticIp.Properties).toEqual({
-      AttachedTo: "opencode-lightsail",
-      StaticIpName: "opencode-lightsail-ip",
-    });
-    expect(dependsOnResource(staticIp, instanceLogicalId)).toBe(true);
-  });
-
-  it("passes the hostname, bucket name, and region into user data without secrets", () => {
-    const rawUserData = expectString(
-      getInstanceUserData(template),
-      "Lightsail instance UserData",
-    );
-    const sizes = userDataSizes(rawUserData);
+  it("embeds a tiny user-data stub referencing the bootstrap CDK asset and expected SHA", () => {
+    const stub = stubFor(template);
+    const sizes = userDataSizes(stub);
     expect(sizes.rawBytes).toBeLessThanOrEqual(USER_DATA_BUDGET_BYTES);
     expect(sizes.base64Bytes).toBeLessThanOrEqual(
       USER_DATA_ENCODED_BUDGET_BYTES,
     );
-    expect(rawUserData).toMatch(
-      /^#!\/bin\/sh\nset -eu\necho '([A-Za-z0-9+/=]+)' \| base64 -d \| gzip -dc > \/usr\/local\/sbin\/opencode-user-data\.sh\nchmod 0700 \/usr\/local\/sbin\/opencode-user-data\.sh\nexec \/bin\/sh \/usr\/local\/sbin\/opencode-user-data\.sh\n$/,
+    expect(stub.startsWith("#!/bin/bash\n")).toBe(true);
+    expect(stub).toContain(
+      'BOOTSTRAP_PATH="/usr/local/sbin/opencode-bootstrap.sh"',
     );
-    const userData = decodeUserData(rawUserData);
-    expect(userData).toContain("host=opencode.example.com");
-    expect(userData).toContain('BUCKET="opencode-lightsail-123456789012"');
-    expect(userData).toContain('REGION="eu-west-2"');
-    expect(userData).toContain('--version "2.6.4"');
-    expect(userData).toContain("/opt/opencode/bin/fetch-secrets.sh");
-    expect(userData).toContain("/opt/opencode/bin/update.sh");
-    expect(userData).toContain("/opt/opencode/bin/backup-sync.sh");
-    expect(userData).toContain("/etc/cron.d/opencode-backup");
-    expect(userData).toContain('RETENTION_DAYS="${RETENTION_DAYS:-30}"');
-    expect(userData).toContain(
-      "30 4 * * * root /opt/opencode/bin/backup-sync.sh",
+    expect(stub).toContain("s3://cdk-hnb659fds-assets-123456789012-eu-west-2/");
+    expect(stub).toContain(".sh");
+    const expectedBootstrap = renderBootstrap(
+      createAppStack({}, TEST_NETWORK, "StubHash").config,
     );
-    expect(userData).toContain("/etc/systemd/system/opencode-secrets.service");
-    expect(userData).toContain("/etc/systemd/system/opencode.service");
-    expect(userData).toContain("opencode serve --service");
-    expect(userData).toContain("EnvironmentFile=/opt/opencode/secrets.env");
-    expect(userData).toMatch(
-      /^#!\/bin\/sh\ncat > \/usr\/local\/sbin\/opencode-bootstrap\.sh/,
-    );
-    expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
-    expect(userData).not.toMatch(/OPENCODE_PASSWORD=[0-9a-f]{16,}/);
-    expect(userData).not.toContain("AWS_SECRET_ACCESS_KEY");
+    const expectedSha = createHash("sha256")
+      .update(expectedBootstrap, "utf8")
+      .digest("hex");
+    expect(stub).toContain(`BOOTSTRAP_SHA256="${expectedSha}"`);
+    expect(stub).toContain("amazon-ssm-agent");
+    expect(stub).toContain("apt-get install -y awscli");
+    expect(stub).toContain("aws s3 cp");
+    expect(stub).toContain("sha256sum");
+    expect(stub).toContain("exec /bin/bash");
+    expect(stub).not.toContain("gzip -dc");
+    expect(stub).not.toContain("opencode-user-data.sh");
+    expect(stub).not.toContain("#!/bin/sh");
+    expect(stub).not.toMatch(/OPENCODE_PASSWORD=[0-9a-f]{16,}/);
+    assertShellSyntax("bash", stub);
   });
 
-  it("creates no Route 53 resources in manual DNS mode", () => {
+  it("creates no VPC, subnet, internet gateway, NAT, Lambda, custom resource, SSM parameter, or KMS resources", () => {
+    for (const type of [
+      "AWS::EC2::VPC",
+      "AWS::EC2::Subnet",
+      "AWS::EC2::InternetGateway",
+      "AWS::EC2::VPCGatewayAttachment",
+      "AWS::EC2::NatGateway",
+      "AWS::EC2::RouteTable",
+      "AWS::EC2::Route",
+      "AWS::EC2::LaunchTemplate",
+      "AWS::Lambda::Function",
+      "AWS::Lambda::Version",
+      "AWS::CloudFormation::CustomResource",
+      "Custom::Trigger",
+      "AWS::SSM::Parameter",
+      "AWS::KMS::Key",
+      "AWS::KMS::Alias",
+    ]) {
+      template.resourceCountIs(type, 0);
+    }
+    const all: unknown = template.toJSON();
+    const types = Object.values(
+      asObject(asObject(all, "template").Resources, "resources"),
+    ).map((resource) => asObject(resource, "resource").Type);
+    expect(types.some((type) => String(type).includes("Lightsail"))).toBe(
+      false,
+    );
+  });
+
+  it("grants the instance role SSM managed core and least-privilege S3, SSM, and asset access", () => {
+    const { roleProperties, statements } = instanceRoleAndPolicy(template);
+    expect(JSON.stringify(roleProperties.ManagedPolicyArns)).toContain(
+      "AmazonSSMManagedInstanceCore",
+    );
+    expect(statements).toHaveLength(4);
+
+    const listStatement = statementBySid(statements, "BackupBucketList");
+    expect(listStatement).toMatchObject({
+      Effect: "Allow",
+      Action: "s3:ListBucket",
+      Condition: { StringLike: { "s3:prefix": ["backups/*"] } },
+    });
+    expect(JSON.stringify(listStatement.Resource)).toContain("Bucket");
+
+    const objectStatement = statementBySid(statements, "BackupBucketObjects");
+    expect(objectStatement.Action).toEqual([
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]);
+    expect(JSON.stringify(objectStatement.Resource)).toContain("/backups/*");
+
+    const secretsStatement = statementBySid(statements, "SecretsParameter");
+    expect(secretsStatement.Action).toEqual([
+      "ssm:GetParameter",
+      "ssm:PutParameter",
+    ]);
+    const secretsResource = JSON.stringify(secretsStatement.Resource);
+    expect(secretsResource).toContain(
+      ":ssm:eu-west-2:123456789012:parameter/bazook/bazook/secrets.env",
+    );
+    expect(secretsResource).not.toContain("*");
+
+    const assetStatement = statementBySid(statements, "BootstrapAssetRead");
+    expect(JSON.stringify(assetStatement.Action)).toContain("s3:GetObject");
+    expect(JSON.stringify(assetStatement.Action)).not.toContain("*");
+    const assetResource = JSON.stringify(assetStatement.Resource);
+    expect(assetResource).toContain(
+      "cdk-hnb659fds-assets-123456789012-eu-west-2",
+    );
+    expect(assetResource).toMatch(/[0-9a-f]{64}\.sh/);
+    expect(assetResource).not.toContain("/*");
+
+    const serialized =
+      JSON.stringify(roleProperties) + JSON.stringify(statements);
+    expect(serialized).not.toContain("lightsail:");
+    expect(serialized).not.toContain("tailscale-auth-key");
+    expect(serialized).not.toContain("ssm:*");
+  });
+
+  it("creates the instance profile and associates it with the instance role", () => {
+    const profile = firstResource(template, "AWS::IAM::InstanceProfile");
+    const { role } = instanceRoleAndPolicy(template);
+    expect(propertiesOf(profile)).toEqual({
+      Roles: [{ Ref: role.logicalId }],
+    });
+  });
+
+  it("creates a retained private S3 backup bucket with SSE-S3, no versioning, and enforceSSL", () => {
+    template.resourceCountIs("AWS::S3::Bucket", 1);
+    const bucket = firstResource(template, "AWS::S3::Bucket");
+    expect(bucket.resource.DeletionPolicy).toBe("Retain");
+    expect(bucket.resource.UpdateReplacePolicy).toBe("Retain");
+    const properties = propertiesOf(bucket);
+    expect(properties).toMatchObject({
+      BucketName: "bazook-123456789012",
+      BucketEncryption: {
+        ServerSideEncryptionConfiguration: [
+          { ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } },
+        ],
+      },
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+    });
+    expect(properties.VersioningConfiguration).toBeUndefined();
+    expect(findTag(properties.Tags, "project")).toBe("bazook");
+    expect(findTag(properties.Tags, "managed-by")).toBe("cdk");
+
+    template.resourceCountIs("AWS::S3::BucketPolicy", 1);
+    const policy = firstResource(template, "AWS::S3::BucketPolicy");
+    const document = asObject(
+      propertiesOf(policy).PolicyDocument,
+      "bucket policy document",
+    );
+    const statement = asObject(
+      asArray(document.Statement, "bucket policy statements")[0],
+      "bucket policy statement",
+    );
+    expect(statement).toMatchObject({
+      Effect: "Deny",
+      Action: "s3:*",
+      Condition: { Bool: { "aws:SecureTransport": "false" } },
+    });
+  });
+
+  it("allocates and associates an Elastic IP and uses it for PublicIp", () => {
+    const eip = firstResource(template, "AWS::EC2::EIP");
+    expect(propertiesOf(eip)).toMatchObject({ Domain: "vpc" });
+    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("bazook-ip");
+    expect(findTag(propertiesOf(eip).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(eip).Tags, "managed-by")).toBe("cdk");
+
+    const association = firstResource(template, "AWS::EC2::EIPAssociation");
+    const instance = firstResource(template, "AWS::EC2::Instance");
+    expect(propertiesOf(association)).toEqual({
+      AllocationId: { "Fn::GetAtt": [eip.logicalId, "AllocationId"] },
+      InstanceId: { Ref: instance.logicalId },
+    });
+
+    const allOutputs = outputs(template);
+    expect(allOutputs.PublicIp).toEqual({
+      Value: { "Fn::GetAtt": [eip.logicalId, "PublicIp"] },
+    });
+  });
+
+  it("creates a DLM EBS snapshot policy with tag targeting, daily 03:00 UTC cron, and retention", () => {
+    const policies = findResources(template, "AWS::DLM::LifecyclePolicy");
+    expect(policies).toHaveLength(1);
+    const properties = propertiesOf(policies[0]);
+    expect(properties.State).toBe("ENABLED");
+    const details = asObject(properties.PolicyDetails, "policy details");
+    expect(details).toMatchObject({
+      PolicyType: "EBS_SNAPSHOT_MANAGEMENT",
+      ResourceLocations: ["CLOUD"],
+      ResourceTypes: ["VOLUME"],
+      TargetTags: [
+        { Key: "project", Value: "bazook" },
+        { Key: "managed-by", Value: "cdk" },
+      ],
+      Schedules: [
+        {
+          Name: "Daily",
+          CopyTags: true,
+          CreateRule: {
+            CronExpression: "cron(0 3 * * ? *)",
+            Location: "CLOUD",
+          },
+          RetainRule: { Interval: 30, IntervalUnit: "DAYS" },
+        },
+      ],
+    });
+
+    const roles = findResources(template, "AWS::IAM::Role");
+    const dlmRole = roles.find(({ resource }) => {
+      const assume = asObject(
+        propertiesOf({ logicalId: "", resource }).AssumeRolePolicyDocument,
+        "dlm assume",
+      );
+      return asArray(assume.Statement, "dlm assume statements").some(
+        (entry) => {
+          const statement = asObject(entry, "dlm assume statement");
+          const principal = asObject(statement.Principal, "principal");
+          return principal.Service === "dlm.amazonaws.com";
+        },
+      );
+    });
+    if (!dlmRole) throw new Error("Expected DLM service role");
+    expect(properties.ExecutionRoleArn).toEqual({
+      "Fn::GetAtt": [dlmRole.logicalId, "Arn"],
+    });
+    const dlmPolicy = findResources(template, "AWS::IAM::Policy").find(
+      ({ resource }) =>
+        asArray(propertiesOf({ logicalId: "", resource }).Roles, "roles").some(
+          (role) => isJsonObject(role) && role.Ref === dlmRole.logicalId,
+        ),
+    );
+    if (!dlmPolicy) throw new Error("Expected DLM policy");
+    const dlmStatements = asArray(
+      asObject(propertiesOf(dlmPolicy).PolicyDocument, "dlm policy document")
+        .Statement,
+      "dlm statements",
+    );
+    const actions = JSON.stringify(dlmStatements);
+    for (const action of [
+      "ec2:CreateSnapshot",
+      "ec2:DeleteSnapshot",
+      "ec2:DescribeVolumes",
+      "ec2:DescribeSnapshots",
+    ]) {
+      expect(actions).toContain(action);
+    }
+  });
+
+  it("passes backupRetentionDays into DLM retention", () => {
+    const custom = templateFor(
+      { backupRetentionDays: "7" },
+      "RetentionOverride",
+    );
+    const details = asObject(
+      propertiesOf(firstResource(custom, "AWS::DLM::LifecyclePolicy"))
+        .PolicyDetails,
+      "policy details",
+    );
+    const schedules = asArray(details.Schedules, "schedules");
+    expect(asObject(schedules[0], "schedule").RetainRule).toEqual({
+      Interval: 7,
+      IntervalUnit: "DAYS",
+    });
+  });
+
+  it("creates no Route 53 resources in manual DNS mode and ignores DNS settings", () => {
     template.resourceCountIs("AWS::Route53::RecordSet", 0);
     template.resourceCountIs("AWS::Route53::HostedZone", 0);
-  });
 
-  it("ignores Route 53 settings in manual DNS mode", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "ManualWithDnsSettings", {
-      config: loadConfig(
-        (key) =>
-          ({
-            dnsMode: "manual",
-            hostedZoneId: "Z1234567890ABC",
-            recordName: "box.example.com",
-          })[key],
-      ),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    const manual = Template.fromStack(stack);
-    manual.resourceCountIs("AWS::Lightsail::StaticIp", 1);
+    const manual = templateFor(
+      {
+        dnsMode: "manual",
+        hostedZoneId: "Z1234567890ABC",
+        recordName: "box.example.com",
+      },
+      "ManualWithDnsSettings",
+    );
     manual.resourceCountIs("AWS::Route53::RecordSet", 0);
     manual.resourceCountIs("AWS::Route53::HostedZone", 0);
     manual.hasOutput("Hostname", { Value: "opencode.example.com" });
   });
 
-  it("creates a Route 53 A record pointing at the static IP in route53 mode", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "Route53", {
-      config: loadConfig(
-        (key) =>
-          ({
-            dnsMode: "route53",
-            hostedZoneId: "Z1234567890ABC",
-          })[key],
-      ),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    const route53 = Template.fromStack(stack);
+  it("creates a Route 53 A record pointing at the Elastic IP in route53 mode", () => {
+    const route53 = templateFor(
+      {
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+      },
+      "Route53",
+    );
     route53.resourceCountIs("AWS::Route53::HostedZone", 0);
     route53.resourceCountIs("AWS::Route53::RecordSet", 1);
-    route53.hasResourceProperties("AWS::Route53::RecordSet", {
+    const eip = firstResource(route53, "AWS::EC2::EIP");
+    const record = firstResource(route53, "AWS::Route53::RecordSet");
+    expect(propertiesOf(record)).toMatchObject({
       HostedZoneId: "Z1234567890ABC",
       Name: "opencode.example.com.",
       Type: "A",
       TTL: "300",
-      ResourceRecords: [
-        { "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"] },
-      ],
+      ResourceRecords: [{ "Fn::GetAtt": [eip.logicalId, "PublicIp"] }],
     });
-    const record = firstResource(route53, "AWS::Route53::RecordSet");
-    const recordLogicalId = Object.keys(
-      findResources(route53, "AWS::Route53::RecordSet"),
-    )[0];
-    expect(record).toBeDefined();
-    expect(recordLogicalId).toContain("DnsRecord");
-    const staticIpLogicalId = Object.keys(
-      findResources(route53, "AWS::Lightsail::StaticIp"),
-    )[0];
-    expect(dependsOnResource(record, staticIpLogicalId)).toBe(true);
     route53.hasOutput("PublicIp", {
-      Value: { "Fn::GetAtt": [staticIpLogicalId, "IpAddress"] },
+      Value: { "Fn::GetAtt": [eip.logicalId, "PublicIp"] },
     });
     route53.hasOutput("OpenCodeUrl", { Value: "https://opencode.example.com" });
   });
 
   it("uses a custom Route 53 record name without duplicating the zone suffix", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "Route53CustomName", {
-      config: loadConfig(
-        (key) =>
-          ({
-            hostname: "opencode.example.com",
-            dnsMode: "route53",
-            hostedZoneId: "Z1234567890ABC",
-            recordName: "app.example.com",
-          })[key],
-      ),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    const route53 = Template.fromStack(stack);
+    const route53 = templateFor(
+      {
+        hostname: "opencode.example.com",
+        dnsMode: "route53",
+        hostedZoneId: "Z1234567890ABC",
+        recordName: "app.example.com",
+      },
+      "Route53CustomName",
+    );
     route53.hasResourceProperties("AWS::Route53::RecordSet", {
       HostedZoneId: "Z1234567890ABC",
       Name: "app.example.com.",
@@ -549,485 +612,367 @@ describe("OpenCodeLightsailStack", () => {
   });
 
   it("exposes the five documented outputs", () => {
-    const outputs = expectFiveOutputs(template);
-    template.hasOutput("BucketName", {
-      Value: "opencode-lightsail-123456789012",
-    });
-    template.hasOutput("Hostname", { Value: "opencode.example.com" });
-    template.hasOutput("InstanceName", { Value: "opencode-lightsail" });
-    template.hasOutput("OpenCodeUrl", {
+    const allOutputs = outputs(template);
+    expect(Object.keys(allOutputs).sort()).toEqual(
+      [
+        "BucketName",
+        "Hostname",
+        "InstanceName",
+        "OpenCodeUrl",
+        "PublicIp",
+      ].sort(),
+    );
+    expect(allOutputs.BucketName).toEqual({ Value: "bazook-123456789012" });
+    expect(allOutputs.Hostname).toEqual({ Value: "opencode.example.com" });
+    expect(allOutputs.InstanceName).toEqual({ Value: "bazook" });
+    expect(allOutputs.OpenCodeUrl).toEqual({
       Value: "https://opencode.example.com",
     });
-    expect(JSON.stringify(outputs.PublicIp)).toContain("IpAddress");
   });
 
-  it("synthesizes context overrides", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "Override", {
-      config: loadConfig(
-        (key) =>
-          ({
-            bundleId: "large_3_0",
-            blueprintId: "ubuntu_22_04",
-            instanceName: "custom-box",
-            hostname: "box.example.com",
-            availabilityZone: "eu-west-2b",
-            opencodeVersion: "2.7.0",
-          })[key],
-      ),
-      env: { account: "123456789012", region: "eu-west-2" },
+  it("synthesizes context overrides for instance name, type, hostname, and version", () => {
+    const override = createAppStack(
+      {
+        instanceName: "custom-box",
+        instanceType: "t3.large",
+        hostname: "box.example.com",
+        opencodeVersion: "2.7.0",
+      },
+      TEST_NETWORK,
+      "Override",
+    );
+    const custom = Template.fromStack(override.stack);
+    const config = override.config;
+    const keyPair = firstResource(custom, "AWS::EC2::KeyPair");
+    expect(propertiesOf(keyPair).KeyName).toBe("custom-box-key");
+    const instance = firstResource(custom, "AWS::EC2::Instance");
+    expect(propertiesOf(instance)).toMatchObject({
+      InstanceType: "t3.large",
     });
-    const custom = Template.fromStack(stack);
-    custom.hasResourceProperties("AWS::Lightsail::Instance", {
-      InstanceName: "custom-box",
-      BundleId: "large_3_0",
-      BlueprintId: "ubuntu_22_04",
-      AvailabilityZone: "eu-west-2b",
+    expect(findTag(propertiesOf(instance).Tags, "Name")).toBe("custom-box");
+    custom.hasResourceProperties("AWS::S3::Bucket", {
+      BucketName: "bazook-123456789012",
     });
-    custom.hasResourceProperties("AWS::Lightsail::StaticIp", {
-      AttachedTo: "custom-box",
-      StaticIpName: "custom-box-ip",
-    });
-    custom.resourceCountIs("AWS::Lightsail::Bucket", 1);
-    custom.hasResourceProperties("AWS::Lightsail::Bucket", {
-      BucketName: "opencode-lightsail-123456789012",
-      ResourcesReceivingAccess: ["custom-box"],
-    });
-    custom.hasOutput("BucketName", {
-      Value: "opencode-lightsail-123456789012",
-    });
+    custom.hasOutput("BucketName", { Value: "bazook-123456789012" });
+    custom.hasOutput("InstanceName", { Value: "custom-box" });
+    custom.hasOutput("Hostname", { Value: "box.example.com" });
     custom.hasOutput("OpenCodeUrl", { Value: "https://box.example.com" });
-    const customUserData = decodeUserData(getInstanceUserData(custom));
-    expect(customUserData).toContain('--version "2.7.0"');
-    expect(customUserData).not.toContain('--version "2.6.4"');
+
+    const { statements } = instanceRoleAndPolicy(custom);
+    expect(
+      JSON.stringify(statementBySid(statements, "SecretsParameter")),
+    ).toContain("parameter/bazook/custom-box/secrets.env");
+    expect(config.instanceName).toBe("custom-box");
   });
 
-  it("uses a configured bucket name override", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "BucketOverride", {
-      config: loadConfig((key) => ({ bucketName: "custom-bucket-123" })[key]),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
+  it("uses a configured bucket name override and custom network", () => {
+    const customNetwork: ResolvedNetwork = {
+      vpcId: "vpc-0fedcba9876543210",
+      subnetId: "subnet-0fedcba9876543210",
+      availabilityZone: "eu-west-2b",
+    };
+    const { stack } = createAppStack(
+      { bucketName: "custom-bucket-123" },
+      customNetwork,
+      "BucketOverride",
+    );
     const custom = Template.fromStack(stack);
-    custom.resourceCountIs("AWS::Lightsail::Bucket", 1);
-    custom.hasResourceProperties("AWS::Lightsail::Bucket", {
+    custom.hasResourceProperties("AWS::S3::Bucket", {
       BucketName: "custom-bucket-123",
-      ResourcesReceivingAccess: ["opencode-lightsail"],
     });
     custom.hasOutput("BucketName", { Value: "custom-bucket-123" });
-    expect(decodeUserData(getInstanceUserData(custom))).toContain(
-      'BUCKET="custom-bucket-123"',
-    );
+    custom.hasResourceProperties("AWS::EC2::SecurityGroup", {
+      VpcId: customNetwork.vpcId,
+    });
+    custom.hasResourceProperties("AWS::EC2::Instance", {
+      SubnetId: customNetwork.subnetId,
+      AvailabilityZone: customNetwork.availabilityZone,
+    });
   });
 
-  it("passes backup retention overrides into user data", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "RetentionOverride", {
-      config: loadConfig((key) => ({ backupRetentionDays: "7" })[key]),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    const custom = Template.fromStack(stack);
-    const userData = decodeUserData(getInstanceUserData(custom));
-    expect(userData).toContain('RETENTION_DAYS="${RETENTION_DAYS:-7}"');
-    expect(userData).not.toContain("__BACKUP_RETENTION_DAYS__");
-  });
-
-  it("renders the http TLS mode Caddyfile and OpenCodeUrl from the static IP", () => {
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "HttpTlsMode", {
-      config: loadConfig((key) => ({ tlsMode: "http" })[key]),
-      env: { account: "123456789012", region: "eu-west-2" },
-    });
-    const httpMode = Template.fromStack(stack);
-    const userData = decodeUserData(getInstanceUserData(httpMode));
-    const caddyfile = extractInstalledFile(userData, "/etc/caddy/Caddyfile");
-    expect(caddyfile).toContain(":80 {");
-    expect(caddyfile).toContain("reverse_proxy 127.0.0.1:49374 {");
-    expect(caddyfile).toContain("flush_interval -1");
-    expect(caddyfile).not.toContain("opencode.example.com");
-    expect(caddyfile).not.toContain("__HOSTNAME__");
+  it("renders http TLS mode OpenCodeUrl from the Elastic IP", () => {
+    const httpMode = templateFor({ tlsMode: "http" }, "HttpTlsMode");
+    const eip = firstResource(httpMode, "AWS::EC2::EIP");
     httpMode.hasOutput("OpenCodeUrl", {
       Value: {
         "Fn::Join": [
           "",
-          [
-            "http://",
-            { "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"] },
-          ],
+          ["http://", { "Fn::GetAtt": [eip.logicalId, "PublicIp"] }],
         ],
       },
     });
   });
 
-  it("keeps the bucket name and access independent of a long instance name", () => {
+  it("keeps the bucket name independent of instance name", () => {
     const longInstanceName = "a".repeat(60);
-    const app = new App();
-    const stack = new OpenCodeLightsailStack(app, "LongName", {
-      config: loadConfig((key) => ({ instanceName: longInstanceName })[key]),
-      env: { account: "123456789012", region: "eu-west-2" },
+    const longName = templateFor(
+      { instanceName: longInstanceName },
+      "LongName",
+    );
+    longName.hasResourceProperties("AWS::S3::Bucket", {
+      BucketName: "bazook-123456789012",
     });
-    const longName = Template.fromStack(stack);
-    longName.resourceCountIs("AWS::Lightsail::Bucket", 1);
-    longName.hasResourceProperties("AWS::Lightsail::Bucket", {
-      BucketName: "opencode-lightsail-123456789012",
-      ResourcesReceivingAccess: [longInstanceName],
+    longName.hasResourceProperties("AWS::EC2::KeyPair", {
+      KeyName: `${longInstanceName}-key`,
     });
-    longName.hasOutput("BucketName", {
-      Value: "opencode-lightsail-123456789012",
-    });
+    const { statements } = instanceRoleAndPolicy(longName);
+    expect(
+      JSON.stringify(statementBySid(statements, "SecretsParameter")),
+    ).toContain(`parameter/bazook/${longInstanceName}/secrets.env`);
+  });
+});
+
+const TAILSCALE_CONTEXT = {
+  exposure: "tailscale",
+  tailscaleHostname: "box.tail1234.ts.net",
+} as const;
+
+describe("BazookStack Tailscale exposure", () => {
+  beforeAll(() => {
+    vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
+    vi.stubEnv("CDK_DEFAULT_REGION", TEST_REGION);
   });
 
-  it("keeps Caddy auto and http fixtures within the compressed user-data budget", () => {
-    for (const context of [{}, { tlsMode: "http" }]) {
-      const modeTemplate = templateFor(context);
-      expectInstancePorts(modeTemplate, [22, 80, 443]);
-      expectFiveOutputs(modeTemplate);
-      expectNoComputedResources(modeTemplate);
-      expectCompressedWithinBudget(modeTemplate);
-    }
+  afterAll(() => {
+    vi.unstubAllEnvs();
   });
 
-  it("exposes Tailscale Serve on 443 with SSH-only inbound ports and no Route 53", () => {
-    const tailscale = templateFor({
-      exposure: "tailscale",
-      tailscaleHostname: "box.tail1234.ts.net",
-      tailscaleAccess: "serve",
-      tailscaleHttpsPort: "443",
-      tailscaleAuthKey: "tskey-auth-SENTINEL",
-      hostedZoneId: "Z1234567890ABC",
-      recordName: "box.example.com",
-    });
-    expectInstancePorts(tailscale, [22]);
-    expectFiveOutputs(tailscale);
-    expectTailscaleTriggerResources(tailscale);
-    expectCompressedWithinBudget(tailscale);
-    tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
-    tailscale.resourceCountIs("AWS::Route53::HostedZone", 0);
-    tailscale.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
-    tailscale.hasOutput("OpenCodeUrl", {
-      Value: "https://box.tail1234.ts.net",
-    });
-    tailscale.hasOutput("PublicIp", {
-      Value: {
-        "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"],
+  it("opens only TCP 22 to IPv4 and no HTTP/HTTPS ports", () => {
+    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleSecurityGroup");
+    const groups = findResources(tailscale, "AWS::EC2::SecurityGroup");
+    expect(groups).toHaveLength(1);
+    const properties = propertiesOf(groups[0]);
+    const ingress = asArray(
+      properties.SecurityGroupIngress,
+      "SecurityGroupIngress",
+    ).map((rule) => asObject(rule, "ingress rule"));
+    expect(ingress).toEqual([
+      expect.objectContaining({
+        IpProtocol: "tcp",
+        FromPort: 22,
+        ToPort: 22,
+        CidrIp: "0.0.0.0/0",
+      }),
+    ]);
+    expect(ingress.some((rule) => Number(rule.FromPort) === 80)).toBe(false);
+    expect(ingress.some((rule) => Number(rule.FromPort) === 443)).toBe(false);
+    expect(properties.SecurityGroupIngress).not.toContain("::/0");
+    expect(JSON.stringify(properties)).not.toContain("Ipv6");
+  });
+
+  it("grants ssm:GetParameter only on the exact auth-key parameter ARN", () => {
+    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleRole");
+    const { roleProperties, statements } = instanceRoleAndPolicy(tailscale);
+    expect(JSON.stringify(roleProperties.ManagedPolicyArns)).toContain(
+      "AmazonSSMManagedInstanceCore",
+    );
+    expect(statements).toHaveLength(5);
+    const authKey = statementBySid(statements, "TailscaleAuthKeyParameter");
+    expect(authKey).toEqual({
+      Sid: "TailscaleAuthKeyParameter",
+      Effect: "Allow",
+      Action: "ssm:GetParameter",
+      Resource: {
+        "Fn::Join": [
+          "",
+          [
+            "arn:",
+            { Ref: "AWS::Partition" },
+            ":ssm:eu-west-2:123456789012:parameter/bazook/bazook/tailscale-auth-key",
+          ],
+        ],
       },
     });
-    const rawUserData = expectString(
-      getInstanceUserData(tailscale),
-      "Lightsail instance UserData",
-    );
-    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
-      "tskey-auth-SENTINEL",
-    );
-    expect(rawUserData).not.toContain("tskey-auth-SENTINEL");
-    const userData = decodeUserData(rawUserData);
-    expect(userData).not.toContain("tskey-auth-SENTINEL");
-    expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
-    expect(userData).toContain('HOST="box.tail1234.ts.net"');
-    expect(userData).toContain('ACCESS="serve"');
-    expect(userData).toContain('PORT="443"');
-    expect(userData).toContain(
-      'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
-    );
-    expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
-    expect(userData).toContain('SHA="' + setupScriptSha256 + '"');
-    expect(userData).toContain('U="s3://$B/$K"');
-    expect(userData).toContain(
-      'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
-    );
-    expect(userData).toContain(
-      'AUTH_OBJ="tailscale/opencode-lightsail/auth-key"',
-    );
-    expect(userData).toContain("host=box.tail1234.ts.net");
-    expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
-    expect(userData).not.toContain("fetch_auth_key");
-    expect(userData).not.toContain("run_apply");
-    expect(userData).not.toContain("install_tailscale");
-    expect(userData).not.toMatch(/caddy/i);
-    expect(userData).not.toContain("/etc/caddy");
-    expect(userData).not.toContain("reverse_proxy");
+    expect(JSON.stringify(authKey.Resource)).not.toContain("*");
+    const serialized =
+      JSON.stringify(roleProperties) + JSON.stringify(statements);
+    expect(serialized).not.toContain("tailscale/bazook");
+    expect(serialized).not.toContain("tailscale-setup.sh");
+    expect(serialized).not.toContain("lightsail:");
+    expect(serialized.toLowerCase()).not.toContain("auth-key object");
   });
 
-  it("synthesizes a Tailscale deployment trigger after the bucket with scoped access-key and parameter permissions", () => {
-    const context = {
-      exposure: "tailscale",
-      tailscaleHostname: "box.tail1234.ts.net",
-      tailscaleAuthKey: "tskey-auth-SENTINEL",
-      tailscaleAuthKeyParameter: "tskey-auth-SENTINEL",
-    };
-    const tailscale = templateFor(context, "TailscaleTrigger");
-    const resources = expectTailscaleTriggerResources(tailscale);
-    const bucketId = Object.keys(
-      findResources(tailscale, "AWS::Lightsail::Bucket"),
-    )[0];
-    expect(dependsOnResource(resources.trigger, bucketId)).toBe(true);
-    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
-      "tskey-auth-SENTINEL",
-    );
-    expect(JSON.stringify(resources.code)).not.toContain("tskey-auth-SENTINEL");
-    expect(JSON.stringify(resources.code)).not.toContain("ZipFile");
-    expect(resources.codeS3Key).toMatch(/^[0-9a-f]{64}\.zip$/);
-    const policyDocument = expectJsonObject(
-      expectJsonObject(resources.policy.Properties, "policy Properties")
-        .PolicyDocument,
-      "policy document",
-    );
-    const statements = expectArray(
-      policyDocument.Statement,
-      "policy statements",
-    );
-    expect(statements).toHaveLength(2);
-    const statementActions = statements
-      .map(
-        (value, index) =>
-          expectJsonObject(value, `policy statement[${index}]`).Action,
-      )
-      .map((action) => JSON.stringify(action));
-    expect(statementActions).toEqual([
-      JSON.stringify([
-        "lightsail:CreateBucketAccessKey",
-        "lightsail:DeleteBucketAccessKey",
-      ]),
-      JSON.stringify("ssm:GetParameter"),
-    ]);
-    const lightsailStatement = policyStatementForAction(
-      statements,
-      "lightsail:CreateBucketAccessKey",
-    );
-    expect(lightsailStatement).toMatchObject({
-      Effect: "Allow",
-      Action: [
-        "lightsail:CreateBucketAccessKey",
-        "lightsail:DeleteBucketAccessKey",
-      ],
-    });
-    expect(
-      policyStatementForAction(statements, "lightsail:DeleteBucketAccessKey"),
-    ).toBe(lightsailStatement);
-    expect(lightsailStatement.Resource).toEqual({
-      "Fn::GetAtt": [bucketId, "BucketArn"],
-    });
-    expect(JSON.stringify(lightsailStatement.Resource)).not.toContain("*");
-    expect(JSON.stringify(lightsailStatement.Resource)).not.toContain(
-      "opencode-lightsail-123456789012",
-    );
-    const ssmStatement = policyStatementForAction(
-      statements,
-      "ssm:GetParameter",
-    );
-    const ssmResource = JSON.stringify(ssmStatement.Resource);
-    expect(ssmResource).toContain(
-      ":ssm:eu-west-2:123456789012:parameter/opencode-lightsail/opencode-lightsail/tailscale-auth-key",
-    );
-    expect(ssmResource).not.toContain("*");
-    const serializedPolicy = JSON.stringify(resources.policy);
-    expect(serializedPolicy).not.toContain("s3:");
-    expect(serializedPolicy).not.toContain("kms:");
-    expect(serializedPolicy).not.toContain("alias/aws/ssm");
-    expect(serializedPolicy).not.toContain("ssm:*");
-    expect(serializedPolicy).not.toContain("lightsail:*");
-    tailscale.resourceCountIs("AWS::S3::BucketPolicy", 0);
-    tailscale.resourceCountIs("AWS::KMS::Key", 0);
-    tailscale.resourceCountIs("AWS::KMS::Alias", 0);
-    expect(resources.functionProperties.Description).toContain(
-      "Tailscale setup script",
-    );
-  });
-
-  it("uses the configured Tailscale auth key parameter override for IAM and handler config", () => {
-    const base = expectTailscaleTriggerResources(
-      templateFor(
-        {
-          exposure: "tailscale",
-          tailscaleHostname: "box.tail1234.ts.net",
-        },
-        "TriggerDefaultParam",
-      ),
-    );
+  it("scopes a custom auth-key parameter override to its exact ARN", () => {
     const custom = templateFor(
       {
-        exposure: "tailscale",
-        tailscaleHostname: "box.tail1234.ts.net",
-        tailscaleAuthKeyParameterName: "/custom/team/tailscale-auth-key",
+        ...TAILSCALE_CONTEXT,
+        instanceName: "custom-box",
+        tailscaleAuthKeyParameterName: "/team/custom/auth-key",
       },
-      "TriggerCustomParam",
+      "TailscaleRoleCustom",
     );
-    const resources = expectTailscaleTriggerResources(custom);
-    expect(resources.versionId).not.toBe(base.versionId);
-    expect(resources.codeS3Key).not.toBe(base.codeS3Key);
-    expect(resources.codeS3Bucket).toBe(base.codeS3Bucket);
-    const policyDocument = expectJsonObject(
-      expectJsonObject(resources.policy.Properties, "policy Properties")
-        .PolicyDocument,
-      "policy document",
-    );
-    const statements = expectArray(
-      policyDocument.Statement,
-      "policy statements",
-    );
-    expect(statements).toHaveLength(2);
-    expect(JSON.stringify(resources.policy)).not.toContain("kms:");
-    const ssmStatement = policyStatementForAction(
-      statements,
-      "ssm:GetParameter",
-    );
-    const customSsmResource = JSON.stringify(ssmStatement.Resource);
-    expect(customSsmResource).toContain(
-      ":ssm:eu-west-2:123456789012:parameter/custom/team/tailscale-auth-key",
-    );
-    expect(customSsmResource).not.toContain("*");
-    custom.resourceCountIs("AWS::SSM::Parameter", 0);
-    custom.resourceCountIs("AWS::KMS::Key", 0);
+    const { statements } = instanceRoleAndPolicy(custom);
+    const authKey = statementBySid(statements, "TailscaleAuthKeyParameter");
+    const resource = JSON.stringify(authKey.Resource);
+    expect(resource).toContain("parameter/team/custom/auth-key");
+    expect(resource).not.toContain("*");
   });
 
-  it("reruns the Tailscale trigger when the setup script or replacement config changes", () => {
-    const baseContext = {
-      exposure: "tailscale",
-      tailscaleHostname: "box.tail1234.ts.net",
-    };
-    const base = expectTailscaleTriggerResources(
-      templateFor(baseContext, "TriggerBase"),
-    );
-    const same = expectTailscaleTriggerResources(
-      templateFor(baseContext, "TriggerSameOtherStackId"),
-    );
-    expect(same.codeS3Key).toBe(base.codeS3Key);
-    expect(same.codeS3Bucket).toBe(base.codeS3Bucket);
-    expect(same.versionId).toBe(base.versionId);
-
-    const variants: Array<[string, Record<string, unknown>]> = [
+  it("uses Tailscale hostname and port in Hostname and OpenCodeUrl outputs", () => {
+    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleOutputs");
+    const allOutputs = outputs(tailscale);
+    expect(Object.keys(allOutputs).sort()).toEqual(
       [
-        "hostname",
-        { ...baseContext, tailscaleHostname: "other.tail1234.ts.net" },
-      ],
-      ["access", { ...baseContext, tailscaleAccess: "funnel" }],
-      ["port", { ...baseContext, tailscaleHttpsPort: "8443" }],
-      ["version", { ...baseContext, opencodeVersion: "2.7.0" }],
-      ["bundle", { ...baseContext, bundleId: "large_3_0" }],
-      ["blueprint", { ...baseContext, blueprintId: "ubuntu_22_04" }],
-      ["instance", { ...baseContext, instanceName: "custom-tailscale" }],
-      ["bucket", { ...baseContext, bucketName: "custom-tailscale-bucket" }],
-      [
-        "parameterName",
-        {
-          ...baseContext,
-          tailscaleAuthKeyParameterName: "/custom/tailscale/auth-key",
-        },
-      ],
-    ];
-    const scriptWithVersionChange = renderTailscaleSetupScript({
-      ...TAILSCALE_FIXTURE,
-      opencodeVersion: "2.7.0",
+        "BucketName",
+        "Hostname",
+        "InstanceName",
+        "OpenCodeUrl",
+        "PublicIp",
+      ].sort(),
+    );
+    expect(allOutputs.Hostname).toEqual({ Value: "box.tail1234.ts.net" });
+    expect(allOutputs.OpenCodeUrl).toEqual({
+      Value: "https://box.tail1234.ts.net",
     });
-    expect(scriptWithVersionChange).toBe(
-      renderTailscaleSetupScript(TAILSCALE_FIXTURE),
-    );
-    for (const [name, context] of variants) {
-      const variant = expectTailscaleTriggerResources(
-        templateFor(context, `TriggerRerun${name}`),
-      );
-      expect(variant.versionId, name).not.toBe(base.versionId);
-      expect(variant.codeS3Key, name).not.toBe(base.codeS3Key);
-    }
-  });
+    const eip = firstResource(tailscale, "AWS::EC2::EIP");
+    expect(allOutputs.PublicIp).toEqual({
+      Value: { "Fn::GetAtt": [eip.logicalId, "PublicIp"] },
+    });
 
-  it("exposes Tailscale Funnel on 8443 with the port in OpenCodeUrl", () => {
-    const tailscale = templateFor(
-      {
-        exposure: "tailscale",
-        tailscaleHostname: "box.tail1234.ts.net",
-        tailscaleAccess: "funnel",
-        tailscaleHttpsPort: 8443,
-        tailscaleAuthKey: "tskey-auth-SENTINEL",
-      },
-      "TailscaleFunnel",
+    const port = templateFor(
+      { ...TAILSCALE_CONTEXT, tailscaleHttpsPort: 8443 },
+      "TailscalePortOutputs",
     );
-    expectInstancePorts(tailscale, [22]);
-    expectFiveOutputs(tailscale);
-    expectTailscaleTriggerResources(tailscale);
-    expectCompressedWithinBudget(tailscale);
-    tailscale.resourceCountIs("AWS::Route53::RecordSet", 0);
-    tailscale.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
-    tailscale.hasOutput("OpenCodeUrl", {
+    port.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
+    port.hasOutput("OpenCodeUrl", {
       Value: "https://box.tail1234.ts.net:8443",
     });
-    tailscale.hasOutput("PublicIp", {
-      Value: {
-        "Fn::GetAtt": [Match.stringLikeRegexp("StaticIp"), "IpAddress"],
+
+    const funnel = templateFor(
+      {
+        ...TAILSCALE_CONTEXT,
+        tailscaleAccess: "funnel",
+        tailscaleHttpsPort: 10000,
       },
+      "TailscaleFunnelOutputs",
+    );
+    funnel.hasOutput("OpenCodeUrl", {
+      Value: "https://box.tail1234.ts.net:10000",
     });
-    const rawUserData = expectString(
-      getInstanceUserData(tailscale),
-      "Lightsail instance UserData",
-    );
-    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
-      "tskey-auth-SENTINEL",
-    );
-    expect(rawUserData).not.toContain("tskey-auth-SENTINEL");
-    const userData = decodeUserData(rawUserData);
-    expect(userData).not.toContain("tskey-auth-SENTINEL");
-    expect(userData).toContain("/opt/opencode/bin/tailscale-setup.sh");
-    expect(userData).toContain('HOST="box.tail1234.ts.net"');
-    expect(userData).toContain('ACCESS="funnel"');
-    expect(userData).toContain('PORT="8443"');
-    expect(userData).toContain(
-      'K="tailscale/opencode-lightsail/tailscale-setup.sh"',
-    );
-    expect(userData).toContain('AK="tailscale/opencode-lightsail/auth-key"');
-    expect(userData).toMatch(/SHA="[0-9a-f]{64}"/);
-    expect(userData).not.toContain('SHA="' + setupScriptSha256 + '"');
-    expect(userData).toContain('U="s3://$B/$K"');
-    expect(userData).toContain(
-      'SETUP_OBJ="tailscale/opencode-lightsail/tailscale-setup.sh"',
-    );
-    expect(userData).toContain(
-      'AUTH_OBJ="tailscale/opencode-lightsail/auth-key"',
-    );
-    expect(userData.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
-    expect(userData).not.toContain("fetch_auth_key");
-    expect(userData).not.toContain("run_apply");
-    expect(userData).not.toMatch(/caddy/i);
   });
 
-  it("keeps Tailscale Serve and Funnel within the compressed user-data budget with a maximum-length instance name", () => {
-    const instanceName =
-      "custom-tailscale-instance-0123456789-abcdefghijklmnopqrstuv-xyz";
-    expect(instanceName).toHaveLength(63);
-    for (const { id, tailscaleAccess, tailscaleHttpsPort } of [
-      {
-        id: "TailscaleLongServe",
-        tailscaleAccess: "serve",
-        tailscaleHttpsPort: "443",
-      },
-      {
-        id: "TailscaleLongFunnel",
-        tailscaleAccess: "funnel",
-        tailscaleHttpsPort: "8443",
-      },
+  it("creates no Route 53, trigger, Lambda, custom resource, or legacy Tailscale resources", () => {
+    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleResources");
+    for (const type of [
+      "AWS::Route53::RecordSet",
+      "AWS::Route53::HostedZone",
+      "AWS::Lambda::Function",
+      "AWS::Lambda::Version",
+      "AWS::CloudFormation::CustomResource",
+      "Custom::Trigger",
+      "AWS::SSM::Parameter",
+      "AWS::KMS::Key",
+      "AWS::KMS::Alias",
     ]) {
-      const tailscale = templateFor(
-        {
-          instanceName,
-          exposure: "tailscale",
-          tailscaleHostname: "box.tail1234.ts.net",
-          tailscaleAccess,
-          tailscaleHttpsPort,
-        },
-        id,
-      );
-      expectCompressedWithinBudget(tailscale);
-      const userData = decodeUserData(getInstanceUserData(tailscale));
-      expect(userData).toContain(
-        `K="tailscale/${instanceName}/tailscale-setup.sh"`,
-      );
-      expect(userData).toContain(`AK="tailscale/${instanceName}/auth-key"`);
-      expect(userData).toContain('U="s3://$B/$K"');
-      expect(userData).toContain(
-        `SETUP_OBJ="tailscale/${instanceName}/tailscale-setup.sh"`,
-      );
-      expect(userData).toContain(
-        `AUTH_OBJ="tailscale/${instanceName}/auth-key"`,
-      );
+      tailscale.resourceCountIs(type, 0);
     }
+    const nonce = templateFor(
+      {
+        ...TAILSCALE_CONTEXT,
+        dnsMode: "manual",
+        recordName: "ignored.example.com",
+      },
+      "TailscaleManualDns",
+    );
+    nonce.resourceCountIs("AWS::Route53::RecordSet", 0);
+    const all: unknown = tailscale.toJSON();
+    const types = Object.values(
+      asObject(asObject(all, "template").Resources, "resources"),
+    ).map((resource) => String(asObject(resource, "resource").Type));
+    expect(types.some((type) => type.includes("Lightsail"))).toBe(false);
+    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
+      "tailscaleAuthKeyObject",
+    );
+    expect(JSON.stringify(tailscale.toJSON())).not.toContain(
+      "setupScriptObject",
+    );
+  });
+
+  it("retains the backup bucket, EIP, snapshot policy, and Bazook tags", () => {
+    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleBackup");
+    const bucket = firstResource(tailscale, "AWS::S3::Bucket");
+    expect(propertiesOf(bucket)).toMatchObject({
+      BucketName: "bazook-123456789012",
+    });
+    expect(findTag(propertiesOf(bucket).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(bucket).Tags, "managed-by")).toBe("cdk");
+    const eip = firstResource(tailscale, "AWS::EC2::EIP");
+    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("bazook-ip");
+    const instance = firstResource(tailscale, "AWS::EC2::Instance");
+    expect(findTag(propertiesOf(instance).Tags, "Name")).toBe("bazook");
+    expect(findTag(propertiesOf(instance).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(instance).Tags, "managed-by")).toBe("cdk");
+    tailscale.resourceCountIs("AWS::DLM::LifecyclePolicy", 1);
+  });
+});
+
+describe("resolveStackNetwork wiring", () => {
+  it("delegates region, subnetId, and instanceType to the network resolver", async () => {
+    const calls: string[] = [];
+    const client: Ec2ClientLike = {
+      async send(command: Ec2Command): Promise<Ec2Response> {
+        calls.push(command.constructor.name);
+        switch (command.constructor.name) {
+          case "DescribeSubnetsCommand":
+            return {
+              Subnets: [
+                {
+                  SubnetId: "subnet-0123456789abcdef0",
+                  VpcId: "vpc-0123456789abcdef0",
+                  AvailabilityZone: "eu-west-2a",
+                  State: "available",
+                },
+              ],
+            };
+          case "DescribeRouteTablesCommand":
+            return {
+              RouteTables: [
+                {
+                  VpcId: "vpc-0123456789abcdef0",
+                  Routes: [
+                    {
+                      DestinationCidrBlock: "0.0.0.0/0",
+                      GatewayId: "igw-0123456789abcdef0",
+                      State: "active",
+                    },
+                  ],
+                  Associations: [
+                    {
+                      SubnetId: "subnet-0123456789abcdef0",
+                      Main: false,
+                    },
+                  ],
+                },
+              ],
+            };
+          case "DescribeVpcBlockPublicAccessOptionsCommand":
+            return {
+              VpcBlockPublicAccessOptions: {
+                InternetGatewayBlockMode: "off",
+              },
+            };
+          case "DescribeInstanceTypeOfferingsCommand":
+            return {
+              InstanceTypeOfferings: [
+                { InstanceType: "t3.medium", Location: "eu-west-2a" },
+              ],
+            };
+          default:
+            throw new Error(
+              `Unexpected EC2 command: ${command.constructor.name}`,
+            );
+        }
+      },
+    };
+    const network = await resolveStackNetwork(
+      {
+        region: TEST_REGION,
+        subnetId: "subnet-0123456789abcdef0",
+        instanceType: "t3.medium",
+      },
+      { client },
+    );
+    expect(network).toEqual(TEST_NETWORK);
+    expect(calls).toContain("DescribeInstanceTypeOfferingsCommand");
   });
 });

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import {
-  existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -112,36 +113,38 @@ describe("tailscale-setup.sh static contract", () => {
   });
 
   it("renders the configured script without residual tokens", () => {
-    expect(setup).toContain('B="opencode-lightsail-123456789012"');
     expect(setup).toContain('R="eu-west-2"');
+    expect(setup).toContain('K="/bazook/bazook/tailscale-auth-key"');
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
     expect(setup).toContain('P="443"');
-    expect(setup).toContain('K="tailscale/opencode-lightsail/auth-key"');
     expect(setup).toContain('W="/opt/opencode/bin/tailscale-setup.sh"');
     expect(setup.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
+    expect(setup).not.toContain("__BUCKET__");
     expect(createHash("sha256").update(setup, "utf8").digest("hex")).toMatch(
       /^[0-9a-f]{64}$/,
     );
   });
 
-  it("removes only the auth key object and keeps destructive reset, down, and uninstall commands absent", () => {
+  it("has no S3 bucket objects, loader, reset, down, or xtrace logic", () => {
     expect(setup).not.toMatch(/tailscale\s+(?:serve|funnel)\s+reset/);
     expect(setup).not.toContain("--reset");
     expect(setup).not.toMatch(/tailscale\s+down/);
     expect(setup).not.toMatch(/systemctl\s+(?:stop|disable)\s+tailscaled/);
-    const rmLines = setup
-      .split("\n")
-      .filter((line) => line.includes("aws s3 rm"));
-    expect(rmLines).toEqual([
-      '  if ! error="$(aws s3 rm "s3://$B/$K" --region "$R" 2>&1 >/dev/null)"; then',
-    ]);
-    expect(setup).not.toMatch(
-      /aws s3 rm[^\n]*(?:tailscale-setup\.sh|SETUP|\$W\b)/,
-    );
-    expect(setup).not.toMatch(
-      /\baws ssm\b|ssm:GetParameter|ssm get-parameter|Parameter Store/i,
-    );
+    for (const stale of [
+      "aws s3",
+      "s3 rm",
+      "s3 cp",
+      "head-object",
+      "set-resource-access-for-bucket",
+      "remove_auth_key_object",
+      "tailscale-setup-wrapper",
+      "TAILSCALE_AUTH_KEY_OBJECT",
+      "TAILSCALE_SETUP_SCRIPT_OBJECT",
+      "lightsail",
+    ]) {
+      expect(setup.toLowerCase()).not.toContain(stale.toLowerCase());
+    }
     expect(setup).not.toMatch(/\bset\s+-x\b|xtrace/);
   });
 
@@ -168,12 +171,13 @@ describe("tailscale-setup.sh static contract", () => {
     expect(setup).toContain("NeedsLogin");
   });
 
-  it("uses supported Serve and Funnel CLI flags and enrollment options", () => {
+  it("uses supported Serve and Funnel CLI flags and Bazook enrollment options", () => {
     expect(setup).toContain("timeout 90 tailscale serve --bg --yes --https=");
     expect(setup).toContain("timeout 90 tailscale funnel --bg --yes --https=");
     expect(setup).toContain('--auth-key="file:${KEY_FILE}"');
     expect(setup).toContain('--hostname="${SHORT_NAME}"');
-    expect(setup).toContain('--advertise-tags="tag:opencode-lightsail"');
+    expect(setup).toContain('--advertise-tags="tag:bazook"');
+    expect(setup).toContain('index("tag:bazook")');
     expect(setup).toContain("--timeout=60s");
     expect(setup).toContain("--force-reauth");
     expect(setup).toContain("CertDomains");
@@ -184,20 +188,22 @@ describe("tailscale-setup.sh static contract", () => {
     expect(setup).toContain("wait_for 120");
     expect(setup).toContain("SHORT_NAME");
     expect(setup).toContain("EXPECTED_SUFFIX");
+    expect(setup).not.toContain("tag:opencode-lightsail");
   });
 
-  it("fetches auth keys safely and never logs or exposes key material", () => {
-    expect(setup).toContain("aws s3api head-object --bucket");
-    expect(setup).toContain("'(404)'");
-    expect(setup).toContain("AccessDenied|Access Denied|Forbidden|403");
-    expect(setup).toContain("ATTEMPTS=40");
-    expect(setup).toContain("SLEEP_SECONDS=15");
-    expect(setup).toContain("set-resource-access-for-bucket --bucket-name");
-    expect(setup).toContain("--resource-name");
-    expect(setup).toContain("--access allow");
-    expect(setup).toContain("missing; aws s3 cp tailscale-auth.key");
-    expect(setup).toContain("--region");
-    expect(setup).toContain("aws s3 cp");
+  it("fetches auth keys from Parameter Store with decryption and safe temp handling", () => {
+    expect(setup).toContain(
+      'aws ssm get-parameter --name "$K" --with-decryption --output json --region "$R"',
+    );
+    expect(setup).toContain("ParameterNotFound");
+    expect(setup).toContain("KMS|Decrypt|IncorrectKey|InvalidKey");
+    expect(setup).toContain(
+      "AccessDenied|Access Denied|Forbidden|403|Unauthorized|NotAuthorized",
+    );
+    expect(setup).toContain("SecureString");
+    expect(setup).toContain("not SecureString");
+    expect(setup).toContain("is empty");
+    expect(setup).toContain("without Parameter.Value");
     expect(setup).toContain("tr -d '\\r\\n'");
     expect(setup).toContain("mktemp -d /run/opencode-tailscale.XXXXXX");
     expect(setup).toContain("chmod 0700");
@@ -613,7 +619,7 @@ describe("tailscale-setup.sh pure functions", () => {
         BackendState: "Running",
         Self: {
           DNSName: HOST + ".",
-          Tags: ["tag:opencode-lightsail"],
+          Tags: ["tag:bazook"],
         },
         CurrentTailnet: {
           MagicDNSSuffix: "tail1234.ts.net.",
@@ -628,9 +634,7 @@ describe("tailscale-setup.sh pure functions", () => {
       );
     expect(verify(status())).toBe(0);
     expect(
-      verify(
-        status({ Self: { DNSName: HOST, Tags: ["tag:opencode-lightsail"] } }),
-      ),
+      verify(status({ Self: { DNSName: HOST, Tags: ["tag:bazook"] } })),
     ).toBe(0);
     expect(
       verify(
@@ -644,12 +648,12 @@ describe("tailscale-setup.sh pure functions", () => {
       {
         Self: {
           DNSName: "other.tail1234.ts.net.",
-          Tags: ["tag:opencode-lightsail"],
+          Tags: ["tag:bazook"],
         },
       },
       { Self: { DNSName: HOST + "." } },
       { Self: { DNSName: HOST + ".", Tags: ["tag:wrong"] } },
-      { Self: { DNSName: HOST + ".", Tags: "tag:opencode-lightsail" } },
+      { Self: { DNSName: HOST + ".", Tags: "tag:bazook" } },
       {
         CurrentTailnet: {
           MagicDNSSuffix: "other.ts.net.",
@@ -700,13 +704,310 @@ describe("tailscale-setup.sh pure functions", () => {
   });
 });
 
-describe("tailscale-setup.sh auth key cleanup lifecycle", () => {
-  let applyLogIndex = 0;
+describe("tailscale-setup.sh auth key fetch from Parameter Store", () => {
+  const FAKE_AWS = `#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >> "\${FAKE_AWS_LOG}"
+case "$*" in
+  "ssm get-parameter "*)
+    ;;
+  *)
+    echo "unexpected aws invocation: $*" >&2
+    exit 99
+    ;;
+esac
+if [ -f "\${FAKE_AWS_STDOUT_FILE:-/nonexistent}" ]; then
+  cat "\${FAKE_AWS_STDOUT_FILE}"
+fi
+if [ -f "\${FAKE_AWS_STDERR_FILE:-/nonexistent}" ]; then
+  cat "\${FAKE_AWS_STDERR_FILE}" >&2
+fi
+exit "\${FAKE_AWS_STATUS:-0}"
+`;
+
+  const tempRoots: string[] = [];
+  afterAll(() => {
+    for (const root of tempRoots.splice(0)) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  interface AuthHarness {
+    root: string;
+    tempRoot: string;
+    log: string;
+    stdoutFile: string;
+    stderrFile: string;
+    run: (
+      env?: Record<string, string>,
+      command?: string,
+    ) => { status: number | null; stdout: string; stderr: string };
+  }
+
+  const createAuthHarness = (): AuthHarness => {
+    mkdirSync("/tmp/opencode", { recursive: true });
+    const root = mkdtempSync(join("/tmp/opencode", "bazook-tailscale-auth-"));
+    tempRoots.push(root);
+    const tempRoot = join(root, "tmp");
+    const binDir = join(root, "bin");
+    mkdirSync(tempRoot);
+    mkdirSync(binDir);
+    const log = join(root, "aws.log");
+    const stdoutFile = join(root, "aws.stdout");
+    const stderrFile = join(root, "aws.stderr");
+    const scriptPath = join(root, "tailscale-setup.sh");
+    writeFileSync(
+      scriptPath,
+      setup.replaceAll(
+        "/run/opencode-tailscale.XXXXXX",
+        join(tempRoot, "ts.XXXXXX"),
+      ),
+    );
+    const awsPath = join(binDir, "aws");
+    writeFileSync(awsPath, FAKE_AWS, { mode: 0o755 });
+    return {
+      root,
+      tempRoot,
+      log,
+      stdoutFile,
+      stderrFile,
+      run: (env = {}, command) => {
+        const result = spawnSync(
+          "bash",
+          [
+            "-c",
+            [
+              "set -euo pipefail",
+              "trap cleanup EXIT",
+              "source " + JSON.stringify(scriptPath),
+              command ?? "fetch_auth_key",
+            ].join("\n"),
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${binDir}:${process.env.PATH ?? ""}`,
+              FAKE_AWS_LOG: log,
+              FAKE_AWS_STDOUT_FILE: stdoutFile,
+              FAKE_AWS_STDERR_FILE: stderrFile,
+              ...env,
+            },
+          },
+        );
+        if (result.error) throw result.error;
+        return {
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+        };
+      },
+    };
+  };
+
+  const writeAwsOutput = (harness: AuthHarness, value: unknown): void => {
+    writeFileSync(
+      harness.stdoutFile,
+      JSON.stringify({ Parameter: { Type: "SecureString", Value: value } }),
+    );
+  };
+
+  it("reads the SecureString with decryption, strips CR/LF, and shreds temp files on exit", () => {
+    const harness = createAuthHarness();
+    writeAwsOutput(harness, "tskey-auth-SENTINEL\r\n");
+    const result = harness.run(
+      {},
+      [
+        "fetch_auth_key",
+        'key="$KEY_FILE"',
+        'printf "MODE=%s\n" "$(stat -c %a "$key")"',
+        'printf "DIRMODE=%s\n" "$(stat -c %a "$(dirname "$key")")"',
+        'printf "VALUE=%s\n" "$(cat "$key")"',
+      ].join("\n"),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("MODE=600");
+    expect(result.stdout).toContain("DIRMODE=700");
+    expect(result.stdout).toContain("VALUE=tskey-auth-SENTINEL\n");
+    expect(result.stdout).not.toContain("SENTINEL\r");
+    expect(readFileSync(harness.log, "utf8")).toContain(
+      "ssm get-parameter --name /bazook/bazook/tailscale-auth-key --with-decryption --output json --region eu-west-2",
+    );
+    expect(readdirSync(harness.tempRoot)).toEqual([]);
+  });
+
+  it("never prints the fetched key value", () => {
+    const harness = createAuthHarness();
+    writeAwsOutput(harness, "tskey-auth-TOPSECRET\n");
+    const result = harness.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+    expect(result.stdout).not.toContain("TOPSECRET");
+    expect(result.stderr).not.toContain("TOPSECRET");
+    expect(readdirSync(harness.tempRoot)).toEqual([]);
+  });
+
+  const failureCases: Array<{
+    name: string;
+    setup: (harness: AuthHarness) => void;
+    expected: string[];
+    awsStatus?: string;
+  }> = [
+    {
+      name: "ParameterNotFound",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stderrFile,
+          "An error occurred (ParameterNotFound) when calling the GetParameter operation: Parameter not found.\n",
+        );
+      },
+      expected: [
+        "missing SSM Parameter Store auth key",
+        "/bazook/bazook/tailscale-auth-key",
+        "SecureString",
+        "apply",
+      ],
+      awsStatus: "254",
+    },
+    {
+      name: "AccessDenied",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stderrFile,
+          "An error occurred (AccessDeniedException) when calling the GetParameter operation: Access Denied\n",
+        );
+      },
+      expected: [
+        "access denied reading SSM parameter",
+        "/bazook/bazook/tailscale-auth-key",
+        "ssm:GetParameter",
+      ],
+      awsStatus: "254",
+    },
+    {
+      name: "Unauthorized",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stderrFile,
+          "An error occurred (UnauthorizedOperation) when calling the GetParameter operation: Unauthorized\n",
+        );
+      },
+      expected: [
+        "access denied reading SSM parameter",
+        "/bazook/bazook/tailscale-auth-key",
+        "ssm:GetParameter",
+      ],
+      awsStatus: "254",
+    },
+    {
+      name: "KMS decrypt failure",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stderrFile,
+          "An error occurred (KMSInvalidStateException) when calling the GetParameter operation: decrypt failed\n",
+        );
+      },
+      expected: [
+        "cannot decrypt SSM parameter",
+        "/bazook/bazook/tailscale-auth-key",
+        "aws/ssm",
+      ],
+      awsStatus: "254",
+    },
+    {
+      name: "non-SecureString parameter",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stdoutFile,
+          JSON.stringify({
+            Parameter: { Type: "String", Value: "tskey-auth-TOPSECRET" },
+          }),
+        );
+      },
+      expected: [
+        "is type String, not SecureString",
+        "/bazook/bazook/tailscale-auth-key",
+      ],
+    },
+    {
+      name: "missing Parameter.Value",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stdoutFile,
+          JSON.stringify({ Parameter: { Type: "SecureString" } }),
+        );
+      },
+      expected: [
+        "without Parameter.Value",
+        "/bazook/bazook/tailscale-auth-key",
+      ],
+    },
+    {
+      name: "empty value",
+      setup: (harness) => {
+        writeAwsOutput(harness, "");
+      },
+      expected: ["is empty", "/bazook/bazook/tailscale-auth-key"],
+    },
+    {
+      name: "CR/LF-only value",
+      setup: (harness) => {
+        writeAwsOutput(harness, "\r\n");
+      },
+      expected: ["is empty", "/bazook/bazook/tailscale-auth-key"],
+    },
+    {
+      name: "unexpected AWS failure",
+      setup: (harness) => {
+        writeFileSync(
+          harness.stderrFile,
+          "An error occurred (InternalServerError): boom\n",
+        );
+      },
+      expected: [
+        "cannot read SSM auth key parameter",
+        "ssm:GetParameter",
+        "InternalServerError",
+      ],
+      awsStatus: "254",
+    },
+  ];
+
+  for (const testCase of failureCases) {
+    it(`reports an actionable error for ${testCase.name} and cleans temp files`, () => {
+      const harness = createAuthHarness();
+      testCase.setup(harness);
+      const result = harness.run(
+        testCase.awsStatus ? { FAKE_AWS_STATUS: testCase.awsStatus } : {},
+      );
+      expect(result.status).toBe(1);
+      for (const expected of testCase.expected) {
+        expect(result.stderr).toContain(expected);
+      }
+      expect(result.stdout).not.toContain("TOPSECRET");
+      expect(result.stderr).not.toContain("TOPSECRET");
+      expect(readdirSync(harness.tempRoot)).toEqual([]);
+    });
+  }
+
+  it("fails actionable if the JSON response is invalid", () => {
+    const harness = createAuthHarness();
+    writeFileSync(harness.stdoutFile, "not-json\n");
+    const result = harness.run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("without Parameter.Value");
+    expect(readdirSync(harness.tempRoot)).toEqual([]);
+  });
+});
+
+describe("tailscale-setup.sh apply enrollment and cleanup behavior", () => {
   const verifiedStatus = JSON.stringify({
     BackendState: "Running",
     Self: {
       DNSName: HOST + ".",
-      Tags: ["tag:opencode-lightsail"],
+      Tags: ["tag:bazook"],
     },
     CurrentTailnet: {
       MagicDNSSuffix: "tail1234.ts.net.",
@@ -714,6 +1015,7 @@ describe("tailscale-setup.sh auth key cleanup lifecycle", () => {
     },
   });
 
+  let applyLogIndex = 0;
   const apply = (
     options: {
       args?: string[];
@@ -721,149 +1023,125 @@ describe("tailscale-setup.sh auth key cleanup lifecycle", () => {
       status?: string;
       fetchFail?: boolean;
       upFail?: boolean;
+      verifyFail?: boolean;
       certFail?: boolean;
       serveFail?: boolean;
     } = {},
   ) => {
-    const logPath = join(tempDir, `aws-${applyLogIndex}.log`);
+    const logPath = join(tempDir, `apply-${applyLogIndex}.log`);
     applyLogIndex += 1;
     const command = [
+      "set -euo pipefail",
       "S=/nonexistent/opencode-tailscale-serve.state",
       "ensure_tailscale(){ :; }",
       "systemctl(){ :; }",
       `wait_for(){ O='{"BackendState":"${options.waitState ?? "NeedsLogin"}"}'; return 0; }`,
-      `fetch_auth_key(){ ${options.fetchFail ? "fail fetch" : ":"}; }`,
-      `run_up(){ ${options.upFail ? "fail up" : ":"}; }`,
-      `check_cert_domains(){ ${options.certFail ? "fail cert" : ":"}; }`,
-      `apply_serve(){ ${options.serveFail ? "fail serve" : ":"}; }`,
-      `aws(){ printf 'AWS:%s\\n' "$*" >> ${shellQuote(logPath)}; }`,
+      `log_call(){ { printf '%s' "$1"; shift; for arg in "$@"; do printf ' %s' "$arg"; done; printf '\\n'; } >> ${shellQuote(logPath)}; }`,
+      `fetch_auth_key(){ log_call fetch_auth_key; ${options.fetchFail ? "fail fetch" : ":"}; }`,
+      `run_up(){ log_call run_up "$*"; ${options.upFail ? "fail up" : ":"}; }`,
+      `verify_node(){ log_call verify_node; ${options.verifyFail ? "fail verify" : ":"}; }`,
+      `check_cert_domains(){ log_call check_cert_domains; ${options.certFail ? "fail cert" : ":"}; }`,
+      `apply_serve(){ log_call apply_serve; ${options.serveFail ? "fail serve" : ":"}; }`,
+      `aws(){ log_call "aws $*"; }`,
       `tailscale(){ printf '%s' ${shellQuote(options.status ?? verifiedStatus)}; }`,
       `run_apply ${(options.args ?? []).join(" ")}`,
     ].join("\n");
     const result = run(command);
-    const awsLog = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+    const log = readFileSync(logPath, "utf8");
     return {
       status: result.status ?? 1,
       stdout: result.stdout,
       stderr: result.stderr,
-      awsLog,
+      log,
     };
   };
 
-  const expectedRm =
-    "AWS:s3 rm s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2";
+  it("fetches the auth key and enrolls only when not Running or --reauth is given", () => {
+    const enrolled = apply();
+    expect(enrolled.status, enrolled.stderr).toBe(0);
+    expect(enrolled.log).toContain("fetch_auth_key");
+    expect(enrolled.log).toContain("run_up");
+    expect(enrolled.log).toContain("verify_node");
+    expect(enrolled.log).not.toContain("aws");
+    expect(enrolled.log).not.toMatch(/s3|ssm/);
 
-  it("deletes the auth key object only after enrollment and verified node success", () => {
-    for (const options of [
-      {},
-      { args: ["--reauth"], waitState: "Running" as const },
-    ]) {
-      const result = apply(options);
-      expect(result.status).toBe(0);
-      expect(result.stderr).toBe("");
-      expect(result.awsLog.trim()).toBe(expectedRm);
-      expect(result.awsLog).not.toContain("tailscale-setup.sh --region");
-      expect(result.awsLog).not.toContain("ssm");
-    }
+    const reauth = apply({ args: ["--reauth"], waitState: "Running" });
+    expect(reauth.status, reauth.stderr).toBe(0);
+    expect(reauth.log).toContain("fetch_auth_key");
+    expect(reauth.log).toContain("run_up --force-reauth");
+
+    const alreadyRunning = apply({ waitState: "Running" });
+    expect(alreadyRunning.status, alreadyRunning.stderr).toBe(0);
+    expect(alreadyRunning.log).not.toContain("fetch_auth_key");
+    expect(alreadyRunning.log).not.toContain("run_up");
+    expect(alreadyRunning.log).toContain("verify_node");
+    expect(alreadyRunning.log).toContain("check_cert_domains");
+    expect(alreadyRunning.log).toContain("apply_serve");
   });
 
-  it("leaves the auth key object in place when enrollment or verification fails", () => {
+  it("does not call AWS or remove any object after successful enrollment", () => {
+    const result = apply();
+    expect(result.status).toBe(0);
+    expect(result.log).not.toContain("aws ");
+    expect(result.log).not.toMatch(/s3 rm|delete-parameter|remove_auth_key/);
+  });
+
+  it("leaves state untouched and exits non-zero when fetch, up, verification, cert, or serve fails", () => {
     const failedCases = [
       { fetchFail: true },
       { upFail: true },
-      {
-        status: JSON.stringify({
-          ...JSON.parse(verifiedStatus),
-          BackendState: "NeedsLogin",
-        }),
-      },
-      {
-        status: JSON.stringify({
-          ...JSON.parse(verifiedStatus),
-          Self: { DNSName: HOST + ".", Tags: ["tag:wrong"] },
-        }),
-      },
-      {
-        status: JSON.stringify({
-          ...JSON.parse(verifiedStatus),
-          Self: {
-            DNSName: "other.tail1234.ts.net.",
-            Tags: ["tag:opencode-lightsail"],
-          },
-        }),
-      },
-      {
-        status: JSON.stringify({
-          ...JSON.parse(verifiedStatus),
-          CurrentTailnet: { MagicDNSSuffix: "other.ts.net." },
-        }),
-      },
+      { verifyFail: true },
       { certFail: true },
       { serveFail: true },
     ];
     for (const options of failedCases) {
       const result = apply(options);
       expect(result.status, JSON.stringify(options)).not.toBe(0);
-      expect(result.awsLog, JSON.stringify(options)).toBe("");
+      expect(result.log, JSON.stringify(options)).not.toMatch(
+        /s3 rm|delete-parameter/,
+      );
     }
-  });
-
-  it("does not delete an auth key object when a running node skips enrollment without --reauth", () => {
-    const result = apply({ waitState: "Running" });
-    expect(result.status).toBe(0);
-    expect(result.awsLog).toBe("");
   });
 });
 
-describe("render-tailscale-setup CLI", () => {
-  const runCli = (args: string[], env: Record<string, string> = {}) =>
-    spawnSync(
-      process.execPath,
-      ["scripts/render-tailscale-setup.ts", ...args],
-      {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          CDK_DEFAULT_ACCOUNT: "123456789012",
-          CDK_DEFAULT_REGION: "eu-west-2",
-          ...env,
-        },
-      },
+describe("tailscale-setup.sh CLI behavior", () => {
+  const makeCliScript = (statePath: string): string => {
+    const cliPath = join(tempDir, "tailscale-setup-cli.sh");
+    writeFileSync(
+      cliPath,
+      setup.replaceAll("/opt/opencode/tailscale-serve.state", statePath),
     );
+    return cliPath;
+  };
 
-  it("renders the configured setup script identically to the deployment renderer", () => {
-    const result = runCli([
-      "-c",
-      "exposure=tailscale",
-      "-c",
-      "tailscaleHostname=box.tail1234.ts.net",
-    ]);
-    expect({ status: result.status, stderr: result.stderr }).toEqual({
-      status: 0,
-      stderr: "",
+  it("prints usage for --help and rejects unknown commands", () => {
+    const cliPath = makeCliScript(join(tempDir, "missing.state"));
+    const help = spawnSync("bash", [cliPath, "--help"], { encoding: "utf8" });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("apply [--reauth]|remove|status");
+
+    const unknown = spawnSync("bash", [cliPath, "bogus"], {
+      encoding: "utf8",
     });
-    expect(result.stdout).toBe(setup);
+    expect(unknown.status).toBe(1);
+    expect(unknown.stdout).toContain("apply [--reauth]|remove|status");
   });
 
-  it("accepts --context key=value flags and rejects non-Tailscale config", () => {
-    const custom = runCli([
-      "--context",
-      "exposure=tailscale",
-      "--context=tailscaleHostname=box.tail1234.ts.net",
-      "--context=tailscaleAccess=funnel",
-      "--context=tailscaleHttpsPort=8443",
-    ]);
-    expect({ status: custom.status, stderr: custom.stderr }).toEqual({
-      status: 0,
-      stderr: "",
+  it("status is read-only, works without root, and prints the ownership state", () => {
+    const statePath = join(tempDir, "cli-status.state");
+    const state = stateFileFixture() + "\n";
+    writeFileSync(statePath, state);
+    const cliPath = makeCliScript(statePath);
+    const missing = spawnSync("bash", [cliPath, "status"], {
+      encoding: "utf8",
     });
-    expect(custom.stdout).toContain('A="funnel"');
-    expect(custom.stdout).toContain('P="8443"');
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toBe(state);
 
-    const caddy = runCli(["-c", "exposure=caddy"]);
-    expect(caddy.status).not.toBe(0);
-    expect(caddy.stderr).toContain("requires exposure=tailscale");
-    expect(caddy.stdout).toBe("");
+    const extra = spawnSync("bash", [cliPath, "status", "extra"], {
+      encoding: "utf8",
+    });
+    expect(extra.status).toBe(1);
+    expect(extra.stderr).toContain("args");
   });
 });

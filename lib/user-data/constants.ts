@@ -1,16 +1,17 @@
 export const BOOTSTRAP_ASSET = "bootstrap.sh";
 export const TAILSCALE_BOOTSTRAP_ASSET = "bootstrap-tailscale.sh";
 export const TAILSCALE_SETUP_SCRIPT_ASSET = "tailscale-setup.sh";
-export const TAILSCALE_SETUP_WRAPPER_ASSET = "tailscale-setup-wrapper.sh";
 export const COMMON_HELPER_ASSET = "opencode-common.sh";
 /** Placeholder comment in bootstrap.sh replaced with opencode-common.sh source. */
 export const COMMON_HELPERS_PLACEHOLDER = "# __COMMON_HELPERS__";
-/** Path of the bash bootstrap written by the POSIX user-data wrapper. */
+/** Path where the EC2 user-data stub writes and executes the bootstrap asset. */
 export const BOOTSTRAP_PATH = "/usr/local/sbin/opencode-bootstrap.sh";
-/** Compressed-stub path; distinct from BOOTSTRAP_PATH so it never overwrites the running script. */
-export const USER_DATA_STUB_PATH = "/usr/local/sbin/opencode-user-data.sh";
+/** Path where the user-data stub logs its own progress. */
+export const USER_DATA_LOG_PATH = "/var/log/opencode-user-data.log";
+/** EC2 user-data size budgets (raw script and outer base64). */
+export const MAX_USER_DATA_RAW_BYTES = 16 * 1024;
+export const MAX_USER_DATA_ENCODED_BYTES = 16 * 1024;
 /** Heredoc markers; rendering fails if asset content contains them. */
-export const BOOTSTRAP_MARKER = "OPENCODE_BOOTSTRAP_EOF";
 export const FILE_MARKER = "OPENCODE_FILE_EOF";
 /** Placeholder comment in bootstrap.sh replaced with installed-file heredocs. */
 export const FILES_PLACEHOLDER = "# __FILES__";

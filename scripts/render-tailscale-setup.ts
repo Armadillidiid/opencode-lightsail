@@ -3,7 +3,7 @@ import { loadConfig } from "../lib/config/load-config.ts";
 import { renderTailscaleSetupScript } from "../lib/user-data/render.ts";
 
 const usage =
-  "Usage: pnpm render-tailscale-setup -c key=value [--context key=value ...]\n\nRenders assets/tailscale-setup.sh with the same CDK context as the deployment.\nThe output must match the deployment SHA-256 checked by the instance loader.\nSet CDK_DEFAULT_ACCOUNT and optionally CDK_DEFAULT_REGION in the environment.";
+  "Usage: pnpm render-tailscale-setup -c key=value [--context key=value ...]\n\nRenders assets/tailscale-setup.sh with the same CDK context as the deployment.\nThe output matches the script installed by the bootstrap asset.\nSet CDK_DEFAULT_ACCOUNT and optionally CDK_DEFAULT_REGION in the environment.";
 
 const parseArgs = (args: readonly string[]): Record<string, string> => {
   const context: Record<string, string> = {};

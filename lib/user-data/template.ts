@@ -3,10 +3,8 @@
  * NAME matches [A-Z_]+; values come from validated config or DEPLOYMENT
  * constants. Assets must use tokens instead of hardcoded deployment literals.
  */
-import { createHash } from "node:crypto";
+import { TAILSCALE_NODE_TAG } from "../config/constants.ts";
 import { DEPLOYMENT } from "../deployment/constants.ts";
-import { readAsset } from "./assets.ts";
-import { TAILSCALE_SETUP_SCRIPT_ASSET } from "./constants.ts";
 import type { TokenDefinition, UserDataValues } from "./types.ts";
 
 const TOKEN_DELIMITER = "__";
@@ -27,18 +25,13 @@ const requireTailscale = (values: UserDataValues) => {
   return values.tailscale;
 };
 
-const tailscaleSetupScriptSha256 = (values: UserDataValues): string => {
-  const rendered = substituteTokens(
-    readAsset(TAILSCALE_SETUP_SCRIPT_ASSET),
-    values,
-  );
-  assertNoResidualTokens(rendered);
-  return createHash("sha256").update(rendered, "utf8").digest("hex");
-};
-
 const TOKEN_DEFINITIONS = [
   { name: "HOSTNAME", resolve: (values) => values.hostname },
   { name: "BUCKET", resolve: (values) => values.bucketName },
+  {
+    name: "SECRETS_PARAMETER_NAME",
+    resolve: (values) => values.secretsParameterName,
+  },
   { name: "REGION", resolve: (values) => values.region },
   { name: "OPENCODE_VERSION", resolve: (values) => values.opencodeVersion },
   {
@@ -59,17 +52,10 @@ const TOKEN_DEFINITIONS = [
     resolve: (values) => String(requireTailscale(values).httpsPort),
   },
   {
-    name: "TAILSCALE_AUTH_KEY_OBJECT",
-    resolve: (values) => requireTailscale(values).authKeyObject,
+    name: "TAILSCALE_AUTH_KEY_PARAMETER_NAME",
+    resolve: (values) => requireTailscale(values).authKeyParameterName,
   },
-  {
-    name: "TAILSCALE_SETUP_SCRIPT_OBJECT",
-    resolve: (values) => requireTailscale(values).setupScriptObject,
-  },
-  {
-    name: "TAILSCALE_SETUP_SCRIPT_SHA256",
-    resolve: tailscaleSetupScriptSha256,
-  },
+  { name: "TAILSCALE_NODE_TAG", resolve: constant(TAILSCALE_NODE_TAG) },
   {
     name: "TAILSCALE_SETUP_SCRIPT",
     resolve: constant(DEPLOYMENT.tailscaleSetupScriptPath),

@@ -214,7 +214,6 @@ if ! old_keys="$(printf '%s\n' "${objects_json}" | jq -r --arg cutoff "${cutoff_
     if endswith(".db") then "db" else "config" end;
   (.Contents // []) as $contents
   | ($contents
-     | map(select(.Key != "secrets.env"))
      | map(select(.Key | test("^backups/(opencode-db-[0-9]{8}T[0-9]{6}Z\\.db|opencode-config-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz)$")))
      | map({stamp: (.Key | artifact_stamp), kind: (.Key | artifact_kind)})) as $artifacts
   | ($artifacts | map(select(.kind == "db") | .stamp) | max) as $newest_db
@@ -222,7 +221,6 @@ if ! old_keys="$(printf '%s\n' "${objects_json}" | jq -r --arg cutoff "${cutoff_
   | $contents[]
   | select((.LastModified | normalize_ts | fromdateiso8601) < ($cutoff | fromdateiso8601))
   | select(.Key | test("^backups/(opencode-db-[0-9]{8}T[0-9]{6}Z\\.db|opencode-config-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz)$"))
-  | select(.Key != "secrets.env")
   | select((.Key | artifact_stamp) != $newest_db and (.Key | artifact_stamp) != $newest_config)
   | .Key
 ')"; then
@@ -254,8 +252,8 @@ while IFS= read -r key; do
   if [ -z "${key}" ]; then
     continue
   fi
-  if [ "${key}" = "secrets.env" ] || ! [[ "${key}" =~ ^backups/(opencode-db-[0-9]{8}T[0-9]{6}Z\.db|opencode-config-[0-9]{8}T[0-9]{6}Z\.tar\.gz)$ ]]; then
-    log "retention: keeping protected or unrelated object s3://${BUCKET}/${key}"
+  if ! [[ "${key}" =~ ^backups/(opencode-db-[0-9]{8}T[0-9]{6}Z\.db|opencode-config-[0-9]{8}T[0-9]{6}Z\.tar\.gz)$ ]]; then
+    log "retention: keeping unrelated object s3://${BUCKET}/${key}"
     continue
   fi
   if [ "${DRY_RUN}" = "1" ]; then

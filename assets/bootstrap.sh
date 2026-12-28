@@ -45,6 +45,17 @@ echo "[bootstrap] installing baseline toolchain"
 apt_get install -y git build-essential python3 jq ripgrep libstdc++6 libgcc-s1
 echo "[bootstrap] installing sqlite3 and cron for nightly backups"
 apt_get install -y sqlite3 cron
+echo "[bootstrap] ensuring SSM agent is installed and enabled"
+if ! systemctl is-active --quiet amazon-ssm-agent.service 2>/dev/null; then
+  if ! command -v amazon-ssm-agent >/dev/null 2>&1; then
+    if ! apt_get install -y amazon-ssm-agent; then
+      if command -v snap >/dev/null 2>&1; then
+        snap install amazon-ssm-agent --classic || true
+      fi
+    fi
+  fi
+  systemctl enable --now amazon-ssm-agent.service >/dev/null 2>&1 || true
+fi
 
 echo "[bootstrap] adding package repositories for Caddy, Docker, and GitHub CLI"
 apt_get install -y debian-keyring debian-archive-keyring apt-transport-https gnupg
@@ -97,12 +108,20 @@ usermod -aG docker __OPENCODE_USER__
 echo "[bootstrap] installing GitHub CLI"
 apt_get install -y gh
 
-if ! command -v aws >/dev/null 2>&1; then
+aws_cli_major_version() {
+  aws --version 2>&1 | sed -n 's/^aws-cli\/\([0-9][0-9]*\)\..*/\1/p' | head -n1
+}
+if ! command -v aws >/dev/null 2>&1 || [ "$(aws_cli_major_version)" != "2" ]; then
+  echo "[bootstrap] installing AWS CLI v2"
   awscli_tmp="$(mktemp -d)"
   curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "${awscli_tmp}/awscliv2.zip"
   unzip -q "${awscli_tmp}/awscliv2.zip" -d "${awscli_tmp}"
-  "${awscli_tmp}/aws/install"
+  "${awscli_tmp}/aws/install --update"
   rm -rf "${awscli_tmp}"
+fi
+if [ "$(aws_cli_major_version)" != "2" ]; then
+  echo "[bootstrap] AWS CLI v2 installation failed" >&2
+  exit 1
 fi
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)" != "24" ]; then

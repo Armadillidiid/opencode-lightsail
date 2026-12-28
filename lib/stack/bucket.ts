@@ -1,30 +1,42 @@
-import { CfnDeletionPolicy, RemovalPolicy } from "aws-cdk-lib";
-import { CfnBucket, type CfnInstance } from "aws-cdk-lib/aws-lightsail";
+import {
+  CfnDeletionPolicy,
+  CfnResource,
+  RemovalPolicy,
+  Tags,
+} from "aws-cdk-lib";
+import {
+  Bucket,
+  BlockPublicAccess,
+  BucketEncryption,
+} from "aws-cdk-lib/aws-s3";
 import type { Construct } from "constructs";
 import type { ResolvedConfig } from "../config/types.ts";
-import { BUCKET_BUNDLE_ID, stackTags } from "./constants.ts";
+import { stackTags } from "./constants.ts";
 
 /**
- * Creates the private, retained Lightsail bucket owned by the single stack. The bucket uses a stable configured name independent of the disposable
- * instance, accepts access only from the instance via
- * resourcesReceivingAccess, disables versioning and public overrides, depends
- * on the instance, and retains data on stack removal or replacement.
+ * Creates the private, retained S3 backup bucket independent of the disposable
+ * instance. Public access is fully blocked, SSE-S3 encrypts at rest, versioning
+ * is off, transport is HTTPS-only, and the bucket survives stack removal or
+ * replacement.
  */
-export const createPrivateBucket = (
+export const createBackupBucket = (
   scope: Construct,
   config: ResolvedConfig,
-  instance: CfnInstance,
-): CfnBucket => {
-  const bucket = new CfnBucket(scope, "Bucket", {
+): Bucket => {
+  const bucket = new Bucket(scope, "Bucket", {
     bucketName: config.bucketName,
-    bundleId: BUCKET_BUNDLE_ID,
-    objectVersioning: false,
-    accessRules: { objectAccess: "private", allowPublicOverrides: false },
-    resourcesReceivingAccess: [instance.instanceName],
-    tags: stackTags(),
+    blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+    encryption: BucketEncryption.S3_MANAGED,
+    versioned: false,
+    enforceSSL: true,
+    removalPolicy: RemovalPolicy.RETAIN,
   });
-  bucket.node.addDependency(instance);
-  bucket.applyRemovalPolicy(RemovalPolicy.RETAIN);
-  bucket.cfnOptions.updateReplacePolicy = CfnDeletionPolicy.RETAIN;
+  const bucketResource = bucket.node.defaultChild;
+  if (bucketResource instanceof CfnResource) {
+    bucketResource.cfnOptions.updateReplacePolicy = CfnDeletionPolicy.RETAIN;
+  }
+  for (const tag of stackTags()) {
+    Tags.of(bucket).add(tag.key, tag.value);
+  }
   return bucket;
 };

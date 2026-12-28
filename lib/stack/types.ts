@@ -3,22 +3,37 @@
  * config is already validated and resolved by loadConfig.
  */
 import type { StackProps } from "aws-cdk-lib";
+import type { CfnLifecyclePolicy } from "aws-cdk-lib/aws-dlm";
 import type {
-  CfnBucket,
-  CfnInstance,
-  CfnStaticIp,
-} from "aws-cdk-lib/aws-lightsail";
+  CfnEIP,
+  CfnEIPAssociation,
+  Instance,
+  KeyPair,
+  SecurityGroup,
+} from "aws-cdk-lib/aws-ec2";
+import type { Role } from "aws-cdk-lib/aws-iam";
+import type { Bucket } from "aws-cdk-lib/aws-s3";
+import type { Asset } from "aws-cdk-lib/aws-s3-assets";
 import type { ResolvedConfig } from "../config/types.ts";
+import type { ResolvedNetwork } from "./network.ts";
 
-export interface OpenCodeLightsailStackProps extends StackProps {
+export interface BazookStackProps extends StackProps {
   config: ResolvedConfig;
+  /** Existing VPC/subnet resolved by resolveStackNetwork at synth time. */
+  network: ResolvedNetwork;
 }
 
 export interface InstanceResources {
-  readonly instance: CfnInstance;
-  readonly staticIp: CfnStaticIp;
+  readonly keyPair: KeyPair;
+  readonly securityGroup: SecurityGroup;
+  readonly role: Role;
+  readonly instance: Instance;
+  readonly bootstrapAsset: Asset;
+  readonly eip: CfnEIP;
+  readonly eipAssociation: CfnEIPAssociation;
 }
 
 export interface StackResources extends InstanceResources {
-  readonly bucket: CfnBucket;
+  readonly bucket: Bucket;
+  readonly snapshotPolicy: CfnLifecyclePolicy;
 }

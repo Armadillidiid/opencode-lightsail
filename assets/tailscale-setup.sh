@@ -10,9 +10,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 fi
 
 # Rendered configuration values.
-B="__BUCKET__"
 R="__REGION__"
-K="__TAILSCALE_AUTH_KEY_OBJECT__"
+K="__TAILSCALE_AUTH_KEY_PARAMETER_NAME__"
 H="__TAILSCALE_HOSTNAME__"
 A="__TAILSCALE_ACCESS__"
 P="__TAILSCALE_HTTPS_PORT__"
@@ -20,22 +19,22 @@ S="__TAILSCALE_SERVE_STATE_PATH__"
 L="__TAILSCALE_LOCK_PATH__"
 W="__TAILSCALE_SETUP_SCRIPT__"
 
-U="s3://$B/$K"
 G="http://127.0.0.1:__OPENCODE_PORT__"
 HP="$H:$P"
 SHORT_NAME="${H%%.*}"
 EXPECTED_SUFFIX="${H#*.}"
-I="${K#*/}"
-I="${I%%/*}"
 
-ATTEMPTS=40
-SLEEP_SECONDS=15
 FS=()
 DS=()
 
 fail() {
   echo "$*" >&2
   exit 1
+}
+
+auth_fail() {
+  cleanup
+  fail "$1"
 }
 
 p() {
@@ -66,6 +65,8 @@ cleanup() {
     fi
   done
   rm -rf "${DS[@]}"
+  FS=()
+  DS=()
 }
 
 acquire_lock() {
@@ -330,66 +331,81 @@ verify_node() {
   jq -e --arg h "$H" --arg s "$EXPECTED_SUFFIX" '
     .BackendState == "Running"
     and ((.Self.DNSName // "") | rtrimstr(".")) == $h
-    and ((.Self.Tags // []) | arrays | index("tag:opencode-lightsail"))
+    and ((.Self.Tags // []) | arrays | index("__TAILSCALE_NODE_TAG__"))
     and ((.CurrentTailnet.MagicDNSSuffix // "") | rtrimstr(".")) == $s
     and (.CurrentTailnet.MagicDNSEnabled | . == null or . == true)
   ' <<<"$output" >/dev/null 2>&1 && return 0
 
   {
-    echo "expected $H $EXPECTED_SUFFIX tag:opencode-lightsail; got $(jq -c '[.Self.DNSName,.CurrentTailnet.MagicDNSSuffix,.Self.Tags]' <<<"$output" 2>/dev/null)"
+    echo "expected $H $EXPECTED_SUFFIX __TAILSCALE_NODE_TAG__; got $(jq -c '[.Self.DNSName,.CurrentTailnet.MagicDNSSuffix,.Self.Tags]' <<<"$output" 2>/dev/null)"
     echo "delete old device (admin) or new tagged key: sudo $W apply --reauth; remove"
   } >&2
   exit 1
 }
 
-# Download the one-time auth key into a private temporary directory and strip
-# trailing newlines. The key is never printed or logged.
+# Fetch the one-time auth key directly from Parameter Store into a root-only
+# temporary directory, validate it, and strip CR/LF. The key is never printed
+# or logged; temp files are shredded on exit.
 fetch_auth_key() {
-  local attempt=1
   local temp_dir
+  local out_path
+  local err_path
   local raw_path
   local key_path
   local error
+  local parameter_type
+  local value_file
 
-  temp_dir="$(mktemp -d /run/opencode-tailscale.XXXXXX)"
+  temp_dir="$(mktemp -d /run/opencode-tailscale.XXXXXX)" || fail "cannot create temp dir"
   chmod 0700 "$temp_dir"
   DS+=("$temp_dir")
 
+  out_path="$temp_dir/out"
+  err_path="$temp_dir/err"
   raw_path="$temp_dir/r"
   key_path="$temp_dir/k"
+  : >"$out_path"
+  : >"$err_path"
   : >"$raw_path"
   : >"$key_path"
-  chmod 0600 "$raw_path" "$key_path"
-  FS+=("$raw_path" "$key_path")
+  chmod 0600 "$out_path" "$err_path" "$raw_path" "$key_path"
+  FS+=("$out_path" "$err_path" "$raw_path" "$key_path")
 
-  while :; do
-    error="$(aws s3api head-object --bucket "$B" --key "$K" --region "$R" 2>&1 >/dev/null)" && break
-    if grep -q '(404)' <<<"$error"; then
-      fail "missing; aws s3 cp tailscale-auth.key $U --region $R; sudo $W apply"
+  if ! aws ssm get-parameter --name "$K" --with-decryption --output json --region "$R" >"$out_path" 2>"$err_path"; then
+    error="$(cat "$err_path" 2>/dev/null || true)"
+    if grep -q 'ParameterNotFound' <<<"$error"; then
+      auth_fail "missing SSM Parameter Store auth key \"$K\" in $R; create it as a SecureString (for example: aws ssm put-parameter --name \"$K\" --type SecureString --value file://tailscale-auth.key --region $R), then run sudo $W apply"
     fi
-    if grep -Eiq 'AccessDenied|Access Denied|Forbidden|403' <<<"$error"; then
-      if [ "$attempt" -ge "$ATTEMPTS" ]; then
-        fail "aws lightsail set-resource-access-for-bucket --bucket-name $B --resource-name $I --access allow --region $R"
-      fi
-      sleep "$SLEEP_SECONDS"
-      attempt=$((attempt + 1))
-    else
-      fail "$error"
+    if grep -Eiq 'KMS|Decrypt|IncorrectKey|InvalidKey|KMSInvalidStateException' <<<"$error"; then
+      auth_fail "cannot decrypt SSM parameter \"$K\" in $R; ensure the instance role has ssm:GetParameter on the exact parameter ARN and can decrypt with the default aws/ssm key: $error"
     fi
-  done
-
-  aws s3 cp "$U" "$raw_path" --region "$R" >/dev/null 2>&1 || exit 1
-  tr -d '\r\n' <"$raw_path" >"$key_path"
-  KEY_FILE="$key_path"
-}
-
-# Remove only the bucket auth key object after successful enrollment and
-# verification. Never delete the setup script object.
-remove_auth_key_object() {
-  local error
-  if ! error="$(aws s3 rm "s3://$B/$K" --region "$R" 2>&1 >/dev/null)"; then
-    echo "warning: could not delete auth key object $U: $error; delete it manually" >&2
+    if grep -Eiq 'AccessDenied|Access Denied|Forbidden|403|Unauthorized|NotAuthorized' <<<"$error"; then
+      auth_fail "access denied reading SSM parameter \"$K\" in $R; ensure the instance role has ssm:GetParameter on the exact parameter ARN: $error"
+    fi
+    auth_fail "cannot read SSM auth key parameter \"$K\" in $R; check the instance role ssm:GetParameter permission and that the parameter exists: $error"
   fi
+
+  parameter_type="$(jq -r '.Parameter.Type // empty' "$out_path" 2>/dev/null || true)"
+  if [ -n "$parameter_type" ] && [ "$parameter_type" != "SecureString" ]; then
+    auth_fail "SSM parameter \"$K\" in $R is type $parameter_type, not SecureString; store the Tailscale auth key as a SecureString (for example: aws ssm put-parameter --name \"$K\" --overwrite --type SecureString --value file://tailscale-auth.key --region $R)"
+  fi
+
+  value_file="$temp_dir/value"
+  : >"$value_file"
+  chmod 0600 "$value_file"
+  FS+=("$value_file")
+  if ! jq -er '.Parameter.Value' "$out_path" >"$value_file" 2>/dev/null; then
+    auth_fail "SSM parameter \"$K\" in $R returned an unexpected response without Parameter.Value; store the Tailscale auth key as a SecureString"
+  fi
+  tr -d '\r\n' <"$value_file" >"$raw_path"
+  if [ ! -s "$raw_path" ]; then
+    auth_fail "SSM parameter \"$K\" in $R is empty; store the Tailscale auth key as a SecureString"
+  fi
+  tr -d '\r\n' <"$raw_path" >"$key_path"
+  if [ ! -s "$key_path" ]; then
+    auth_fail "SSM parameter \"$K\" in $R is empty after trimming CR/LF; store the Tailscale auth key as a SecureString"
+  fi
+  KEY_FILE="$key_path"
 }
 
 check_cert_domains() {
@@ -495,7 +511,7 @@ run_up() {
   tailscale up \
     --auth-key="file:${KEY_FILE}" \
     --hostname="${SHORT_NAME}" \
-    --advertise-tags="tag:opencode-lightsail" \
+    --advertise-tags="__TAILSCALE_NODE_TAG__" \
     --timeout=60s \
     "$@"
 }
@@ -503,7 +519,6 @@ run_up() {
 run_apply() {
   local reauth=0
   local force_reauth=""
-  local enrolled=0
   local backend_state
 
   [ "$#" -le 1 ] || fail usage
@@ -550,14 +565,10 @@ run_apply() {
     run_up $force_reauth || fail up
     wait_for 120 '.BackendState=="Running" and((.Self.DNSName//"")|length>0)' || fail timeout
     verify_node
-    enrolled=1
   fi
 
   check_cert_domains
   apply_serve
-  if [ "$enrolled" = 1 ]; then
-    remove_auth_key_object
-  fi
 }
 
 run_remove() {

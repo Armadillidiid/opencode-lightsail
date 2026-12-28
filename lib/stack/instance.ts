@@ -1,73 +1,241 @@
 /**
- * Stateless Lightsail instance and static IP. User data is rendered and
- * compressed at synthesis time; firewall rules are explicit inbound TCP rules
- * for publicPortsFor(exposure) (Caddy 22/80/443, Tailscale SSH 22 only); the
- * daily AutoSnapshot add-on runs at SNAPSHOT_TIME_OF_DAY.
- * The static IP (<instanceName>-ip) is attached to and depends on the instance
- * so the public address survives restarts and backs outputs and DNS.
+ * EC2 instance resources for Bazook in an existing public subnet: ED25519 key
+ * pair with CDK-managed SSM private key, IPv4-only security group, IAM role
+ * with SSM/S3/Parameter Store/asset read permissions, Ubuntu 24.04 via the
+ * regional Canonical public SSM parameter, 80 GiB encrypted gp3 root volume,
+ * IMDSv2, tiny CDK-asset user-data stub, and associated Elastic IP.
  */
-import { CfnInstance, CfnStaticIp } from "aws-cdk-lib/aws-lightsail";
-import type { Construct } from "constructs";
-import type { ResolvedConfig } from "../config/types.ts";
-import { compressUserData } from "../user-data/compress.ts";
-import { renderUserData } from "../user-data/render.ts";
+import { createHash } from "node:crypto";
+import { Stack, Tags } from "aws-cdk-lib";
 import {
+  BlockDeviceVolume,
+  CfnEIP,
+  CfnEIPAssociation,
+  EbsDeviceVolumeType,
+  HttpTokens,
+  Instance,
+  InstanceType,
+  KeyPair,
+  KeyPairFormat,
+  KeyPairType,
+  MachineImage,
+  OperatingSystemType,
+  Peer,
+  Port,
+  SecurityGroup,
+  SubnetType,
+  UserData,
+  Vpc,
+} from "aws-cdk-lib/aws-ec2";
+import {
+  ManagedPolicy,
+  PolicyStatement,
+  Role,
+  ServicePrincipal,
+} from "aws-cdk-lib/aws-iam";
+import { Asset } from "aws-cdk-lib/aws-s3-assets";
+import type { Construct } from "constructs";
+import { AMI_SSM_PARAMETER } from "../config/constants.ts";
+import type { ResolvedConfig } from "../config/types.ts";
+import { renderBootstrap, renderUserDataStub } from "../user-data/render.ts";
+import { stageBootstrapAsset } from "../user-data/staging.ts";
+import {
+  BACKUP_PREFIX,
+  KEY_PAIR_NAME_SUFFIX,
   publicPortsFor,
-  SNAPSHOT_TIME_OF_DAY,
+  ROOT_DEVICE_NAME,
+  ROOT_VOLUME_SIZE_GIB,
   stackTags,
 } from "./constants.ts";
+import type { ResolvedNetwork } from "./network.ts";
 import type { InstanceResources } from "./types.ts";
 
-const createInstance = (
-  scope: Construct,
-  config: ResolvedConfig,
-): CfnInstance =>
-  new CfnInstance(scope, "Instance", {
-    instanceName: config.instanceName,
-    blueprintId: config.blueprintId,
-    bundleId: config.bundleId,
-    availabilityZone: config.availabilityZone,
-    userData: compressUserData(renderUserData(config)),
-    addOns: [
-      {
-        addOnType: "AutoSnapshot",
-        autoSnapshotAddOnRequest: {
-          snapshotTimeOfDay: SNAPSHOT_TIME_OF_DAY,
-        },
-      },
-    ],
-    networking: {
-      ports: publicPortsFor(config.exposure).map((port) => ({
-        accessDirection: "inbound",
-        fromPort: port,
-        toPort: port,
-        protocol: "tcp",
-        cidrs: ["0.0.0.0/0"],
-        ipv6Cidrs: ["::/0"],
-      })),
-    },
-    tags: stackTags(),
+const parameterArn = (scope: Construct, parameterName: string): string =>
+  Stack.of(scope).formatArn({
+    service: "ssm",
+    resource: "parameter",
+    resourceName: parameterName.replace(/^\//, ""),
   });
 
-const createStaticIp = (
+const grantInstanceRoleAccess = (
   scope: Construct,
   config: ResolvedConfig,
-  instance: CfnInstance,
-): CfnStaticIp => {
-  const staticIp = new CfnStaticIp(scope, "StaticIp", {
-    staticIpName: `${config.instanceName}-ip`,
-    attachedTo: instance.instanceName,
+  bucketArn: string,
+  bootstrapAsset: Asset,
+): Role => {
+  const role = new Role(scope, "InstanceRole", {
+    assumedBy: new ServicePrincipal("ec2.amazonaws.com"),
+    description: `EC2 instance role for ${config.instanceName}`,
+    managedPolicies: [
+      ManagedPolicy.fromAwsManagedPolicyName("AmazonSSMManagedInstanceCore"),
+    ],
   });
-  staticIp.node.addDependency(instance);
-  return staticIp;
+
+  role.addToPolicy(
+    new PolicyStatement({
+      sid: "BackupBucketList",
+      actions: ["s3:ListBucket"],
+      resources: [bucketArn],
+      conditions: {
+        StringLike: { "s3:prefix": [`${BACKUP_PREFIX}*`] },
+      },
+    }),
+  );
+  role.addToPolicy(
+    new PolicyStatement({
+      sid: "BackupBucketObjects",
+      actions: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      resources: [`${bucketArn}/${BACKUP_PREFIX}*`],
+    }),
+  );
+  role.addToPolicy(
+    new PolicyStatement({
+      sid: "SecretsParameter",
+      actions: ["ssm:GetParameter", "ssm:PutParameter"],
+      resources: [parameterArn(scope, config.secretsParameterName)],
+    }),
+  );
+  if (config.exposure === "tailscale" && config.tailscale !== undefined) {
+    role.addToPolicy(
+      new PolicyStatement({
+        sid: "TailscaleAuthKeyParameter",
+        actions: ["ssm:GetParameter"],
+        resources: [parameterArn(scope, config.tailscale.authKeyParameterName)],
+      }),
+    );
+  }
+
+  role.addToPolicy(
+    new PolicyStatement({
+      sid: "BootstrapAssetRead",
+      actions: ["s3:GetObject"],
+      resources: [
+        bootstrapAsset.bucket.arnForObjects(bootstrapAsset.s3ObjectKey),
+      ],
+    }),
+  );
+  for (const tag of stackTags()) {
+    Tags.of(role).add(tag.key, tag.value);
+  }
+  Tags.of(role).add("Name", `${config.instanceName}-role`);
+  return role;
 };
 
-/** Builds the instance then its attached, dependent static IP. */
+const createKeyPair = (scope: Construct, config: ResolvedConfig): KeyPair => {
+  const keyPair = new KeyPair(scope, "KeyPair", {
+    keyPairName: `${config.instanceName}${KEY_PAIR_NAME_SUFFIX}`,
+    type: KeyPairType.ED25519,
+    format: KeyPairFormat.PEM,
+  });
+  // Public key only in the template; EC2 stores the private key in the CDK/SSM
+  // parameter at /ec2/keypair/<key-pair-id>.
+  return keyPair;
+};
+
+/** Builds instance-side resources and the associated Elastic IP. */
 export const createInstanceResources = (
   scope: Construct,
   config: ResolvedConfig,
+  network: ResolvedNetwork,
+  bucketArn: string,
 ): InstanceResources => {
-  const instance = createInstance(scope, config);
-  const staticIp = createStaticIp(scope, config, instance);
-  return { instance, staticIp };
+  const bootstrapScript = renderBootstrap(config);
+  const bootstrapPath = stageBootstrapAsset(bootstrapScript);
+  const bootstrapSha256 = createHash("sha256")
+    .update(bootstrapScript, "utf8")
+    .digest("hex");
+  const bootstrapAsset = new Asset(scope, "BootstrapAsset", {
+    path: bootstrapPath,
+  });
+
+  const keyPair = createKeyPair(scope, config);
+
+  const vpc = Vpc.fromVpcAttributes(scope, "ExistingVpc", {
+    vpcId: network.vpcId,
+    availabilityZones: [network.availabilityZone],
+    publicSubnetIds: [network.subnetId],
+  });
+
+  const securityGroup = new SecurityGroup(scope, "SecurityGroup", {
+    vpc,
+    description: "Bazook instance ingress (SSH and exposure ports)",
+    allowAllOutbound: true,
+    allowAllIpv6Outbound: false,
+  });
+  for (const port of publicPortsFor(config.exposure)) {
+    securityGroup.addIngressRule(
+      Peer.anyIpv4(),
+      Port.tcp(port),
+      `Allow TCP ${port} from IPv4`,
+    );
+  }
+  for (const tag of stackTags()) {
+    Tags.of(securityGroup).add(tag.key, tag.value);
+  }
+  Tags.of(securityGroup).add("Name", `${config.instanceName}-sg`);
+
+  const role = grantInstanceRoleAccess(
+    scope,
+    config,
+    bucketArn,
+    bootstrapAsset,
+  );
+
+  const userData = renderUserDataStub(config, {
+    bucket: bootstrapAsset.s3BucketName,
+    key: bootstrapAsset.s3ObjectKey,
+    sha256: bootstrapSha256,
+  });
+
+  const instance = new Instance(scope, "Instance", {
+    vpc,
+    vpcSubnets: { subnetType: SubnetType.PUBLIC },
+    availabilityZone: network.availabilityZone,
+    instanceType: new InstanceType(config.instanceType),
+    machineImage: MachineImage.fromSsmParameter(AMI_SSM_PARAMETER, {
+      os: OperatingSystemType.LINUX,
+      cachedInContext: true,
+    }),
+    keyPair,
+    securityGroup,
+    role,
+    blockDevices: [
+      {
+        deviceName: ROOT_DEVICE_NAME,
+        volume: BlockDeviceVolume.ebs(ROOT_VOLUME_SIZE_GIB, {
+          volumeType: EbsDeviceVolumeType.GP3,
+          encrypted: true,
+          deleteOnTermination: true,
+        }),
+      },
+    ],
+    propagateTagsToVolumeOnCreation: true,
+    httpTokens: HttpTokens.REQUIRED,
+    userData: UserData.custom(userData),
+    userDataCausesReplacement: true,
+  });
+
+  for (const tag of stackTags()) {
+    Tags.of(instance).add(tag.key, tag.value);
+  }
+  Tags.of(instance).add("Name", config.instanceName);
+
+  const eip = new CfnEIP(scope, "ElasticIp", {
+    domain: "vpc",
+    tags: [{ key: "Name", value: `${config.instanceName}-ip` }, ...stackTags()],
+  });
+  const eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
+    allocationId: eip.attrAllocationId,
+    instanceId: instance.instanceId,
+  });
+
+  return {
+    keyPair,
+    securityGroup,
+    role,
+    instance,
+    bootstrapAsset,
+    eip,
+    eipAssociation,
+  };
 };

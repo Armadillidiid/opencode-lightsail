@@ -6,10 +6,11 @@ import {
   EXPOSURE_MODES,
   HOSTED_ZONE_ID_PATTERN,
   HOSTNAME_PATTERN,
-  IMAGE_ID_PATTERN,
   INSTANCE_NAME_PATTERN,
+  INSTANCE_TYPE_PATTERN,
   MAX_BACKUP_RETENTION_DAYS,
   OPENCODE_VERSION_PATTERN,
+  SUBNET_ID_PATTERN,
   TAILSCALE_ACCESS_MODES,
   TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN,
   TAILSCALE_HOSTNAME_PATTERN,
@@ -43,22 +44,24 @@ const instanceNameSchema = z
   })
   .default(DEFAULTS.instanceName);
 
-const bundleIdSchema = z
-  .string({ error: stringError("bundleId") })
-  .regex(IMAGE_ID_PATTERN, {
-    error: invalidValue("bundleId", "must look like medium_3_0"),
+const instanceTypeSchema = z
+  .string({ error: stringError("instanceType") })
+  .regex(INSTANCE_TYPE_PATTERN, {
+    error: invalidValue(
+      "instanceType",
+      "must be a valid EC2 instance type like t3.medium",
+    ),
   })
-  .default(DEFAULTS.bundleId);
+  .default(DEFAULTS.instanceType);
 
-const blueprintIdSchema = z
-  .string({ error: stringError("blueprintId") })
-  .regex(IMAGE_ID_PATTERN, {
-    error: invalidValue("blueprintId", "must look like ubuntu_24_04"),
+const subnetIdSchema = z
+  .string({ error: stringError("subnetId") })
+  .regex(SUBNET_ID_PATTERN, {
+    error: invalidValue(
+      "subnetId",
+      "must be a subnet ID like subnet-0123456789abcdef0",
+    ),
   })
-  .default(DEFAULTS.blueprintId);
-
-const availabilityZoneSchema = z
-  .string({ error: stringError("availabilityZone") })
   .optional();
 
 const opencodeVersionSchema = z
@@ -191,9 +194,7 @@ const tailscaleAuthKeyParameterNameSchema = z
 export const configFields = {
   hostname: hostnameSchema,
   instanceName: instanceNameSchema,
-  bundleId: bundleIdSchema,
-  blueprintId: blueprintIdSchema,
-  availabilityZone: availabilityZoneSchema,
+  instanceType: instanceTypeSchema,
   opencodeVersion: opencodeVersionSchema,
   dnsMode: dnsModeSchema,
   hostedZoneId: hostedZoneIdSchema,
@@ -206,4 +207,5 @@ export const configFields = {
   tailscaleAccess: tailscaleAccessSchema,
   tailscaleHttpsPort: tailscaleHttpsPortSchema,
   tailscaleAuthKeyParameterName: tailscaleAuthKeyParameterNameSchema,
+  subnetId: subnetIdSchema,
 };

@@ -87,12 +87,28 @@ const stopChild = async (child: ChildProcess): Promise<void> => {
   }
 };
 
-const verifyHandoff = async (binPath: string): Promise<void> => {
+const hostedWebOrigin = "https://app.example.com";
+
+const waitForClose = (
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<"closed" | "timeout"> =>
+  Promise.race<"closed" | "timeout">([
+    new Promise<"closed">((resolve) =>
+      child.once("close", () => resolve("closed")),
+    ),
+    delay(timeoutMs).then(() => "timeout"),
+  ]);
+
+const verifyHandoff = async (
+  binPath: string,
+  expectedVersion: string,
+): Promise<void> => {
   const port = await getFreePort();
   const child = spawn(binPath, ["--yes"], {
     env: {
       ...process.env,
-      CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+      CONNECTOR_WEB_ORIGIN: hostedWebOrigin,
       PORT: String(port),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -132,7 +148,7 @@ const verifyHandoff = async (binPath: string): Promise<void> => {
     assert.ok(lines[0].startsWith("Connect URL: "));
     assert.ok(lines[1].startsWith("Manual token: "));
     const handoffUrl = new URL(lines[0].slice("Connect URL: ".length));
-    assert.equal(handoffUrl.origin, "https://app.example.com");
+    assert.equal(handoffUrl.origin, hostedWebOrigin);
     assert.equal(handoffUrl.pathname, "/connect");
     assert.equal(handoffUrl.search, "");
     const fragment = new URLSearchParams(handoffUrl.hash.slice(1));
@@ -144,14 +160,146 @@ const verifyHandoff = async (binPath: string): Promise<void> => {
     assert.ok(!stderr.includes(token), "token must not leak to stderr");
 
     // The listener is bound before the handoff is printed.
-    const response = await fetch(
-      "http://127.0.0.1:" + String(port) + "/health",
-      { signal: AbortSignal.timeout(5000) },
-    );
+    const baseUrl = "http://127.0.0.1:" + String(port);
+    const response = await fetch(baseUrl + "/health", {
+      signal: AbortSignal.timeout(5000),
+    });
     assert.equal(response.status, 200);
     assert.ok((await response.text()).includes('"status":"ok"'));
+
+    const connectorResponse = await fetch(baseUrl + "/connector", {
+      headers: {
+        authorization: "Bearer " + token,
+        origin: hostedWebOrigin,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(connectorResponse.status, 200);
+    assert.equal(
+      connectorResponse.headers.get("access-control-allow-origin"),
+      hostedWebOrigin,
+    );
+    assert.deepEqual(await connectorResponse.json(), {
+      name: "opencode-bazook",
+      version: expectedVersion,
+    });
+
+    const missingTokenResponse = await fetch(baseUrl + "/connector", {
+      headers: { origin: hostedWebOrigin },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(missingTokenResponse.status, 401);
+    const missingTokenBody = await missingTokenResponse.text();
+    assert.ok(
+      !missingTokenBody.includes(token),
+      "401 response must not echo the expected token",
+    );
+
+    const wrongToken = "wrong-handoff-token";
+    const wrongTokenResponse = await fetch(baseUrl + "/connector", {
+      headers: {
+        authorization: "Bearer " + wrongToken,
+        origin: hostedWebOrigin,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(wrongTokenResponse.status, 401);
+    const wrongTokenBody = await wrongTokenResponse.text();
+    assert.ok(
+      !wrongTokenBody.includes(token),
+      "401 response must not echo the expected token",
+    );
+    assert.ok(
+      !wrongTokenBody.includes(wrongToken),
+      "401 response must not echo the presented token",
+    );
+
+    const disallowedOrigin = "https://evil.example";
+    const forbiddenResponse = await fetch(baseUrl + "/connector", {
+      headers: {
+        authorization: "Bearer " + token,
+        origin: disallowedOrigin,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(forbiddenResponse.status, 403);
+    assert.equal(
+      forbiddenResponse.headers.get("access-control-allow-origin"),
+      null,
+    );
+    const forbiddenBody = await forbiddenResponse.text();
+    assert.ok(
+      !forbiddenBody.includes(token),
+      "403 response must not echo the expected token",
+    );
   } finally {
     await stopChild(child);
+  }
+};
+
+const verifyOccupiedPortFailure = async (binPath: string): Promise<void> => {
+  const occupied = createServer();
+  await new Promise<void>((resolve, reject) => {
+    occupied.once("error", reject);
+    occupied.listen(0, "127.0.0.1", () => resolve());
+  });
+  try {
+    const address = occupied.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("failed to bind an occupied loopback port");
+    }
+    const port = address.port;
+    const child = spawn(binPath, ["--yes"], {
+      env: {
+        ...process.env,
+        CONNECTOR_WEB_ORIGIN: hostedWebOrigin,
+        PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    try {
+      if ((await waitForClose(child, 15000)) === "timeout") {
+        throw new Error("timed out waiting for busy-port startup failure");
+      }
+      assert.notEqual(
+        child.exitCode,
+        0,
+        "busy port must fail with a non-zero exit code",
+      );
+      assert.equal(stdout, "", "busy port failure must not print a handoff");
+      assert.ok(stderr.includes("Failed to start Local connector:"));
+      assert.ok(stderr.includes("EADDRINUSE"));
+      assert.ok(!stderr.includes("Manual token:"));
+      assert.ok(!stderr.includes("Connect URL:"));
+      assert.ok(!stderr.includes("#token="));
+      assert.ok(
+        !/[A-Za-z0-9_-]{43}/.test(stderr),
+        "busy port failure must not print a token to stderr",
+      );
+    } finally {
+      await stopChild(child);
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      occupied.close((error) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
   }
 };
 
@@ -387,7 +535,8 @@ try {
     assert.equal(version.stderr, "");
     assert.equal(version.stdout, expectedVersion + "\n");
 
-    await verifyHandoff(binPath);
+    await verifyHandoff(binPath, expectedVersion);
+    await verifyOccupiedPortFailure(binPath);
     console.log("Packed bin smoke check passed.");
   }
 } finally {

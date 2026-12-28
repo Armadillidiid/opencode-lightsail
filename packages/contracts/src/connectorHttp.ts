@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { ConnectorAuth, ConnectorUnauthorized } from "./auth.ts";
+import { ConnectorSchemaError } from "./errors.ts";
 
 export const Health = Schema.Struct({
   status: Schema.Literal("ok"),
@@ -28,6 +29,7 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
 
 export const Api = HttpApi.make("connector")
   .add(SystemApi)
-  .add(ConnectorApiGroup);
+  .add(ConnectorApiGroup)
+  .middleware(ConnectorSchemaError);
 
 export const ConnectorApi = Api;

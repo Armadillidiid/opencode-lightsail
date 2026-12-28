@@ -86,6 +86,7 @@ export const describeConnectorFailure = (
       };
     case "ConnectorUnreachable":
     case "ConnectorTimeout":
+    case "ConnectorInvalidRequest":
     case "ConnectorProtocolError": {
       if (previous !== undefined) {
         return {
@@ -108,6 +109,7 @@ export const describeConnectorFailure = (
             state: { status: "unreachable", port, reason: "timeout" },
             clearCredentials: false,
           };
+        case "ConnectorInvalidRequest":
         case "ConnectorProtocolError":
           return {
             state: { status: "protocol-error", port },

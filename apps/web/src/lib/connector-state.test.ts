@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ConnectorForbidden,
+  ConnectorInvalidRequest,
   ConnectorProtocolError,
   ConnectorTimeout,
   ConnectorUnauthorized,
@@ -76,6 +77,21 @@ describe("describeConnectorFailure", () => {
     expect(
       describeConnectorFailure(
         new ConnectorProtocolError({ message: "Connector request failed" }),
+        48456,
+      ),
+    ).toEqual({
+      state: { status: "protocol-error", port: 48456 },
+      clearCredentials: false,
+    });
+  });
+
+  it("maps invalid request failures to protocol-error", () => {
+    expect(
+      describeConnectorFailure(
+        new ConnectorInvalidRequest({
+          message: "Expected a valid request body",
+          kind: "Payload",
+        }),
         48456,
       ),
     ).toEqual({

@@ -3,6 +3,7 @@ import { Duration, Effect, Redacted } from "effect";
 import {
   ConnectorForbidden,
   ConnectorHttp,
+  ConnectorInvalidRequest,
   ConnectorProtocolError,
   ConnectorTimeout,
   ConnectorUnauthorized,
@@ -43,6 +44,16 @@ const forbiddenResponse = () =>
       message: "Connector rejected the request",
     },
     403,
+  );
+
+const invalidRequestResponse = () =>
+  jsonResponse(
+    {
+      _tag: "ConnectorInvalidRequest",
+      message: "Expected a valid request body",
+      kind: "Payload",
+    },
+    400,
   );
 
 const makeFetch = (
@@ -390,6 +401,29 @@ it.effect("maps malformed JSON responses to ConnectorProtocolError", () => {
     const error = yield* Effect.flip(service.describe());
 
     assert.instanceOf(error, ConnectorProtocolError);
+    assertTokenNotLeaked(error, token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("preserves a typed 400 invalid request error", () => {
+  const mock = makeFetch(() => invalidRequestResponse());
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.describe());
+
+    assert.instanceOf(error, ConnectorInvalidRequest);
+    assert.strictEqual(error._tag, "ConnectorInvalidRequest");
+    assert.strictEqual(error.message, "Expected a valid request body");
+    assert.strictEqual(error.kind, "Payload");
+    assert.strictEqual(mock.requests.length, 1);
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(

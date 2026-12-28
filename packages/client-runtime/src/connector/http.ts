@@ -3,6 +3,7 @@ import {
   ConnectorAuth,
   ConnectorDescriptor,
   ConnectorForbidden,
+  ConnectorInvalidRequest,
   Health,
   ConnectorUnauthorized,
 } from "@opencode-bazook/contracts";
@@ -25,6 +26,7 @@ import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
 export {
   ConnectorForbidden,
+  ConnectorInvalidRequest,
   ConnectorUnauthorized,
 } from "@opencode-bazook/contracts";
 
@@ -57,6 +59,7 @@ export class ConnectorProtocolError extends Schema.TaggedError<ConnectorProtocol
 export type ConnectorClientError =
   | ConnectorUnauthorized
   | ConnectorForbidden
+  | ConnectorInvalidRequest
   | ConnectorUnreachable
   | ConnectorTimeout
   | ConnectorProtocolError;
@@ -73,6 +76,7 @@ const classifyError = (error: unknown): ConnectorClientError => {
   if (
     error instanceof ConnectorUnauthorized ||
     error instanceof ConnectorForbidden ||
+    error instanceof ConnectorInvalidRequest ||
     error instanceof ConnectorUnreachable ||
     error instanceof ConnectorTimeout ||
     error instanceof ConnectorProtocolError

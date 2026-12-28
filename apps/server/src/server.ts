@@ -11,6 +11,7 @@ import {
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
+import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -23,7 +24,7 @@ export const SystemLive = HttpApiBuilder.group(Api, "system", (handlers) =>
   handlers.handleAll({
     health: () => Effect.succeed({ status: "ok" as const }),
   }),
-);
+).pipe(Layer.provide(schemaErrorLayer));
 
 export const ConnectorHandlers = HttpApiBuilder.group(
   Api,
@@ -47,6 +48,7 @@ export const ConnectorHandlers = HttpApiBuilder.group(
 );
 
 export const ConnectorApiLive = ConnectorHandlers.pipe(
+  Layer.provide(schemaErrorLayer),
   Layer.provideMerge(ConnectorAuthLive),
 );
 
@@ -65,7 +67,11 @@ export const SecurityLive = Layer.unwrap(
   ),
 );
 
-export const AppLive = Layer.mergeAll(ApiLive, SecurityLive);
+export const AppLive = Layer.mergeAll(
+  ApiLive,
+  SecurityLive,
+  defectResponseLayer,
+);
 
 /** Serve the API on the already-resolved connector config. */
 export const makeServerLiveForToken = (

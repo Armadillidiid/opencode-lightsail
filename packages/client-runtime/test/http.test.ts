@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { Duration, Effect, Redacted } from "effect";
 import {
   ConnectorForbidden,
+  ConnectorHealth,
   ConnectorHttp,
   ConnectorHttpCache,
   ConnectorInvalidRequest,
@@ -9,6 +10,7 @@ import {
   ConnectorTimeout,
   ConnectorUnauthorized,
   ConnectorUnreachable,
+  layerConnectorHealth,
   layerConnectorHttp,
   layerConnectorHttpCache,
 } from "../src/index.ts";
@@ -548,3 +550,71 @@ it.effect(
     );
   },
 );
+
+it.effect(
+  "probes health without credentials, authorization headers, or trace headers",
+  () => {
+    const mock = makeFetch(() => jsonResponse({ status: "ok" }));
+    return Effect.gen(function* () {
+      const health = yield* ConnectorHealth;
+      const result = yield* health.probe({
+        baseUrl,
+        fetch: mock.fetch,
+      });
+
+      assert.deepStrictEqual(result, { status: "ok" });
+      assert.strictEqual(mock.requests.length, 1);
+      const request = mock.requests.at(0);
+      if (request === undefined) {
+        throw new Error("Expected a recorded request");
+      }
+      assert.include(request.url, "/health");
+      assert.isNull(request.authorization);
+      assert.strictEqual(request.credentials, "omit");
+      assert.isNull(request.b3 ?? null);
+      assert.isNull(request.traceparent ?? null);
+    }).pipe(Effect.provide(layerConnectorHealth));
+  },
+);
+
+it.effect("maps health transport failures to ConnectorUnreachable", () => {
+  const mock = makeFetch(() => Promise.reject(new TypeError("fetch failed")));
+  return Effect.gen(function* () {
+    const health = yield* ConnectorHealth;
+    const error = yield* Effect.flip(
+      health.probe({ baseUrl, fetch: mock.fetch }),
+    );
+
+    assert.instanceOf(error, ConnectorUnreachable);
+    assert.strictEqual(error.message, "Connector is unreachable");
+  }).pipe(Effect.provide(layerConnectorHealth));
+});
+
+it.live("maps stalled health probes to ConnectorTimeout", () => {
+  const mock = makeFetch(() => new Promise<Response>(() => {}));
+  return Effect.gen(function* () {
+    const health = yield* ConnectorHealth;
+    const error = yield* Effect.flip(
+      health.probe({
+        baseUrl,
+        fetch: mock.fetch,
+        timeout: Duration.millis(25),
+      }),
+    );
+
+    assert.instanceOf(error, ConnectorTimeout);
+    assert.strictEqual(error.message, "Connector request timed out");
+  }).pipe(Effect.provide(layerConnectorHealth));
+});
+
+it.effect("maps invalid health responses to ConnectorProtocolError", () => {
+  const mock = makeFetch(() => jsonResponse({ status: "degraded" }));
+  return Effect.gen(function* () {
+    const health = yield* ConnectorHealth;
+    const error = yield* Effect.flip(
+      health.probe({ baseUrl, fetch: mock.fetch }),
+    );
+
+    assert.instanceOf(error, ConnectorProtocolError);
+  }).pipe(Effect.provide(layerConnectorHealth));
+});

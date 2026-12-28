@@ -4,6 +4,7 @@ import {
   ConnectorForbidden,
   ConnectorInvalidRequest,
   ConnectorUnauthorized,
+  SystemApi,
   type ConnectorDescriptor,
   type Health,
 } from "@opencode-bazook/contracts";
@@ -197,12 +198,9 @@ const resolveBaseUrl = (baseUrl: string | URL): string => {
   return href.endsWith("/") ? href.slice(0, -1) : href;
 };
 
-const makeConnectorHttp = (
-  options: ConnectorHttpOptions,
-): Effect.Effect<ConnectorHttpShape> => {
-  const timeout = Duration.fromInputUnsafe(
-    options.timeout ?? DefaultConnectorTimeout,
-  );
+const makeFetchHttpClientLayer = (options: {
+  readonly fetch?: typeof globalThis.fetch;
+}) => {
   const requestInitLayer = Layer.succeed(FetchHttpClient.RequestInit, {
     credentials: "omit",
   });
@@ -212,33 +210,43 @@ const makeConnectorHttp = (
       ? Layer.empty
       : Layer.succeed(FetchHttpClient.Fetch, options.fetch),
   );
-  const httpClientLayer = FetchHttpClient.layer.pipe(
-    Layer.provide(fetchContextLayer),
+  return FetchHttpClient.layer.pipe(Layer.provide(fetchContextLayer));
+};
+
+const makeRun =
+  (timeout: Duration.Duration) =>
+  <A, E>(effect: Effect.Effect<A, E>) =>
+    effect.pipe(
+      // Effect's FetchHttpClient propagates trace context in `b3` and
+      // `traceparent` headers by default, which triggers a browser CORS
+      // preflight for headers the connector intentionally does not allow.
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      // Classify transport and contract failures before the timeout
+      // boundary so the timeout result is emitted directly as
+      // `ConnectorTimeout` instead of being reclassified.
+      Effect.catch((error) => Effect.fail(classifyError(error))),
+      // A single timeout bounds the whole request, including response
+      // headers and body decoding.
+      Effect.timeoutOrElse({
+        duration: timeout,
+        orElse: () => Effect.fail(timeoutError()),
+      }),
+    );
+
+const makeConnectorHttp = (
+  options: ConnectorHttpOptions,
+): Effect.Effect<ConnectorHttpShape> => {
+  const timeout = Duration.fromInputUnsafe(
+    options.timeout ?? DefaultConnectorTimeout,
   );
+  const httpClientLayer = makeFetchHttpClientLayer(options);
   const authLayer = layerConnectorAuth(options.token);
+  const run = makeRun(timeout);
 
   return Effect.gen(function* () {
     const client = yield* HttpApiClient.make(Api, {
       baseUrl: resolveBaseUrl(options.baseUrl),
     });
-
-    const run = <A, E>(effect: Effect.Effect<A, E>) =>
-      effect.pipe(
-        // Effect's FetchHttpClient propagates trace context in `b3` and
-        // `traceparent` headers by default, which triggers a browser CORS
-        // preflight for headers the connector intentionally does not allow.
-        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        // Classify transport and contract failures before the timeout
-        // boundary so the timeout result is emitted directly as
-        // `ConnectorTimeout` instead of being reclassified.
-        Effect.catch((error) => Effect.fail(classifyError(error))),
-        // A single timeout bounds the whole request, including response
-        // headers and body decoding.
-        Effect.timeoutOrElse({
-          duration: timeout,
-          orElse: () => Effect.fail(timeoutError()),
-        }),
-      );
 
     const describe: ConnectorHttpShape["describe"] = Effect.fn(
       "ConnectorHttp.describe",
@@ -257,6 +265,93 @@ export const layerConnectorHttp = (
 ): Layer.Layer<ConnectorHttp> =>
   Layer.effect(ConnectorHttp, makeConnectorHttp(options));
 
+export interface ConnectorHealthOptions {
+  readonly baseUrl: string | URL;
+  readonly timeout?: Duration.Input;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+export interface ConnectorHealthShape {
+  readonly probe: (
+    options: ConnectorHealthOptions,
+  ) => Effect.Effect<Health, ConnectorClientError>;
+}
+
+export class ConnectorHealth extends Context.Service<
+  ConnectorHealth,
+  ConnectorHealthShape
+>()("opencode-bazook/client-runtime/ConnectorHealth") {}
+
+interface ConnectorHealthProbe {
+  readonly probe: () => Effect.Effect<Health, ConnectorClientError>;
+}
+
+const makeConnectorHealthProbe = (
+  options: ConnectorHealthOptions,
+): Effect.Effect<ConnectorHealthProbe> => {
+  const timeout = Duration.fromInputUnsafe(
+    options.timeout ?? DefaultConnectorTimeout,
+  );
+  const httpClientLayer = makeFetchHttpClientLayer(options);
+  const run = makeRun(timeout);
+
+  return Effect.gen(function* () {
+    // The public health endpoint is in the system group, which has no
+    // client middleware. Building from that group keeps the probe free of
+    // credentials and Authorization headers.
+    const client = yield* HttpApiClient.fromGroup(SystemApi, {
+      baseUrl: resolveBaseUrl(options.baseUrl),
+    });
+
+    const probe: ConnectorHealthProbe["probe"] = Effect.fn(
+      "ConnectorHealth.probe",
+    )(() => run(client.health()));
+
+    return { probe };
+  }).pipe(Effect.provide(httpClientLayer));
+};
+
+interface CachedConnectorHealthProbe {
+  readonly baseUrl: string;
+  readonly timeoutMillis: number;
+  readonly fetch: typeof globalThis.fetch | undefined;
+  readonly probe: Effect.Effect<ConnectorHealthProbe>;
+}
+
+export const layerConnectorHealth: Layer.Layer<ConnectorHealth> = Layer.effect(
+  ConnectorHealth,
+  Effect.sync(() => {
+    let current: CachedConnectorHealthProbe | undefined;
+
+    const probe: ConnectorHealthShape["probe"] = Effect.fn(
+      "ConnectorHealth.probe",
+    )(function* (options: ConnectorHealthOptions) {
+      const baseUrl = resolveBaseUrl(options.baseUrl);
+      const timeout = timeoutMillis(options);
+      let entry = current;
+      if (
+        entry === undefined ||
+        entry.baseUrl !== baseUrl ||
+        entry.timeoutMillis !== timeout ||
+        entry.fetch !== options.fetch
+      ) {
+        const cached = yield* Effect.cached(makeConnectorHealthProbe(options));
+        entry = {
+          baseUrl,
+          timeoutMillis: timeout,
+          fetch: options.fetch,
+          probe: cached,
+        };
+        current = entry;
+      }
+      const client = yield* entry.probe;
+      return yield* client.probe();
+    });
+
+    return { probe };
+  }),
+);
+
 interface CachedConnectorHttp {
   readonly baseUrl: string;
   readonly token: Redacted.Redacted<string>;
@@ -265,8 +360,9 @@ interface CachedConnectorHttp {
   readonly client: Effect.Effect<ConnectorHttpShape>;
 }
 
-const timeoutMillis = (options: ConnectorHttpOptions): number =>
-  Duration.toMillis(options.timeout ?? DefaultConnectorTimeout);
+const timeoutMillis = (options: {
+  readonly timeout?: Duration.Input;
+}): number => Duration.toMillis(options.timeout ?? DefaultConnectorTimeout);
 
 const sameHttpOptions = (
   cached: CachedConnectorHttp,

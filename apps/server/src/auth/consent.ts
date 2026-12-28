@@ -1,3 +1,10 @@
+/**
+ * Terminal I/O boundary for CLI consent and status output. This module is the
+ * intentional Promise/Node-stream adapter for @clack/prompts and node:readline,
+ * which own stdin/stderr directly; keep this file isolated from Effect server
+ * services and layers. The CLI bridges these functions into its Effect program
+ * once, at the terminal boundary.
+ */
 import * as p from "@clack/prompts";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -30,7 +37,8 @@ export interface PromptConfirmOptions {
 /**
  * Ask for explicit consent on a non-interactive stream (pipe, redirect, or
  * non-TTY). Anything other than an explicit yes line declines, including an
- * empty answer, EOF, or closed input.
+ * empty answer, EOF, or closed input. This Promise adapter and its Node stream
+ * writes stay confined to the terminal boundary.
  */
 export const promptConfirm = ({
   input,

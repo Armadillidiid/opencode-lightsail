@@ -18,6 +18,10 @@ The repository is a pnpm workspace with the root package `opencode-bazook` as or
 
 Run CDK commands from the repository root with `pnpm --filter @opencode-bazook/infra run <script>`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live in the infrastructure package.
 
+### Local connector CLI boundary
+
+The Local connector CLI runs one Effect program for config resolution, consent gating, server startup, handoff output, and optional browser launch. Browser launch uses the Effect `ChildProcessSpawner` platform service, and server lifecycle readiness is bridged through typed Effect callbacks. Terminal interaction is the intentional boundary: `apps/server/src/auth/consent.ts` wraps `@clack/prompts` and `node:readline` in Promises and writes injected Node streams because those interactive libraries own stdin/stderr directly. That module is consumed only by the CLI entry layer, never by Effect server services or layers; the top-level `runCli` and Node runtime adapters are the only bridges back to process APIs.
+
 ## Deployment shape
 
 The CDK account comes from `CDK_DEFAULT_ACCOUNT` and is required. The region comes from `CDK_DEFAULT_REGION` and defaults to `eu-west-2`. `exposure` defaults to `caddy`. OpenCode binds only to `127.0.0.1:49374` in both modes.

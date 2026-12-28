@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { decodeConnectorFragment } from "@opencode-bazook/contracts";
-import { Redacted, Result } from "effect";
+import { Effect, Redacted, Result } from "effect";
 import { PassThrough, Writable } from "node:stream";
 import {
   clackIntroTitle,
@@ -45,13 +45,15 @@ const makeDeps = (overrides: Partial<CliDeps> = {}) => {
       PORT: "51000",
       CONNECTOR_WEB_ORIGIN: "https://app.example.com",
     },
-    confirm: async () => true,
-    openUrl: async (url) => {
-      opened.push(url);
-    },
-    startServer: async (options) => {
-      started.push(options);
-    },
+    confirm: () => Effect.succeed(true),
+    openUrl: (url) =>
+      Effect.sync(() => {
+        opened.push(url);
+      }),
+    startServer: (options) =>
+      Effect.sync(() => {
+        started.push(options);
+      }),
     generateToken: () => {
       tokenCalls += 1;
       return Redacted.make(testToken);
@@ -71,7 +73,8 @@ const makeDeps = (overrides: Partial<CliDeps> = {}) => {
 const makeInteractiveClackDeps = (outcome: boolean | symbol) =>
   makeDeps({
     interactive: true,
-    confirm: (options) => promptClackConfirm(options, async () => outcome),
+    confirm: (options) =>
+      Effect.promise(() => promptClackConfirm(options, async () => outcome)),
   });
 
 const askPrompt = async (answer: string | undefined): Promise<boolean> => {
@@ -173,10 +176,11 @@ describe("runCli", () => {
   it("requires consent and starts only after accept", async () => {
     let confirmCalls = 0;
     const harness = makeDeps({
-      confirm: async () => {
-        confirmCalls += 1;
-        return true;
-      },
+      confirm: () =>
+        Effect.sync(() => {
+          confirmCalls += 1;
+          return true;
+        }),
     });
 
     const exitCode = await runCli([], harness.deps);
@@ -219,10 +223,11 @@ describe("runCli", () => {
       release = resolve;
     });
     const harness = makeDeps({
-      startServer: async () => {
-        markStarted();
-        await ready;
-      },
+      startServer: () =>
+        Effect.promise(async () => {
+          markStarted();
+          await ready;
+        }),
     });
 
     const running = runCli(["--yes"], harness.deps);
@@ -236,9 +241,7 @@ describe("runCli", () => {
 
   it("fails without handoff or browser open when server startup fails", async () => {
     const harness = makeDeps({
-      startServer: async () => {
-        throw new Error("address already in use");
-      },
+      startServer: () => Effect.fail(new Error("address already in use")),
     });
 
     const exitCode = await runCli(["--yes", "--open"], harness.deps);
@@ -254,7 +257,7 @@ describe("runCli", () => {
   });
 
   it("declines cleanly without token generation, listener, or stdout", async () => {
-    const harness = makeDeps({ confirm: async () => false });
+    const harness = makeDeps({ confirm: () => Effect.succeed(false) });
 
     const exitCode = await runCli([], harness.deps);
 
@@ -284,11 +287,13 @@ describe("runCli", () => {
     const harness = makeDeps({
       interactive: true,
       confirm: (options) =>
-        promptClackConfirm(options, async (prompt) => {
-          seenInitialValue = prompt.initialValue;
-          seenOutput = prompt.output;
-          return true;
-        }),
+        Effect.promise(() =>
+          promptClackConfirm(options, async (prompt) => {
+            seenInitialValue = prompt.initialValue;
+            seenOutput = prompt.output;
+            return true;
+          }),
+        ),
     });
 
     const exitCode = await runCli([], harness.deps);
@@ -337,9 +342,8 @@ describe("runCli", () => {
   it("--yes skips the interactive clack prompt but still warns on stderr", async () => {
     const harness = makeDeps({
       interactive: true,
-      confirm: async () => {
-        throw new Error("confirm must not be called with --yes");
-      },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called with --yes")),
     });
 
     const exitCode = await runCli(["--yes"], harness.deps);
@@ -395,9 +399,8 @@ describe("runCli", () => {
 
   it("--yes bypasses the prompt explicitly", async () => {
     const harness = makeDeps({
-      confirm: async () => {
-        throw new Error("confirm must not be called with --yes");
-      },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called with --yes")),
     });
 
     const exitCode = await runCli(["--yes"], harness.deps);
@@ -440,9 +443,7 @@ describe("runCli", () => {
 
   it("warns and continues when opening the browser fails", async () => {
     const harness = makeDeps({
-      openUrl: async () => {
-        throw new Error("no opener");
-      },
+      openUrl: () => Effect.fail(new Error("no opener")),
     });
 
     const exitCode = await runCli(["--yes", "--open"], harness.deps);
@@ -456,9 +457,8 @@ describe("runCli", () => {
   it("fails fast on invalid PORT with the existing error message", async () => {
     const harness = makeDeps({
       env: { PORT: "abc" },
-      confirm: async () => {
-        throw new Error("confirm must not be called for invalid config");
-      },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for invalid config")),
     });
 
     const exitCode = await runCli(["--yes"], harness.deps);

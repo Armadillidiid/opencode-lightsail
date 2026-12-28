@@ -38,7 +38,12 @@ export type ParsedCliArgs =
 export const cliUsage =
   "Usage: opencode-bazook-connector [--yes] [--open]\n" +
   "  --yes   Skip the interactive consent confirmation (explicit bypass only)\n" +
-  "  --open  Open the bare hosted frontend origin in the default browser (never includes the token)\n";
+  "  --open  Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
+  "Environment:\n" +
+  "  CONNECTOR_WEB_ORIGIN  Exact hosted frontend origin for the Origin allowlist and handoff URL\n" +
+  "                        (default: http://localhost:3000; no path, query, fragment, credentials, or wildcard)\n" +
+  "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n" +
+  "Dev origins http://localhost:3000 and http://127.0.0.1:3000 are always allowed.\n";
 
 /**
  * Parse CLI flags. Only --yes and --open are supported; unknown arguments fail

@@ -165,6 +165,23 @@ OPENCODE_PASSWORD='<password>' opencode --server <OpenCodeUrl>
 
 See [connect and inspect](docs/runbook.md#connect-and-inspect) and the [OpenCode web docs](https://opencode.ai/docs/cli/web/).
 
+## Local connector
+
+The Local connector CLI runs on the operator's computer and lets the hosted frontend call local infrastructure operations:
+
+```bash
+opencode-bazook-connector [--yes] [--open]
+```
+
+It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. Startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout. `--open` opens the bare hosted frontend origin without the token.
+
+| Setting                | Default                 | Purpose                                                                                                                                                                          |
+| ---------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_WEB_ORIGIN` | `http://localhost:3000` | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard. |
+| `PORT`                 | `48456`                 | Loopback connector port, an integer from `1` to `65535`.                                                                                                                         |
+
+The fixed local development origins `http://localhost:3000` and `http://127.0.0.1:3000` are always allowed in addition to `CONNECTOR_WEB_ORIGIN`; they are explicit dev defaults, not arbitrary localhost ports. Set `CONNECTOR_WEB_ORIGIN` to the hosted frontend origin for non-default deployments. Invalid configuration fails startup with a `ConfigError`. See [Local connector CLI](docs/runbook.md#local-connector-cli) for details.
+
 ## Update OpenCode
 
 ```bash

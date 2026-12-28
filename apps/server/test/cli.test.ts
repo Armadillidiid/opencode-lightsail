@@ -12,6 +12,7 @@ import {
 } from "../src/auth/consent.ts";
 import {
   buildHandoffUrl,
+  cliUsage,
   parseCliArgs,
   runCli,
   type CliDeps,
@@ -115,6 +116,14 @@ describe("CLI argument parsing", () => {
       assert.include(parsed.error, "Unknown argument: --host");
       assert.include(parsed.error, "Usage:");
     }
+  });
+
+  it("documents the configured web origin and dev defaults in usage", () => {
+    assert.include(cliUsage, "CONNECTOR_WEB_ORIGIN");
+    assert.include(cliUsage, "http://localhost:3000");
+    assert.include(cliUsage, "http://127.0.0.1:3000");
+    assert.include(cliUsage, "PORT");
+    assert.include(cliUsage, "48456");
   });
 });
 

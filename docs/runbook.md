@@ -8,6 +8,17 @@ The repository root is a pnpm workspace orchestrator (`opencode-bazook`). Worksp
 
 Run CDK commands through the package filter: `pnpm --filter @opencode-bazook/infra run <script>` for `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live under `packages/infra/`.
 
+## Local connector CLI
+
+Run the Local connector on the operator's computer with `opencode-bazook-connector [--yes] [--open]`, or from the workspace with `pnpm --filter @opencode-bazook/server run dev`. It binds only to loopback `127.0.0.1`, warns about browser access to local operations, and requires confirmation unless you pass `--yes`. Startup prints the handoff URL and manual token to stdout; `--open` opens the bare hosted frontend origin without the token. Unknown arguments print usage and exit with status 2.
+
+| Variable               | Default                 | Purpose                                                                                                                                                                          |
+| ---------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_WEB_ORIGIN` | `http://localhost:3000` | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard. |
+| `PORT`                 | `48456`                 | Loopback connector port, an integer from `1` to `65535`.                                                                                                                         |
+
+The Local connector also allows the fixed local development origins `http://localhost:3000` and `http://127.0.0.1:3000`. These are explicit dev defaults, not arbitrary localhost ports. Set `CONNECTOR_WEB_ORIGIN` to the hosted frontend origin for production or any non-default deployment. Invalid `CONNECTOR_WEB_ORIGIN` or `PORT` values fail startup with a `ConfigError` instead of falling back.
+
 ## Before you deploy
 
 - Use Node.js 24 and pnpm 11.

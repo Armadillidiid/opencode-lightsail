@@ -38,7 +38,7 @@ export type ParsedCliArgs =
 export const cliUsage =
   "Usage: opencode-bazook-connector [--yes] [--open]\n" +
   "  --yes   Skip the interactive consent confirmation (explicit bypass only)\n" +
-  "  --open  Open the bare hosted web origin in the default browser (never includes the token)\n";
+  "  --open  Open the bare hosted frontend origin in the default browser (never includes the token)\n";
 
 /**
  * Parse CLI flags. Only --yes and --open are supported; unknown arguments fail

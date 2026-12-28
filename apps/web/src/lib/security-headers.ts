@@ -1,5 +1,5 @@
 /**
- * Canonical CSP and security headers for the hosted web app.
+ * Canonical CSP and security headers for the hosted frontend.
  *
  * - Development/preview: applied by `vite.config.ts` through Vite's
  *   `server.headers` and `preview.headers` options.

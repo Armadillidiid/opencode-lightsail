@@ -14,7 +14,7 @@ export const Host = ConnectorHost;
 /** Default Local connector port when PORT is unset. */
 export const DefaultPort = DefaultConnectorPort;
 
-/** Environment variable naming the hosted web origin (also used for the CLI connect URL). */
+/** Environment variable naming the hosted frontend origin (also used for the CLI connect URL). */
 export const WebOriginEnvName = "CONNECTOR_WEB_ORIGIN";
 
 /** Normalize process.env for ConfigProvider.fromEnv while keeping empty strings. */

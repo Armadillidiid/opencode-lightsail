@@ -15,7 +15,7 @@ import type { Readable, Writable } from "node:stream";
  */
 export const consentWarning = (webOrigin: string): string =>
   [
-    "WARNING: The Local connector lets the hosted web frontend (" +
+    "WARNING: The Local connector lets the hosted frontend (" +
       webOrigin +
       ") invoke Local connector operations using this process's credentials and permissions, including future AWS proxy calls.",
     "Only continue if you trust that origin and intend to grant this browser access.",

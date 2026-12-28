@@ -122,6 +122,7 @@ describe("Consent prompt", () => {
   it("warns about access with this process's credentials", () => {
     const warning = consentWarning("https://app.example.com");
     assert.include(warning, "WARNING");
+    assert.include(warning, "hosted frontend");
     assert.include(warning, "https://app.example.com");
     assert.include(warning, "credentials");
     assert.include(warning, "permissions");

@@ -6,7 +6,7 @@ export const ConnectorHost = "127.0.0.1";
 /** Default Local connector port when PORT is unset. */
 export const DefaultConnectorPort = 48456;
 
-/** Default hosted web origin for local development when CONNECTOR_WEB_ORIGIN is unset. */
+/** Default hosted frontend origin for local development when CONNECTOR_WEB_ORIGIN is unset. */
 export const DefaultWebOrigin = "http://localhost:3000";
 
 /**

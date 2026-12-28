@@ -34,7 +34,7 @@ export function ConnectorConnectPage() {
         <p className="text-sm text-muted-foreground">OpenCode Bazook</p>
         <h1 className="mt-1 text-3xl font-bold">Connect Local connector</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          The hosted web app connects directly to the Local connector on{" "}
+          The hosted frontend connects directly to the Local connector on{" "}
           {ConnectorHost}. This page validates the token with the protected
           describe endpoint.
         </p>
@@ -90,8 +90,8 @@ export function ConnectorConnectPage() {
         <AlertTitle>Browser requirement</AlertTitle>
         <AlertDescription>
           Chrome and Edge can call the loopback HTTP connector at{" "}
-          {ConnectorOrigin} from an HTTPS hosted page. Safari and Brave may
-          block HTTPS-to-loopback HTTP requests, and an HTTPS/TLS connector
+          {ConnectorOrigin} from an HTTPS hosted frontend page. Safari and Brave
+          may block HTTPS-to-loopback HTTP requests, and an HTTPS/TLS connector
           fallback is not available yet.
         </AlertDescription>
       </Alert>
@@ -99,8 +99,8 @@ export function ConnectorConnectPage() {
       <div className="flex items-center justify-between gap-4 text-xs text-muted-foreground">
         <p>
           The token stays in memory and this tab&apos;s sessionStorage only. It
-          is never sent to the hosted server and never persisted across browser
-          sessions.
+          is never sent to the hosted frontend server and never persisted across
+          browser sessions.
         </p>
         <Link to="/" className="shrink-0 underline underline-offset-4">
           Home

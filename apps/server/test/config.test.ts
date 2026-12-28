@@ -60,7 +60,7 @@ describe("Connector config", () => {
     }),
   );
 
-  it.effect("defaults the hosted web origin to the local dev origin", () =>
+  it.effect("defaults the hosted frontend origin to the local dev origin", () =>
     Effect.gen(function* () {
       const origin = yield* parseWebOrigin({});
 
@@ -68,7 +68,7 @@ describe("Connector config", () => {
     }),
   );
 
-  it.effect("accepts and normalizes a configured hosted web origin", () =>
+  it.effect("accepts and normalizes a configured hosted frontend origin", () =>
     Effect.gen(function* () {
       const origin = yield* parseWebOrigin({
         [WebOriginEnvName]: "https://App.Example.com/",
@@ -91,22 +91,24 @@ describe("Connector config", () => {
       }),
   );
 
-  it.effect("combines configured hosted origin with explicit dev origins", () =>
-    Effect.gen(function* () {
-      const config = yield* loadConfig({
-        PORT: "51000",
-        [WebOriginEnvName]: "https://app.example.com/",
-      });
+  it.effect(
+    "combines configured hosted frontend origin with explicit dev origins",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* loadConfig({
+          PORT: "51000",
+          [WebOriginEnvName]: "https://app.example.com/",
+        });
 
-      assert.strictEqual(config.host, "127.0.0.1");
-      assert.strictEqual(config.port, 51000);
-      assert.strictEqual(config.webOrigin, "https://app.example.com");
-      assert.deepStrictEqual(config.allowedOrigins, [
-        "https://app.example.com",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-      ]);
-    }),
+        assert.strictEqual(config.host, "127.0.0.1");
+        assert.strictEqual(config.port, 51000);
+        assert.strictEqual(config.webOrigin, "https://app.example.com");
+        assert.deepStrictEqual(config.allowedOrigins, [
+          "https://app.example.com",
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+        ]);
+      }),
   );
 
   it.effect("deduplicates default local dev origin in the allowlist", () =>

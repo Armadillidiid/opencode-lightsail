@@ -124,7 +124,7 @@ const statusPresentations = {
     badgeVariant: "destructive",
     title: "Unexpected connector response",
     description:
-      "The Local connector returned a response this app could not understand. Check that the connector and web app versions match, then retry.",
+      "The Local connector returned a response the hosted frontend could not understand. Check that the connector and hosted frontend versions match, then retry.",
     actions: [
       { kind: "retry", label: "Retry", variant: "default" },
       { kind: "disconnect", label: "Disconnect", variant: "outline" },

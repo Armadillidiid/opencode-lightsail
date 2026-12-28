@@ -327,6 +327,36 @@ try {
   assert.equal(unknownArg.stdout, "");
   assert.ok(unknownArg.stderr.includes("Unknown argument: --bogus"));
 
+  const help = spawnSync(binPath, ["--help"], {
+    encoding: "utf8",
+    env: { ...process.env, PORT: "not-a-port" },
+    timeout: 15000,
+  });
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, "");
+  assert.ok(help.stdout.includes("Usage: opencode-bazook-connector"));
+  assert.ok(help.stdout.includes("--yes"));
+  assert.ok(help.stdout.includes("--open"));
+  assert.ok(help.stdout.includes("--help"));
+  assert.ok(help.stdout.includes("--version"));
+
+  const serverPackage = parsePackedPackage(
+    readFileSync(join(packageRoot, "package.json"), "utf8"),
+  );
+  const expectedVersion = readStringField(serverPackage, "version");
+  assert.ok(
+    expectedVersion !== undefined && expectedVersion.length > 0,
+    "server package.json must declare a version",
+  );
+  const version = spawnSync(binPath, ["--version"], {
+    encoding: "utf8",
+    env: { ...process.env, PORT: "not-a-port" },
+    timeout: 15000,
+  });
+  assert.equal(version.status, 0);
+  assert.equal(version.stderr, "");
+  assert.equal(version.stdout, expectedVersion + "\n");
+
   await verifyHandoff(binPath);
   console.log("Packed bin smoke check passed.");
 } finally {

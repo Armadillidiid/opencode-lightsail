@@ -172,10 +172,10 @@ See [connect and inspect](docs/runbook.md#connect-and-inspect) and the [OpenCode
 The Local connector CLI runs on the operator's computer and lets the hosted frontend call local infrastructure operations:
 
 ```bash
-opencode-bazook-connector [--yes] [--open]
+opencode-bazook-connector [--yes] [--open] [--help] [--version]
 ```
 
-It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. After the listener binds, startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout; bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token.
+It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. After the listener binds, startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout; bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent.
 
 | Setting                 | Default                                                   | Purpose                                                                                                                                                                                                             |
 | ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

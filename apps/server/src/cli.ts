@@ -24,6 +24,7 @@ import {
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
 import { makeServerLiveForToken } from "./server.ts";
+import { ConnectorVersion } from "./version.ts";
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -31,6 +32,8 @@ const errorMessage = (error: unknown): string =>
 export interface CliOptions {
   readonly yes: boolean;
   readonly open: boolean;
+  readonly help: boolean;
+  readonly version: boolean;
 }
 
 export type ParsedCliArgs =
@@ -38,9 +41,11 @@ export type ParsedCliArgs =
   | { readonly ok: false; readonly error: string };
 
 export const cliUsage =
-  "Usage: opencode-bazook-connector [--yes] [--open]\n" +
-  "  --yes   Skip the interactive consent confirmation (explicit bypass only)\n" +
-  "  --open  Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
+  "Usage: opencode-bazook-connector [--yes] [--open] [--help] [--version]\n" +
+  "  --yes      Skip the interactive consent confirmation (explicit bypass only)\n" +
+  "  --open     Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
+  "  --help     Print this usage information and exit\n" +
+  "  --version  Print the connector version and exit\n" +
   "Environment:\n" +
   "  CONNECTOR_WEB_ORIGIN  Exact hosted frontend origin for the Origin allowlist and handoff URL\n" +
   "                        (default: http://localhost:3000; no path, query, fragment, credentials, or wildcard)\n" +
@@ -50,18 +55,24 @@ export const cliUsage =
   "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n";
 
 /**
- * Parse CLI flags. Only --yes and --open are supported; unknown arguments fail
- * clearly instead of being silently ignored.
+ * Parse CLI flags. Only --yes, --open, --help, and --version are supported;
+ * unknown arguments fail clearly instead of being silently ignored.
  */
 export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
   let yes = false;
   let open = false;
+  let help = false;
+  let version = false;
 
   for (const arg of argv) {
     if (arg === "--yes") {
       yes = true;
     } else if (arg === "--open") {
       open = true;
+    } else if (arg === "--help") {
+      help = true;
+    } else if (arg === "--version") {
+      version = true;
     } else {
       return {
         ok: false,
@@ -70,7 +81,7 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
     }
   }
 
-  return { ok: true, options: { yes, open } };
+  return { ok: true, options: { yes, open, help, version } };
 };
 
 /**
@@ -258,6 +269,14 @@ export const runCliProgram = Effect.fn("runCli")(function* (
   if (!parsed.ok) {
     yield* writeTo(stderr, parsed.error);
     return 2;
+  }
+  if (parsed.options.help) {
+    yield* writeTo(stdout, cliUsage);
+    return 0;
+  }
+  if (parsed.options.version) {
+    yield* writeTo(stdout, ConnectorVersion + "\n");
+    return 0;
   }
 
   const configResult = yield* Effect.result(loadConnectorConfig(env));

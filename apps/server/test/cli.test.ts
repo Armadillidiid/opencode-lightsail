@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { decodeConnectorFragment } from "@opencode-bazook/contracts";
 import { Effect, Redacted, Result } from "effect";
+import packageJson from "../package.json" with { type: "json" };
 import { createServer, type Server } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import {
@@ -122,17 +123,24 @@ const askPrompt = async (answer: string | undefined): Promise<boolean> => {
 };
 
 describe("CLI argument parsing", () => {
-  it("defaults to no bypass and no auto-open", () => {
+  it("defaults to no bypass, no auto-open, and no info flags", () => {
     assert.deepStrictEqual(parseCliArgs([]), {
       ok: true,
-      options: { yes: false, open: false },
+      options: { yes: false, open: false, help: false, version: false },
     });
   });
 
   it("parses --yes and --open in any order", () => {
     assert.deepStrictEqual(parseCliArgs(["--open", "--yes"]), {
       ok: true,
-      options: { yes: true, open: true },
+      options: { yes: true, open: true, help: false, version: false },
+    });
+  });
+
+  it("parses --help and --version", () => {
+    assert.deepStrictEqual(parseCliArgs(["--version", "--help"]), {
+      ok: true,
+      options: { yes: false, open: false, help: true, version: true },
     });
   });
 
@@ -145,7 +153,12 @@ describe("CLI argument parsing", () => {
     }
   });
 
-  it("documents configured web and dev origins in usage", () => {
+  it("documents flags and configured origins in usage", () => {
+    assert.include(cliUsage, "Usage: opencode-bazook-connector");
+    assert.include(cliUsage, "--yes");
+    assert.include(cliUsage, "--open");
+    assert.include(cliUsage, "--help");
+    assert.include(cliUsage, "--version");
     assert.include(cliUsage, "CONNECTOR_WEB_ORIGIN");
     assert.include(cliUsage, "CONNECTOR_DEV_ORIGINS");
     assert.include(cliUsage, "http://localhost:3000");
@@ -211,6 +224,50 @@ describe("Handoff formatting", () => {
 });
 
 describe("runCli", () => {
+  it("prints usage to stdout and exits 0 for --help without side effects", async () => {
+    const harness = makeDeps({
+      env: { PORT: "abc" },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for --help")),
+    });
+
+    const exitCode = await runCli(["--help"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.stdout.text(), cliUsage);
+    assert.strictEqual(harness.stderr.text(), "");
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.deepStrictEqual(harness.opened, []);
+  });
+
+  it("prints the package version to stdout and exits 0 for --version", async () => {
+    const harness = makeDeps({
+      env: { PORT: "abc" },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for --version")),
+    });
+
+    const exitCode = await runCli(["--version"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.stdout.text(), packageJson.version + "\n");
+    assert.strictEqual(harness.stderr.text(), "");
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.deepStrictEqual(harness.opened, []);
+  });
+
+  it("still rejects unknown arguments alongside --help", async () => {
+    const harness = makeDeps();
+
+    const exitCode = await runCli(["--help", "--bogus"], harness.deps);
+
+    assert.strictEqual(exitCode, 2);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "Unknown argument: --bogus");
+  });
+
   it("requires consent and starts only after accept", async () => {
     let confirmCalls = 0;
     const harness = makeDeps({

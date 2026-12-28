@@ -8,6 +8,7 @@ import {
   ConnectorDescriptor,
   ConnectorPrincipal,
 } from "@opencode-bazook/contracts";
+import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
@@ -19,7 +20,7 @@ import {
 } from "./http/security.ts";
 
 export const ConnectorName = "opencode-bazook";
-export const ConnectorVersion = "0.1.0";
+export { ConnectorVersion };
 
 export const SystemLive = HttpApiBuilder.group(Api, "system", (handlers) =>
   handlers.handleAll({

@@ -36,6 +36,8 @@ packages/
   infra/           @opencode-bazook/infra (CDK app, deployment assets, offline render script)
 ```
 
+Dependency direction: `packages/contracts` ← `packages/client-runtime` ← `apps/web`, and `packages/contracts` → `apps/server` (bundled into the published artifact). `packages/contracts` imports only `effect` and local modules; `packages/client-runtime` imports only `effect`, `@opencode-bazook/contracts`, and local modules; `apps/web` never imports `apps/server`; and `apps/server` never imports `apps/web` or `packages/client-runtime`. `packages/contracts/test/import-boundaries.test.ts` enforces both the source imports and workspace package manifests.
+
 Run CDK commands through the infrastructure package:
 
 ```bash

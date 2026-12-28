@@ -16,6 +16,8 @@ The repository is a pnpm workspace with the root package `opencode-bazook` as or
 - `packages/contracts` (`@opencode-bazook/contracts`): shared Local connector contracts, credential schemas, and fragment encoding/decoding helpers.
 - `packages/client-runtime` (`@opencode-bazook/client-runtime`): shared browser-side Local connector runtime and transport primitives used by `apps/web`.
 
+Dependency direction: `packages/contracts` ← `packages/client-runtime` ← `apps/web`; `packages/contracts` → `apps/server` (bundled into the published artifact). `packages/contracts` imports only `effect` and local modules; `packages/client-runtime` imports only `effect`, `@opencode-bazook/contracts`, and local modules; `apps/web` never imports `apps/server`; and `apps/server` never imports `apps/web` or `packages/client-runtime`. `packages/contracts/test/import-boundaries.test.ts` enforces both the source imports and workspace package manifests.
+
 Run CDK commands from the repository root with `pnpm --filter @opencode-bazook/infra run <script>`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live in the infrastructure package.
 
 ### Local connector CLI boundary

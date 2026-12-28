@@ -21,7 +21,7 @@ Use the current Effect v4 source, not memory or older Effect v2/v3 examples.
 - Prefer current Effect v4 APIs and project-local patterns over old blog posts, examples, or package-memory guesses.
 - Use `Effect.gen(function* () { ... })` for multi-step workflows.
 - Use `Effect.fn("Name")` or `Effect.fnUntraced(...)` for named effects when adding reusable service methods or important workflows.
-- Prefer Effect `Schema` for API and domain data shapes. Use branded schemas for IDs and `Schema.TaggedErrorClass` for typed domain errors when modeling new error surfaces.
+- Prefer Effect `Schema` for API and domain data shapes. Use branded schemas for IDs and `Schema.TaggedError` for typed domain errors when modeling new error surfaces.
 - Keep HTTP handlers thin: decode input, read request context, call services, and map transport errors. Put business rules in services.
 - In Effect service code, prefer Effect-aware platform abstractions and dependencies over ad hoc promises where the surrounding code already does so.
 - Keep layer composition explicit. Avoid broad hidden provisioning that makes missing dependencies hard to see.
@@ -31,8 +31,8 @@ Use the current Effect v4 source, not memory or older Effect v2/v3 examples.
 
 ## Testing Patterns
 
-- Use `testEffect(...)` from `packages/core/test/lib/effect.ts` for tests that exercise Effect services, layers, runtime context, scoped resources, or platform integrations.
+- Use `layer` from `@effect/vitest` with `it.effect(...)` for tests that exercise Effect services, layers, and runtime context (see `apps/server/test/health.test.ts`); provide explicit test layers and keep dependency provisioning visible.
 - Use `it.live(...)` for filesystem, git repositories, HTTP servers, sockets, child processes, locks, real time, and other live platform behavior.
-- Run tests from package directories such as `packages/core`; never run package tests from the repo root.
+- Run tests through the workspace scripts: `pnpm test` at the repo root or `pnpm --filter <package> run test` for a package.
 - Prefer explicit test layers over ad hoc managed runtimes. Keep dependency provisioning visible in the test file.
 - Use scoped fixtures and finalizers for resources that must be cleaned up, including temporary directories, flags, databases, fibers, servers, and global state.

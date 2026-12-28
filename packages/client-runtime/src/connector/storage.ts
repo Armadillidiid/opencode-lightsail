@@ -54,19 +54,16 @@ export const browserSessionStorage = ():
   return isKeyValueStorage(storage) ? storage : undefined;
 };
 
+const StoredConnectionJsonSchema = Schema.fromJsonString(
+  ConnectorCredentialsSchema,
+);
+
 const decodeStoredConnection = (
   raw: string,
-): ConnectorCredentials | undefined => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(ConnectorCredentialsSchema)(parsed),
+): ConnectorCredentials | undefined =>
+  Option.getOrUndefined(
+    Schema.decodeUnknownOption(StoredConnectionJsonSchema)(raw),
   );
-};
 
 export const makeConnectorStorage = (
   sessionStorage?: ConnectorKeyValueStorage | null,
@@ -128,9 +125,7 @@ export const makeConnectorStorage = (
         try {
           storage.setItem(
             ConnectorStorageKey,
-            JSON.stringify(
-              Schema.encodeSync(ConnectorCredentialsSchema)(valid),
-            ),
+            Schema.encodeSync(StoredConnectionJsonSchema)(valid),
           );
         } catch {
           // Quota or blocked storage; keep the in-memory connection.

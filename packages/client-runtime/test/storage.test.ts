@@ -77,6 +77,17 @@ it.effect("rejects and clears invalid stored session data", () =>
     fake.data.set(ConnectorStorageKey, JSON.stringify({ token, port: 70000 }));
     assert.isTrue(Option.isNone(storage.load()));
     assert.isFalse(fake.data.has(ConnectorStorageKey));
+
+    fake.data.set(
+      ConnectorStorageKey,
+      JSON.stringify({ token: "invalid token", port }),
+    );
+    assert.isTrue(Option.isNone(storage.load()));
+    assert.isFalse(fake.data.has(ConnectorStorageKey));
+
+    fake.data.set(ConnectorStorageKey, "null");
+    assert.isTrue(Option.isNone(storage.load()));
+    assert.isFalse(fake.data.has(ConnectorStorageKey));
   }),
 );
 

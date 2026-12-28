@@ -6,6 +6,8 @@ Create the initial `apps/server` scaffold for the **Local connector**: a schema-
 
 This pass stops at the runnable server scaffold and health endpoint. CDK/AWS operations, browser-only auth/token gating, CORS, CLI packaging/publishing, and frontend integration are out of scope.
 
+> **Superseded for later work:** The contract extraction, browser-only auth, consent, Origin/Host validation, CORS/PNA, and CSP decisions are recorded in [ADR 0003: Local connector authentication and threat model](../adr/0003-local-connector-auth.md) and the accepted [Local connector transport recommendation](local-connector-transport-recommendation.md). In particular, the health contract moves from `apps/server/src/api.ts` to the shared `@opencode-bazook/contracts` package, and the deferred auth/security/consent items below are governed by those documents. The original scaffold plan content is retained as historical implementation context.
+
 ## References
 
 Load these before implementing:
@@ -30,7 +32,7 @@ Load these before implementing:
 - **Dependencies:** Use root `pnpm-workspace.yaml` catalog entries with `catalog:` references. Add Effect `4.2.2` packages (`effect`, `@effect/platform-node`, dev dependency `@effect/vitest`); reuse existing catalog entries for `@types/node` and `vitest`.
 - **Tooling:** Extend `tsconfig.base.json`, add `dev`, `start`, `typecheck`, and `test` scripts. Use root `oxlint`/`oxfmt` and root `vitest`. Add no nested formatter/linter/test config.
 - **Tests:** One in-process test through `HttpApiTest` (no real port bind) asserting the typed health call and payload.
-- **Domain docs:** The term **Local connector** is already added to `GLOSSARY.md`. No ADR yet; the later auth/CORS security model may warrant one when decided.
+- **Domain docs:** The term **Local connector** is already added to `GLOSSARY.md`. ~~No ADR yet; the later auth/CORS security model may warrant one when decided.~~ Superseded: the auth/security model is decided in [ADR 0003](../adr/0003-local-connector-auth.md).
 
 ## Implementation Steps
 
@@ -121,6 +123,8 @@ Modified:
 - `GLOSSARY.md` (Local connector term, already added)
 
 ## Out of Scope / Deferred
+
+These deferred items were out of scope for the initial scaffold pass; the auth, consent, startup output, Origin/Host, CORS/PNA, and CSP decisions are now recorded in [ADR 0003](../adr/0003-local-connector-auth.md) and the [recommendation](local-connector-transport-recommendation.md).
 
 - `bin` field, npx CLI entrypoint, consent prompts, startup output, publishing metadata
 - Auth token generation/validation, Origin/Host enforcement, CORS/PNA headers, CSP

@@ -1,0 +1,118 @@
+# Local connector authentication and threat model
+
+The Local connector is a loopback HTTP service on the operator's computer that the hosted frontend calls to reach infrastructure operations. The browser is the only intended client. Access is gated by a per-process bearer token handed to the browser in a URL fragment, combined with Origin, Host, CORS, Private Network Access (PNA), and Content Security Policy (CSP) defenses. This ADR records the accepted transport, authentication, and security decisions and the threat model for [the Local connector transport recommendation](../plans/local-connector-transport-recommendation.md).
+
+## Status
+
+accepted (2026-12-28)
+
+## Context
+
+The hosted frontend runs on a remote HTTPS origin, while the Local connector runs as a local process on the operator's machine with the operator's local privileges and future AWS proxy responsibilities. The browser cannot rely on ambient localhost trust: any web page in the browser and any local process can attempt requests to loopback, and DNS rebinding can point a remote hostname at `127.0.0.1`. CORS only controls whether browser JavaScript may read responses; it is not an authentication mechanism.
+
+Earlier plans left authentication, Origin/Host validation, CORS/PNA, CSP, consent, and the token handoff out of scope for the initial `apps/server` scaffold (`docs/plans/server-scaffold.md`). The [local connector transport recommendation](../plans/local-connector-transport-recommendation.md) evaluates t3code and npmx connector designs and selects an HTTP-first, browser-held per-process token model hardened for this single-user Local connector. This ADR turns that recommendation's accepted decisions into repo policy and supersedes the scaffold's deferred auth/security scope and `apps/server/src/api.ts` as the health contract location.
+
+Terminology follows [GLOSSARY.md](../../GLOSSARY.md): `Local connector` is the operator-machine process; `hosted frontend` is the browser application served from the hosted web origin; `OpenCode server` is the separate process on the Instance.
+
+This decision builds on the Phase 1 scaffold decisions already locked in `docs/plans/server-scaffold.md`: `apps/server` is the Local connector, binds strictly to loopback `127.0.0.1` with default port `48456`, and serves schema-first Effect HTTP APIs. The auth/security model applies to the shared contracts and future proxy endpoints.
+
+## Decision
+
+### Transport and contracts
+
+- **HTTP first.** Start with request/response HTTP over the Effect v4 `HttpApi` contract. Do not add WebSocket RPC until a streaming or progress consumer exists (phase 2, deferred).
+- **Shared contracts.** Extract the health contract and all future Local connector request/response/error schemas into a private `@opencode-bazook/contracts` package using Effect v4 Schema. `apps/server` and the future hosted frontend client both import it; no zod in wire contracts, no axios, and no React Query. Plain `fetch` is reserved for raw files, binary/media streams, external URLs, and similar non-contract traffic.
+- **No unauthenticated handshake route.** Do not add an unauthenticated `/connect` body-token route. The browser validates the token and fetches the connector descriptor through a protected endpoint using `Authorization: Bearer`.
+
+### Bind, consent, and startup handoff
+
+- **Loopback only.** Bind strictly to `127.0.0.1`, never `0.0.0.0` or another interface. Default port `48456`; allow the `PORT` environment override, validated as an integer in `1..65535` and failing fast on invalid values. Do not add a `--host` option for the Local connector.
+- **Explicit consent.** Before starting, print a warning that the Local connector lets the hosted frontend invoke Local connector operations using the process's local credentials and permissions (including future AWS proxy calls). Require explicit confirmation unless the operator passes `--yes`; `--yes` is the only bypass. No automatic consent.
+- **Startup handoff.** Print the connect URL to stdout only, in the form `<web-origin>/connect#token=<token>&port=<port>`. Never put the token in a query string, argv, environment variables, or log lines. Default does not auto-open a browser; if an explicit `--open` option is later added, open the bare hosted frontend origin without the token in argv. Never send the token to a hosted frontend server endpoint; token exchange is browser-to-loopback only.
+- **Health.** `GET /health` remains the only unauthenticated endpoint and returns only `{ "status": "ok" }`, with no dependency checks, versions, or other data.
+
+### Token generation, storage, and verification
+
+- **Per-process 256-bit bearer token.** Generate the token once at process startup with 256 bits of cryptographic randomness (32 random bytes, e.g. `crypto.randomBytes(32).toString("base64url")`). Hold it only in server memory; never write it to disk, config, database, or logs. Restart rotates the token.
+- **Strict single Bearer parse.** Every protected endpoint requires exactly `Authorization: Bearer <token>`. Parse the header strictly with a single anchored scheme check; reject missing, duplicate, malformed, or wrongly typed headers. Never use loose `replace("Bearer ", "")` parsing.
+- **Timing-safe comparison.** Compare the presented token with the expected token using SHA-256 plus a timing-safe equality check on equal-length digests (hashing first avoids length leakage and handles varying input lengths). On any failure return a typed `ConnectorUnauthorized` (`401`) and never echo the token or expected value in responses or errors. Use typed `ConnectorForbidden` (`403`) for Origin/Host policy rejections. A small in-memory failed-attempt delay/backoff is optional; 256-bit entropy makes online guessing infeasible.
+- **Typed errors.** Protected contracts declare typed `ConnectorUnauthorized` (401) and `ConnectorForbidden` (403) errors using Effect `Schema.TaggedError` with `{ httpApiStatus }` and `HttpApiSecurity.bearer` middleware.
+
+### Browser handoff and storage
+
+- **Fragment handoff.** Deliver the token to the browser in the URL fragment `#token=<token>&port=<port>` so it is never sent to the hosted frontend server, referrer headers, or server logs. The browser parses the fragment once, validates the port (`1..65535`), and strips the fragment immediately with `history.replaceState` before making any network call.
+- **Browser memory plus per-tab `sessionStorage` only.** Keep the active token in browser memory and optionally persist it to per-tab `sessionStorage` so a reload survives and a new tab needs token re-entry. Never use `localStorage` and never implement auto-reconnect persistence across sessions. `disconnect()` clears memory, `sessionStorage`, and runtime connection state. Use `credentials: "omit"` and never store the token in a cookie.
+
+### Origin, Host, CORS, PNA, and CSP
+
+- **Origin allowlist with rejection.** Maintain an explicit exact `Origin` allowlist consisting of the configured production hosted frontend origin plus explicit local dev origins. Reject any present, unknown, or disallowed `Origin` with typed `403`. No wildcards, and do not accept arbitrary localhost ports. Implement an explicit rejection layer because Effect v4's CORS middleware only omits headers for disallowed origins and treats an empty allowlist as `*`.
+- **Valid-Bearer no-Origin allowed.** Allow requests with no `Origin` header when they carry a valid Bearer token, for tests, CLI, and automation. `Origin` is not authentication; the bearer token is. Reject any present unknown `Origin` even with a valid token. (Cookie-based routes are not supported; if ever added, they would require `Origin`.)
+- **Host allowlist.** Allow only exact loopback Host values for the bound port: `127.0.0.1:<port>` and `localhost:<port>` (plus bracketed IPv6 loopback if supported). Reject mismatched `Host` headers as a DNS-rebinding defense.
+- **CORS without credentials.** Emit CORS headers only for allowlisted origins, echoing `Vary: Origin`, with explicit methods and `Authorization`/`Content-Type` headers and preflight `204`. Never emit `Access-Control-Allow-Credentials` and never use `*`. Browser requests use `credentials: "omit"` with an explicit bearer header.
+- **PNA only for allowed origins.** Emit `Access-Control-Allow-Private-Network: true` on successful Private Network Access preflight/responses only for allowlisted origins (Chromium HTTPS page to loopback). Never emit it for disallowed origins.
+- **Security middleware order.** Request logging with redacted `Authorization` → Host/Origin gate → CORS/preflight/PNA headers → route handlers → bearer auth middleware on the protected API group.
+- **CSP and security headers on the hosted frontend.** Serve `default-src 'self'; connect-src 'self' http://127.0.0.1:*` (plus explicit dev origins as needed), narrowing to the exact connector origin/port once fixed, together with `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`, `object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `X-Frame-Options: DENY`. Keep the token out of query strings and fragments out of hosted server logs.
+
+### Browser support and scope boundaries
+
+- **Chromium loopback HTTP for now.** Support HTTPS hosted frontend pages calling `http://127.0.0.1:<port>` in Chromium-based browsers (Chrome/Edge) for now. Safari and Brave may block or restrict HTTPS-page-to-loopback-HTTP requests; document those limitations. An optional `mkcert` HTTPS Local connector fallback is deferred.
+- **No cookies, DPoP, OAuth, scopes, or supervisor.** Do not port t3code's cookie sessions, DPoP proof keys, OAuth endpoint, 18-scope authorization table, session renewal/revocation, pairing grant DB, multi-environment registry/catalog, or supervisor machinery. A single-user Local connector uses one process-scoped bearer token and typed 401/403 errors.
+- **Phase 2 WebSocket RPC deferred.** Do not ship WebSocket transport until a streaming/progress consumer exists. When added, authenticate with a short-lived, single-use, audience-scoped upgrade ticket minted through a protected HTTP endpoint; never put the long-lived connector token in a WebSocket URL.
+- **Unresolved hosted frontend origin.** The production hosted frontend origin is not yet chosen; it remains an explicit configuration input for the Origin allowlist, CSP `connect-src`, and startup connect URL. Dev origins are explicit configuration as well.
+
+## Threat model
+
+### Assets
+
+- The per-process bearer token and the authority it grants: invoking future Local connector infrastructure operations with the operator's local credentials and permissions.
+- Local connector responses containing infrastructure data.
+- The hosted frontend origin's integrity and the browser tab's local token.
+
+### Adversaries and mitigations
+
+- **Unauthenticated network or LAN attacker.** The Local connector binds only to `127.0.0.1`, so it is not reachable from the network. No remote listener or `0.0.0.0` bind exists.
+- **Malicious or unknown website in the browser.** It can send cross-origin requests to loopback, but cannot read the token because the token is held by the hosted frontend origin (memory/`sessionStorage` is origin-scoped) and never in cookies or ambient browser credentials. Protected endpoints require a valid Bearer token, and present unknown `Origin` values are rejected with typed 403. CORS omits credentials and wildcards; PNA headers are emitted only for allowed origins. CSP limits which origins the hosted frontend can connect to.
+- **DNS rebinding.** A remote hostname resolving to `127.0.0.1` fails the Host allowlist before reaching routes, in addition to Origin and bearer checks.
+- **Token guessing, timing, or brute force.** 256-bit random token per process; strict header parse; SHA-256 plus timing-safe comparison; generic typed 401 without echoing expected or presented token.
+- **Token leakage via URL, logs, or hosted server.** Fragment handoff keeps the token out of HTTP requests, query strings, and referrers; the browser strips the fragment before any network call; startup prints the token only to stdout; logs redact `Authorization` and never print tokens; errors never include tokens.
+- **Token persistence and later tab compromise.** Memory plus per-tab `sessionStorage` only, cleared on disconnect; no `localStorage` auto-reconnect; server restart rotates and invalidates the token; new tabs require token re-entry.
+- **Unprotected side channels.** `/health` is the only unauthenticated route and leaks only `{ "status": "ok" }`.
+- **Mixed-content and PNA blocking.** Chromium allows HTTPS-page-to-`http://127.0.0.1`; PNA preflight is answered for allowlisted origins. Safari/Brave limitations are documented and TLS fallback is deferred.
+- **Compromised hosted frontend or XSS in its origin.** While the tab is open, scripts on the trusted hosted frontend origin can read the token from memory/`sessionStorage` and call the Local connector. This is accepted as the trust boundary of the hosted frontend origin; CSP and dependency hygiene limit injection, and the token dies on disconnect/process restart.
+
+### Non-goals
+
+- **Stopping same-user malware or other malicious local processes.** Same-user processes can read terminal output, process memory, and browser storage, and already share the operator's local credentials and AWS access. The token gate protects against unauthenticated local browser pages and network access, not a compromised same-user account.
+- **Treating CORS as access control.** CORS only controls browser response reads; local processes ignore it. The bearer token is the access gate; Origin/Host checks and CORS are defense-in-depth for browser pages.
+- **Automatic reconnection or persistent login across sessions/tabs.** No `localStorage`, no long-lived refresh credentials, and no auto-reconnect after process restart.
+- **Multi-user scopes, roles, cookies, DPoP, OAuth, or a connector supervisor/registry.** Out of scope for this single-user Local connector; add only with a concrete new requirement.
+- **Remote or LAN exposure of the Local connector.** No non-loopback bind and no remote access mode.
+- **Preventing a compromised hosted frontend origin or malicious browser extension from using an active token.** Out of scope beyond CSP and origin isolation.
+
+## Considered options
+
+- **Cookie sessions or ambient localhost trust.** Rejected. Hosted HTTPS to loopback HTTP cookies face third-party/SameSite/Secure and CSRF constraints; ambient trust also lets any local browser page call the connector. Use `Authorization: Bearer` plus `credentials: "omit"`.
+- **Token in URL query string or `localStorage` with auto-reconnect.** Rejected. Query strings leak to hosted servers, logs, and history; `localStorage` persists beyond the session. Use the fragment plus memory/per-tab `sessionStorage`.
+- **Port t3code's full auth machinery (DPoP, OAuth, scopes, pairing grants, supervisor).** Rejected. It is built for multi-environment/multi-client services; a single process-scoped bearer token with typed 401/403 covers this single-user Local connector.
+- **Wildcard CORS or CORS-only protection.** Rejected. CORS is not authentication; explicit Origin allowlist with rejection plus bearer auth is required.
+- **Strictly require Origin on every protected route.** Rejected. Origin is not authentication, and tests/curl/automation need valid-Bearer requests without Origin. Present unknown Origin is still rejected. This is the accepted user decision.
+- **Require HTTPS/mkcert for the Local connector now.** Rejected for now. Chromium works with loopback HTTP; Safari/Brave behavior is documented and mkcert fallback is deferred.
+- **Add WebSocket RPC now.** Rejected. No streaming/progress consumer exists yet; HTTP request/response is enough.
+
+## Consequences
+
+- The Local connector requires an explicit hosted frontend origin configuration for Origin allowlist, CSP `connect-src`, and startup connect URL. Dev origins are explicit, not inferred from arbitrary localhost ports.
+- Operators must confirm the consent warning or pass `--yes` on every start, and re-enter/redo the fragment handoff when opening a new tab or after the Local connector restarts.
+- The browser flow supports Chromium-based browsers over HTTPS-page-to-loopback-HTTP; Safari/Brave limitations must be documented in the hosted frontend until a TLS fallback is added.
+- The health contract moves to the shared contracts package; `apps/server` keeps only wiring and the protected group middleware.
+- Security middleware must implement explicit Origin rejection and Host validation because Effect's CORS middleware does not reject disallowed origins; tests cover missing/malformed/wrong bearer, unknown Origin, Host spoofing, preflight/PNA, and no token leakage.
+- The token is lost on Local connector restart and never persisted server-side or in `localStorage`.
+- User decisions recorded here: browser memory plus per-tab `sessionStorage` only (never `localStorage` auto-reconnect); Chromium HTTPS-to-loopback HTTP only for now; valid-Bearer no-Origin requests allowed while present unknown Origin is rejected.
+
+## Unresolved configurable items
+
+- **Production hosted frontend origin.** Still unchosen and must be an explicit configuration value for Origin allowlist, CSP `connect-src`, and the startup connect URL. Local dev origins are explicit configuration as well.
+- **TLS fallback for Safari/Brave.** Optional `mkcert` HTTPS Local connector support is deferred until browser testing justifies it; document supported browsers in the meantime.
+- **Local connector CLI/package distribution.** The package/CLI name and whether `apps/server` gets a `bin`/`npx` entrypoint remain undecided.
+- **Optional failed-attempt delay/backoff.** Lightweight in-memory backoff may be added if desired; it is not required for security because the token has 256 bits of entropy.
+- **Health authentication revisit.** `/health` stays unauthenticated returning only `{ "status": "ok" }`; revisit only if it ever exposes anything beyond status.

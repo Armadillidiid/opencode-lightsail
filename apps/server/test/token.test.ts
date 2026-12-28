@@ -60,7 +60,10 @@ it.effect("failure messages do not echo tokens", () =>
   Effect.sync(() => {
     const expected = Redacted.value(generateToken());
     const wrong = "wrong-token";
-    const error = new ConnectorUnauthorized({ message: unauthorizedMessage });
+    const error = new ConnectorUnauthorized({
+      message: unauthorizedMessage,
+      reason: "invalid_credential",
+    });
 
     assert.notInclude(error.message, expected);
     assert.notInclude(error.message, wrong);

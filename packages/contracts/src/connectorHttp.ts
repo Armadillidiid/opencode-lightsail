@@ -1,6 +1,10 @@
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { ConnectorAuth, ConnectorUnauthorized } from "./auth.ts";
+import {
+  ConnectorAuth,
+  ConnectorForbidden,
+  ConnectorUnauthorized,
+} from "./auth.ts";
 import { ConnectorSchemaError } from "./errors.ts";
 
 export interface Health extends Schema.Schema.Type<typeof Health> {}
@@ -26,7 +30,7 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
   .add(
     HttpApiEndpoint.get("describe", "/connector", {
       success: ConnectorDescriptor,
-      error: ConnectorUnauthorized,
+      error: [ConnectorUnauthorized, ConnectorForbidden],
     }),
   )
   .middleware(ConnectorAuth);

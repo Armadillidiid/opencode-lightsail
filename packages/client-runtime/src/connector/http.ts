@@ -50,16 +50,34 @@ export class ConnectorProtocolError extends Schema.TaggedError<ConnectorProtocol
   "ConnectorProtocolError",
   {
     message: Schema.String,
+    status: Schema.optional(Schema.Int),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 
-export type ConnectorClientError =
+export type ConnectorContractError =
   | ConnectorUnauthorized
   | ConnectorForbidden
-  | ConnectorInvalidRequest
+  | ConnectorInvalidRequest;
+
+export type ConnectorClientError =
+  | ConnectorContractError
   | ConnectorUnreachable
   | ConnectorTimeout
   | ConnectorProtocolError;
+
+const DeclaredContractErrorClasses = [
+  ConnectorUnauthorized,
+  ConnectorForbidden,
+  ConnectorInvalidRequest,
+] as const;
+
+const isDeclaredContractError = (
+  error: unknown,
+): error is ConnectorContractError =>
+  DeclaredContractErrorClasses.some(
+    (ErrorClass) => error instanceof ErrorClass,
+  );
 
 const layerConnectorAuth = (token: Redacted.Redacted<string>) =>
   HttpApiMiddleware.layerClient(ConnectorAuth, ({ next, request }) =>
@@ -69,11 +87,35 @@ const layerConnectorAuth = (token: Redacted.Redacted<string>) =>
 const timeoutError = (): ConnectorTimeout =>
   new ConnectorTimeout({ message: "Connector request timed out" });
 
+const protocolErrorCause = (error: unknown): string => {
+  if (HttpClientError.isHttpClientError(error)) {
+    return error.reason._tag;
+  }
+  if (Schema.isSchemaError(error)) {
+    return "SchemaError";
+  }
+  if (error instanceof Error) {
+    return error.name;
+  }
+  return typeof error;
+};
+
+const protocolError = (
+  message: string,
+  error: unknown,
+  status?: number,
+): ConnectorProtocolError =>
+  new ConnectorProtocolError({
+    message,
+    ...(status === undefined ? {} : { status }),
+    cause: protocolErrorCause(error),
+  });
+
 const classifyError = (error: unknown): ConnectorClientError => {
+  if (isDeclaredContractError(error)) {
+    return error;
+  }
   if (
-    error instanceof ConnectorUnauthorized ||
-    error instanceof ConnectorForbidden ||
-    error instanceof ConnectorInvalidRequest ||
     error instanceof ConnectorUnreachable ||
     error instanceof ConnectorTimeout ||
     error instanceof ConnectorProtocolError
@@ -95,34 +137,39 @@ const classifyError = (error: unknown): ConnectorClientError => {
         if (status === 401) {
           return new ConnectorUnauthorized({
             message: "Connector rejected the bearer token",
+            reason: "invalid_credential",
           });
         }
         if (status === 403) {
           return new ConnectorForbidden({
             message: "Connector rejected the request",
+            reason: "origin_not_allowed",
           });
         }
-        return new ConnectorProtocolError({
-          message: `Connector returned unexpected status ${status}`,
-        });
+        return protocolError(
+          `Connector returned unexpected status ${status}`,
+          reason,
+          status,
+        );
       }
       case "DecodeError":
       case "EmptyBodyError":
       case "EncodeError":
       case "InvalidUrlError":
-        return new ConnectorProtocolError({
-          message: "Connector response could not be decoded",
-        });
+        return protocolError(
+          "Connector response could not be decoded",
+          reason,
+          error.response?.status,
+        );
     }
   }
   if (Schema.isSchemaError(error)) {
-    return new ConnectorProtocolError({
-      message: "Connector response did not match the contract",
-    });
+    return protocolError(
+      "Connector response did not match the contract",
+      error,
+    );
   }
-  return new ConnectorProtocolError({
-    message: "Connector request failed",
-  });
+  return protocolError("Connector request failed", error);
 };
 
 export interface ConnectorHttpShape {

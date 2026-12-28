@@ -29,7 +29,8 @@ const unauthorizedResponse = (): Response =>
   jsonResponse(
     {
       _tag: "ConnectorUnauthorized",
-      message: "Invalid or missing bearer token",
+      message: "Missing or invalid bearer token",
+      reason: "invalid_credential",
     },
     401,
   );

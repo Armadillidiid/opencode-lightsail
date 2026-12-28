@@ -125,6 +125,7 @@ describe("Defect response middleware", () => {
           assert.deepStrictEqual(unauthorizedBody, {
             _tag: "ConnectorUnauthorized",
             message: "Missing or invalid bearer token",
+            reason: "missing_credential",
           });
 
           const explicit = yield* send(handler, "/explicit-response");

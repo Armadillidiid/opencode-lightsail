@@ -53,6 +53,7 @@ describe("describeConnectorFailure", () => {
       describeConnectorFailure(
         new ConnectorUnauthorized({
           message: "Connector rejected the bearer token",
+          reason: "invalid_credential",
         }),
         48456,
         { descriptor, port: 48456 },
@@ -63,7 +64,10 @@ describe("describeConnectorFailure", () => {
     });
     expect(
       describeConnectorFailure(
-        new ConnectorForbidden({ message: "Connector rejected the request" }),
+        new ConnectorForbidden({
+          message: "Connector rejected the request",
+          reason: "origin_not_allowed",
+        }),
         48456,
         { descriptor, port: 48456 },
       ),
@@ -125,6 +129,7 @@ describe("describeConnectorFailure", () => {
     const outcome = describeConnectorFailure(
       new ConnectorUnauthorized({
         message: "Connector rejected the bearer token",
+        reason: "invalid_credential",
       }),
       48456,
     );

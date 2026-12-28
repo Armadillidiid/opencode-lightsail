@@ -7,6 +7,7 @@ import {
   Api,
   ConnectorAuth,
   ConnectorUnauthorized,
+  type ConnectorUnauthorizedReason,
 } from "@opencode-bazook/contracts";
 import { unauthorizedMessage } from "../src/auth/middleware.ts";
 import { ConnectorToken } from "../src/auth/token.ts";
@@ -47,6 +48,7 @@ const expectUnauthorized = (
     unknown,
     never
   >,
+  reason: ConnectorUnauthorizedReason,
 ) =>
   Effect.gen(function* () {
     const error = yield* effect.pipe(Effect.flip);
@@ -57,6 +59,7 @@ const expectUnauthorized = (
 
     assert.strictEqual(error._tag, "ConnectorUnauthorized");
     assert.strictEqual(error.message, unauthorizedMessage);
+    assert.strictEqual(error.reason, reason);
     assert.notInclude(error.message, testToken);
     assert.notInclude(error.message, "wrong-token");
   });
@@ -98,22 +101,25 @@ layer(
     Effect.gen(function* () {
       const client = yield* makeClient;
 
-      yield* expectUnauthorized(client.connector.describe());
+      yield* expectUnauthorized(
+        client.connector.describe(),
+        "missing_credential",
+      );
     }).pipe(Effect.provide(missingClient)),
   );
 
   it.effect.each([
-    "Bearer",
-    "Bearer ",
-    `Basic ${testToken}`,
-    "Token test-connector-token",
-    `Bearer ${testToken} extra`,
-    `Bearer ${testToken}, Bearer ${testToken}`,
-  ])("rejects malformed authorization header %j", (header) =>
+    ["Bearer", "missing_credential"],
+    ["Bearer ", "missing_credential"],
+    [`Basic ${testToken}`, "missing_credential"],
+    ["Token test-connector-token", "missing_credential"],
+    [`Bearer ${testToken} extra`, "invalid_credential"],
+    [`Bearer ${testToken}, Bearer ${testToken}`, "invalid_credential"],
+  ] as const)("rejects malformed authorization header %j", ([header, reason]) =>
     Effect.gen(function* () {
       const client = yield* makeClient;
 
-      yield* expectUnauthorized(client.connector.describe());
+      yield* expectUnauthorized(client.connector.describe(), reason);
     }).pipe(Effect.provide(headerClient(header))),
   );
 
@@ -121,7 +127,10 @@ layer(
     Effect.gen(function* () {
       const client = yield* makeClient;
 
-      yield* expectUnauthorized(client.connector.describe());
+      yield* expectUnauthorized(
+        client.connector.describe(),
+        "invalid_credential",
+      );
     }).pipe(Effect.provide(bearerClient("wrong-token"))),
   );
 
@@ -147,7 +156,11 @@ layer(
           const unauthorizedBody = yield* Effect.tryPromise(() =>
             unauthorized.text(),
           );
-          assert.include(unauthorizedBody, "ConnectorUnauthorized");
+          assert.deepStrictEqual(JSON.parse(unauthorizedBody) as unknown, {
+            _tag: "ConnectorUnauthorized",
+            message: unauthorizedMessage,
+            reason: "invalid_credential",
+          });
           assert.notInclude(unauthorizedBody, testToken);
           assert.notInclude(unauthorizedBody, "wrong-token");
 

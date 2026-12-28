@@ -32,7 +32,8 @@ const unauthorizedResponse = () =>
   jsonResponse(
     {
       _tag: "ConnectorUnauthorized",
-      message: "Invalid or missing bearer token",
+      message: "Missing or invalid bearer token",
+      reason: "invalid_credential",
     },
     401,
   );
@@ -41,7 +42,8 @@ const forbiddenResponse = () =>
   jsonResponse(
     {
       _tag: "ConnectorForbidden",
-      message: "Connector rejected the request",
+      message: "Origin not allowed",
+      reason: "origin_not_allowed",
     },
     403,
   );
@@ -175,7 +177,8 @@ it.effect("preserves a typed 401 unauthorized error without retrying", () => {
 
     assert.instanceOf(error, ConnectorUnauthorized);
     assert.strictEqual(error._tag, "ConnectorUnauthorized");
-    assert.strictEqual(error.message, "Invalid or missing bearer token");
+    assert.strictEqual(error.message, "Missing or invalid bearer token");
+    assert.strictEqual(error.reason, "invalid_credential");
     assert.strictEqual(mock.requests.length, 1);
     assertTokenNotLeaked(error, token);
   }).pipe(
@@ -253,6 +256,7 @@ it.effect("preserves a typed 403 forbidden error", () => {
 
     assert.instanceOf(error, ConnectorForbidden);
     assert.strictEqual(error._tag, "ConnectorForbidden");
+    assert.strictEqual(error.reason, "origin_not_allowed");
   }).pipe(
     Effect.provide(
       layerConnectorHttp({
@@ -443,6 +447,8 @@ it.effect("maps undeclared error statuses to ConnectorProtocolError", () => {
     const error = yield* Effect.flip(service.describe());
 
     assert.instanceOf(error, ConnectorProtocolError);
+    assert.strictEqual(error.status, 500);
+    assert.strictEqual(error.cause, "DecodeError");
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
@@ -454,3 +460,28 @@ it.effect("maps undeclared error statuses to ConnectorProtocolError", () => {
     ),
   );
 });
+
+it.effect(
+  "maps malformed declared error bodies with status diagnostics",
+  () => {
+    const mock = makeFetch(() =>
+      jsonResponse({ _tag: "ConnectorUnauthorized", message: "bad" }, 401),
+    );
+    return Effect.gen(function* () {
+      const service = yield* ConnectorHttp;
+      const error = yield* Effect.flip(service.describe());
+
+      assert.instanceOf(error, ConnectorUnauthorized);
+      assert.strictEqual(error.reason, "invalid_credential");
+      assertTokenNotLeaked(error, token);
+    }).pipe(
+      Effect.provide(
+        layerConnectorHttp({
+          baseUrl,
+          token: Redacted.make(token),
+          fetch: mock.fetch,
+        }),
+      ),
+    );
+  },
+);

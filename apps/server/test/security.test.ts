@@ -2,6 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { HttpRouter, HttpServer } from "effect/http";
+import type {
+  ConnectorForbiddenReason,
+  ConnectorUnauthorizedReason,
+} from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
 import {
@@ -62,9 +66,14 @@ const makeRequest = (path: string, options: RequestOptions = {}): Request => {
 const send = (handler: Handler, request: Request) =>
   Effect.tryPromise(() => handler(request));
 
+const forbiddenMessages: Record<ConnectorForbiddenReason, string> = {
+  host_not_allowed: "Host not allowed",
+  origin_not_allowed: "Origin not allowed",
+};
+
 const expectForbidden = (
   response: Response,
-  message: "Host not allowed" | "Origin not allowed",
+  reason: ConnectorForbiddenReason,
 ) =>
   Effect.gen(function* () {
     assert.strictEqual(response.status, 403);
@@ -75,13 +84,17 @@ const expectForbidden = (
     const body = yield* Effect.tryPromise(() => response.json());
     assert.deepStrictEqual(body, {
       _tag: "ConnectorForbidden",
-      message,
+      message: forbiddenMessages[reason],
+      reason,
     });
     assert.isNull(response.headers.get("access-control-allow-origin"));
     assert.isNull(response.headers.get("access-control-allow-private-network"));
   });
 
-const expectUnauthorized = (response: Response) =>
+const expectUnauthorized = (
+  response: Response,
+  reason: ConnectorUnauthorizedReason,
+) =>
   Effect.gen(function* () {
     assert.strictEqual(response.status, 401);
     assert.include(
@@ -92,6 +105,7 @@ const expectUnauthorized = (response: Response) =>
     assert.deepStrictEqual(body, {
       _tag: "ConnectorUnauthorized",
       message: "Missing or invalid bearer token",
+      reason,
     });
   });
 
@@ -123,7 +137,7 @@ describe("Connector security middleware", () => {
           handler,
           makeRequest("/health", { host: null }),
         );
-        yield* expectForbidden(missing, "Host not allowed");
+        yield* expectForbidden(missing, "host_not_allowed");
 
         for (const host of [
           `evil.example:${Port}`,
@@ -140,7 +154,7 @@ describe("Connector security middleware", () => {
               },
             }),
           );
-          yield* expectForbidden(response, "Host not allowed");
+          yield* expectForbidden(response, "host_not_allowed");
         }
       }),
     ),
@@ -204,13 +218,13 @@ describe("Connector security middleware", () => {
               },
             }),
           );
-          yield* expectForbidden(protectedResponse, "Origin not allowed");
+          yield* expectForbidden(protectedResponse, "origin_not_allowed");
 
           const healthResponse = yield* send(
             handler,
             makeRequest("/health", { headers: { origin } }),
           );
-          yield* expectForbidden(healthResponse, "Origin not allowed");
+          yield* expectForbidden(healthResponse, "origin_not_allowed");
         }
       }),
     ),
@@ -277,7 +291,7 @@ describe("Connector security middleware", () => {
           }),
         );
 
-        yield* expectForbidden(response, "Origin not allowed");
+        yield* expectForbidden(response, "origin_not_allowed");
         assert.isNull(response.headers.get("access-control-allow-methods"));
         assert.isNull(response.headers.get("access-control-allow-headers"));
         assert.isNull(response.headers.get("access-control-max-age"));
@@ -381,7 +395,7 @@ describe("Connector security middleware", () => {
     withHandler((handler) =>
       Effect.gen(function* () {
         const missing = yield* send(handler, makeRequest("/connector"));
-        yield* expectUnauthorized(missing);
+        yield* expectUnauthorized(missing, "missing_credential");
 
         const wrong = yield* send(
           handler,
@@ -389,7 +403,7 @@ describe("Connector security middleware", () => {
             headers: { authorization: "Bearer wrong-token" },
           }),
         );
-        yield* expectUnauthorized(wrong);
+        yield* expectUnauthorized(wrong, "invalid_credential");
 
         const malformed = yield* send(
           handler,
@@ -397,7 +411,7 @@ describe("Connector security middleware", () => {
             headers: { authorization: "Basic abc" },
           }),
         );
-        yield* expectUnauthorized(malformed);
+        yield* expectUnauthorized(malformed, "missing_credential");
       }),
     ),
   );

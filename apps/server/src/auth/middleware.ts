@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import {
   ConnectorAuth,
   ConnectorPrincipal,
@@ -19,8 +19,12 @@ export const ConnectorAuthLive = Layer.effect(
         { credential },
       ) {
         if (!tokens.verify(credential)) {
+          const reason =
+            Redacted.value(credential).length === 0
+              ? "missing_credential"
+              : "invalid_credential";
           return yield* Effect.fail(
-            new ConnectorUnauthorized({ message: unauthorizedMessage }),
+            new ConnectorUnauthorized({ message: unauthorizedMessage, reason }),
           );
         }
 

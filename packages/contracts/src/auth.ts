@@ -1,21 +1,49 @@
 import { Context, Schema } from "effect";
+import { HttpServerRespondable, HttpServerResponse } from "effect/http";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
+
+export const ConnectorUnauthorizedReason = Schema.Literals([
+  "missing_credential",
+  "invalid_credential",
+]);
+export type ConnectorUnauthorizedReason =
+  typeof ConnectorUnauthorizedReason.Type;
+
+export const ConnectorForbiddenReason = Schema.Literals([
+  "host_not_allowed",
+  "origin_not_allowed",
+]);
+export type ConnectorForbiddenReason = typeof ConnectorForbiddenReason.Type;
 
 export class ConnectorUnauthorized extends Schema.TaggedError<ConnectorUnauthorized>()(
   "ConnectorUnauthorized",
   {
     message: Schema.String,
+    reason: ConnectorUnauthorizedReason,
   },
   { httpApiStatus: 401 },
-) {}
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ConnectorUnauthorized)(this, {
+      status: 401,
+    });
+  }
+}
 
 export class ConnectorForbidden extends Schema.TaggedError<ConnectorForbidden>()(
   "ConnectorForbidden",
   {
     message: Schema.String,
+    reason: ConnectorForbiddenReason,
   },
   { httpApiStatus: 403 },
-) {}
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ConnectorForbidden)(this, {
+      status: 403,
+    });
+  }
+}
 
 export class ConnectorPrincipal extends Context.Service<
   ConnectorPrincipal,

@@ -1,11 +1,16 @@
 import { Effect, Layer, Option } from "effect";
-import { ConnectorForbidden, ConnectorHost } from "@opencode-bazook/contracts";
+import {
+  ConnectorForbidden,
+  ConnectorHost,
+  type ConnectorForbiddenReason,
+} from "@opencode-bazook/contracts";
 import {
   Headers,
   HttpEffect,
   HttpMiddleware,
   HttpRouter,
   HttpServerRequest,
+  HttpServerRespondable,
   HttpServerResponse,
 } from "effect/http";
 import { createErrorResponseLogger } from "./logging.ts";
@@ -38,12 +43,10 @@ export const makeConnectorSecurityPolicy = (options: {
 });
 
 const forbidden = (
+  reason: ConnectorForbiddenReason,
   message: string,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
-  HttpServerResponse.schemaJson(ConnectorForbidden)(
-    new ConnectorForbidden({ message }),
-    { status: 403 },
-  ).pipe(Effect.orDie);
+  HttpServerRespondable.toResponse(new ConnectorForbidden({ message, reason }));
 
 const header = (
   request: HttpServerRequest.HttpServerRequest,
@@ -84,12 +87,12 @@ export const createSecurityMiddleware =
 
       const host = header(request, "host");
       if (host === undefined || !allowedHosts.has(host.trim().toLowerCase())) {
-        return yield* forbidden("Host not allowed");
+        return yield* forbidden("host_not_allowed", "Host not allowed");
       }
 
       const origin = header(request, "origin");
       if (origin !== undefined && !allowedOrigins.has(origin)) {
-        return yield* forbidden("Origin not allowed");
+        return yield* forbidden("origin_not_allowed", "Origin not allowed");
       }
 
       if (origin === undefined) {

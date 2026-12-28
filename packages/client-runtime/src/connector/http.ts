@@ -191,10 +191,15 @@ export const layerConnectorHttp = (
           }),
         );
 
-      return {
-        describe: () => run(client.connector.describe()),
-        health: () => run(client.health()),
-      };
+      const describe: ConnectorHttpShape["describe"] = Effect.fn(
+        "ConnectorHttp.describe",
+      )(() => run(client.connector.describe()));
+
+      const health: ConnectorHttpShape["health"] = Effect.fn(
+        "ConnectorHttp.health",
+      )(() => run(client.health()));
+
+      return { describe, health };
     }),
   ).pipe(Layer.provide(Layer.mergeAll(httpClientLayer, authLayer)));
 };

@@ -128,10 +128,11 @@ export const configProviderFromEnv = (
  * Load and validate connector config once from an explicit environment.
  * The resolved service is the single config input for the CLI and server.
  */
-export const loadConnectorConfig = (env: NodeJS.ProcessEnv) =>
-  Effect.gen(function* () {
-    return yield* ConnectorConfig;
-  }).pipe(
+export const loadConnectorConfig = Effect.fn("loadConnectorConfig")(function* (
+  env: NodeJS.ProcessEnv,
+) {
+  return yield* ConnectorConfig.pipe(
     Effect.provide(ConnectorConfigLive),
     Effect.provide(ConfigProvider.layer(configProviderFromEnv(env))),
   );
+});

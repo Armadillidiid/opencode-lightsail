@@ -30,18 +30,19 @@ export const ConnectorHandlers = HttpApiBuilder.group(
   "connector",
   (handlers) =>
     handlers.handleAll({
-      describe: (): Effect.Effect<
-        typeof ConnectorDescriptor.Type,
-        never,
-        ConnectorPrincipal
-      > =>
-        Effect.gen(function* () {
+      describe: Effect.fn("ConnectorHandlers.describe")(
+        function* (): Effect.fn.Return<
+          typeof ConnectorDescriptor.Type,
+          never,
+          ConnectorPrincipal
+        > {
           yield* ConnectorPrincipal;
           return {
             name: ConnectorName,
             version: ConnectorVersion,
           };
-        }),
+        },
+      ),
     }),
 );
 

@@ -129,32 +129,41 @@ export const layerConnectorConnection = Layer.effect(
   Effect.gen(function* () {
     const storage = yield* ConnectorStorage;
 
-    const save: ConnectorConnectionShape["save"] = (credentials) =>
-      Effect.gen(function* () {
-        const result = storage.save(credentials);
-        if (Result.isFailure(result)) {
-          return yield* Effect.fail(result.failure);
+    const load: ConnectorConnectionShape["load"] = Effect.fn(
+      "ConnectorConnection.load",
+    )(() => Effect.sync(() => storage.load()));
+
+    const save: ConnectorConnectionShape["save"] = Effect.fn(
+      "ConnectorConnection.save",
+    )(function* (credentials: ConnectorCredentials) {
+      const result = storage.save(credentials);
+      if (Result.isFailure(result)) {
+        return yield* Effect.fail(result.failure);
+      }
+    });
+
+    const clear: ConnectorConnectionShape["clear"] = Effect.fn(
+      "ConnectorConnection.clear",
+    )(() =>
+      Effect.sync(() => {
+        storage.clear();
+      }),
+    );
+
+    const ingestFragment: ConnectorConnectionShape["ingestFragment"] =
+      Effect.fn("ConnectorConnection.ingestFragment")(function* (
+        options?: TakeConnectorFragmentOptions,
+      ) {
+        const parsed = takeConnectorFragment(options);
+        if (Result.isFailure(parsed)) {
+          return yield* Effect.fail(parsed.failure);
         }
+        // The fragment decoder and storage save share the same schema; a
+        // save failure here is an invariant violation, not a user error.
+        yield* Effect.orDie(save(parsed.success));
+        return parsed.success;
       });
 
-    return {
-      load: () => Effect.sync(() => storage.load()),
-      save,
-      clear: () =>
-        Effect.sync(() => {
-          storage.clear();
-        }),
-      ingestFragment: (options) =>
-        Effect.gen(function* () {
-          const parsed = takeConnectorFragment(options);
-          if (Result.isFailure(parsed)) {
-            return yield* Effect.fail(parsed.failure);
-          }
-          // The fragment decoder and storage save share the same schema; a
-          // save failure here is an invariant violation, not a user error.
-          yield* Effect.orDie(save(parsed.success));
-          return parsed.success;
-        }),
-    };
+    return { load, save, clear, ingestFragment };
   }),
 );

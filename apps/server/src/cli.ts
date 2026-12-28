@@ -131,6 +131,16 @@ export interface CliDeps {
   readonly generateToken?: () => Redacted.Redacted<string>;
 }
 
+const startServerProgram = Effect.fn("defaultStartServer")(function* (
+  token: Redacted.Redacted<string>,
+  config: ConnectorConfigService,
+  onStarted: () => void,
+) {
+  yield* Layer.build(makeServerLiveForToken(token, config));
+  yield* Effect.sync(onStarted);
+  yield* Effect.never;
+});
+
 const defaultStartServer = ({
   token,
   config,
@@ -150,11 +160,7 @@ const defaultStartServer = ({
     };
 
     const program = Effect.scoped(
-      Effect.gen(function* () {
-        yield* Layer.build(makeServerLiveForToken(token, config));
-        yield* Effect.sync(() => settle());
-        yield* Effect.never;
-      }),
+      startServerProgram(token, config, () => settle()),
     ).pipe(
       Effect.catch((error) =>
         Effect.sync(() =>

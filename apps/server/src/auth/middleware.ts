@@ -14,17 +14,20 @@ export const ConnectorAuthLive = Layer.effect(
     const tokens = yield* ConnectorToken;
 
     return ConnectorAuth.of({
-      bearer: (httpEffect, { credential }) => {
+      bearer: Effect.fn("ConnectorAuth.bearer")(function* (
+        httpEffect,
+        { credential },
+      ) {
         if (!tokens.verify(credential)) {
-          return Effect.fail(
+          return yield* Effect.fail(
             new ConnectorUnauthorized({ message: unauthorizedMessage }),
           );
         }
 
-        return Effect.provideService(httpEffect, ConnectorPrincipal, {
+        return yield* Effect.provideService(httpEffect, ConnectorPrincipal, {
           scope: "local-browser",
         });
-      },
+      }),
     });
   }),
 );

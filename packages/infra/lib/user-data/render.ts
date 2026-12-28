@@ -194,7 +194,8 @@ export const renderUserDataStub = (
 
 /**
  * Renders the full Tailscale setup script installed by the rendered bootstrap
- * asset. Also used by the offline `pnpm render:tailscale-setup` command.
+ * asset. Also used by the offline
+ * `pnpm --filter @opencode-bazook/infra run render:tailscale-setup` command.
  */
 export const renderTailscaleSetupScript = (values: UserDataValues): string => {
   const rendered = substituteTokens(

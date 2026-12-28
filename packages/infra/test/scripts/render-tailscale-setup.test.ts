@@ -75,7 +75,9 @@ describe("render-tailscale-setup command", () => {
   it("prints help and rejects missing Tailscale context", () => {
     const help = run(["--help"]);
     expect(help.status).toBe(0);
-    expect(help.stdout).toContain("Usage: pnpm render-tailscale-setup");
+    expect(help.stdout).toContain(
+      "Usage: pnpm --filter @opencode-bazook/infra run render:tailscale-setup",
+    );
 
     const missing = run(["-c", "exposure=tailscale"]);
     expect(missing.status).toBe(1);

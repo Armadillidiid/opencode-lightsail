@@ -1,8 +1,14 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript"],
+  "plugins": ["typescript", "react", "jsx-a11y"],
+  "ignorePatterns": [
+    "apps/web/src/routeTree.gen.ts",
+    "apps/web/src/components/ui/**"
+  ],
   "settings": {},
   "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
     "typescript/await-thenable": "error",
     "typescript/ban-ts-comment": "error",
     "typescript/no-array-constructor": "error",

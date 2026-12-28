@@ -10,11 +10,19 @@ With `exposure=caddy`, the default, Caddy is the only public entry point on TCP 
 
 The repository is a pnpm workspace with the root package `opencode-bazook` as orchestrator and workspace-wide scripts (`pnpm lint`, `pnpm lint:fix`, `pnpm format`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`).
 
-- `apps/web` (`@opencode-bazook/web`) and `apps/server` (`@opencode-bazook/server`): private application workspace packages.
+- `apps/web` (`@opencode-bazook/web`): private web application workspace package.
+- `apps/server` (`@opencode-bazook/server`): Local connector CLI package, published with bin `opencode-bazook-connector` and built JavaScript in `dist`.
 - `packages/infra` (`@opencode-bazook/infra`): the CDK app (`packages/infra/bin/app.ts`), stack and config code (`packages/infra/lib/`), deployment assets (`packages/infra/assets/`), tests (`packages/infra/test/`), and offline render script (`packages/infra/scripts/render-tailscale-setup.ts`). Its scripts are `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`.
-- `packages/*`: workspace pattern ready for future shared packages.
+- `packages/contracts` (`@opencode-bazook/contracts`, private): shared Effect Schema and HttpApi contracts, credential schemas, and fragment encoding/decoding helpers.
+- `packages/client-runtime` (`@opencode-bazook/client-runtime`, private): shared browser-safe Effect Local connector runtime and transport primitives used by `apps/web`.
+
+Dependency direction: `packages/contracts` ← `packages/client-runtime` ← `apps/web`; `packages/contracts` → `apps/server` (bundled into the published artifact). `packages/contracts` imports only `effect` and local modules; `packages/client-runtime` imports only `effect`, `@opencode-bazook/contracts`, and local modules; `apps/web` never imports `apps/server`; and `apps/server` never imports `apps/web` or `packages/client-runtime`. `packages/contracts/test/import-boundaries.test.ts` enforces both the source imports and workspace package manifests.
 
 Run CDK commands from the repository root with `pnpm --filter @opencode-bazook/infra run <script>`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live in the infrastructure package.
+
+### Local connector CLI boundary
+
+The Local connector CLI runs one Effect program for config resolution, consent gating, server startup, handoff output, and optional browser launch. Browser launch uses the Effect `ChildProcessSpawner` platform service, and server lifecycle readiness is bridged through typed Effect callbacks so the listener binds before the handoff is written; bind failures exit non-zero with no handoff or browser launch, and fatal runtime causes go to stderr rather than stdout. Terminal interaction is the intentional boundary: `apps/server/src/auth/consent.ts` wraps `@clack/prompts` and `node:readline` in Promises and writes injected Node streams because those interactive libraries own stdin/stderr directly. That module is consumed only by the CLI entry layer, never by Effect server services or layers; the top-level `runCli` and Node runtime adapters are the only bridges back to process APIs.
 
 ## Deployment shape
 

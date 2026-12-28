@@ -9,12 +9,21 @@ Run from `apps/web`, or from the repo root with `pnpm --filter @opencode-bazook/
 | Script            | Description                                          |
 | ----------------- | ---------------------------------------------------- |
 | `dev`             | Start the Vite dev server on port 3000               |
-| `build`           | Build the production bundle into `dist/`             |
+| `build`           | Build into `dist/` and verify production headers     |
 | `preview`         | Serve the production build locally                   |
+| `verify:headers`  | Check security headers on the built `dist/` output   |
 | `generate-routes` | Regenerate `src/routeTree.gen.ts` from `src/routes/` |
 | `typecheck`       | Run TypeScript with `--noEmit`                       |
 
 `src/routeTree.gen.ts` is generated and committed. Do not edit it by hand; it is excluded from linting and formatting. Routes live in `src/routes/` and follow TanStack Router file-based conventions.
+
+## Security headers
+
+`src/lib/security-headers.ts` is the single source of truth for the Content Security Policy and response headers. Vite applies the development policy to `server.headers` and the production policy to `preview.headers`.
+
+`build` emits `dist/_headers` from `createSecurityHeaders("production")` for static hosts that consume the `_headers` format (Cloudflare Pages, Netlify), then runs `scripts/verify-production-headers.ts`. The script rejects a missing or stale `dist/_headers` and HTML containing CSP-blocked inline scripts, styles, or event handlers, starts Vite preview, and asserts the full production header set on `/`, `/connect`, and every built script and stylesheet asset. `verify:headers` runs the same check against an existing `dist/`.
+
+The chosen production web host or CDN must emit the same headers from `createSecurityHeaders("production")` in front of `dist/`; a host that does not consume `_headers` must configure equivalent headers from that function. Do not rely on an `index.html` meta tag: `frame-ancestors` only works as a real HTTP response header. Production CSP keeps the broad `http://127.0.0.1:*` connect source because the Local connector `PORT` is configurable at runtime; narrow it once the connector port is fixed and known at web build time.
 
 ## Aliases
 

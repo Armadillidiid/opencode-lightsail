@@ -1,0 +1,233 @@
+import {
+  ConnectorConnection,
+  ConnectorHttpCache,
+  browserSessionStorage,
+  connectorBaseUrl,
+  layerConnectorConnection,
+  layerConnectorHttpCache,
+  layerConnectorStorage,
+  type ConnectorClientError,
+  type ConnectorCredentials,
+  type ConnectorKeyValueStorage,
+} from "@opencode-bazook/client-runtime";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+import { Effect, Layer, Option, Result } from "effect";
+import { Atom } from "effect/reactivity";
+import {
+  describeConnectorFailure,
+  fragmentErrorNotice,
+  type ConnectorConnectedSnapshot,
+  type ConnectorState,
+  type DisconnectedNotice,
+} from "#/lib/connector-state.ts";
+
+export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
+
+type CredentialOrigin = "fragment" | "stored";
+
+interface ConnectorCandidate {
+  readonly origin: CredentialOrigin;
+  readonly credentials: ConnectorCredentials;
+}
+
+export interface ConnectorAtomsOptions {
+  readonly sessionStorage?: ConnectorKeyValueStorage | null;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
+  const sessionStorage =
+    options.sessionStorage === undefined
+      ? browserSessionStorage()
+      : options.sessionStorage;
+  const storageLayer = layerConnectorStorage(sessionStorage);
+  const connectorLayer = Layer.merge(
+    layerConnectorConnection.pipe(Layer.provideMerge(storageLayer)),
+    layerConnectorHttpCache,
+  );
+
+  /**
+   * One connector runtime per browser page, backed by the client-runtime layers.
+   * The connection service owns the token in memory and per-tab sessionStorage.
+   */
+  const runtime = Atom.keepAlive(Atom.runtime(connectorLayer));
+
+  const stateAtom = Atom.make<ConnectorState>({
+    status: "initializing",
+  }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:state"));
+
+  const requestDescriptor = Effect.fn("requestDescriptor")(function* (
+    credentials: ConnectorCredentials,
+  ): Effect.fn.Return<
+    ConnectorDescriptor,
+    ConnectorClientError,
+    ConnectorHttpCache
+  > {
+    const httpCache = yield* ConnectorHttpCache;
+    const http = yield* httpCache.get({
+      baseUrl: connectorBaseUrl(credentials.port),
+      token: credentials.token,
+      fetch: options.fetch,
+    });
+    return yield* http.describe();
+  });
+
+  const validateCredentials = Effect.fn("validateCredentials")(function* (
+    credentials: ConnectorCredentials,
+    origin: CredentialOrigin,
+    previous?: ConnectorConnectedSnapshot,
+  ): Effect.fn.Return<
+    ConnectorState,
+    never,
+    ConnectorConnection | ConnectorHttpCache
+  > {
+    const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
+    const result = yield* Effect.result(requestDescriptor(credentials));
+    if (Result.isSuccess(result)) {
+      if (origin === "fragment") {
+        // Fragment candidates stay in memory until the connector confirms
+        // them. The fragment decoder and storage schema agree, so a save
+        // failure here is an invariant violation, not a user error.
+        yield* Effect.orDie(connection.save(credentials));
+      }
+      return {
+        status: "connected",
+        port: credentials.port,
+        descriptor: result.success,
+      } satisfies ConnectorState;
+    }
+    const outcome = describeConnectorFailure(
+      result.failure,
+      credentials.port,
+      previous,
+    );
+    // A rejected candidate is discarded without touching any previously
+    // verified session. Only a stored session that the connector now rejects
+    // with 401 is cleared.
+    if (outcome.clearCredentials && origin === "stored") {
+      yield* connection.clear();
+    }
+    // Keep validated clients for transport retries, but drop a rejected
+    // candidate and any credential that was cleared.
+    if (outcome.clearCredentials || origin === "fragment") {
+      yield* httpCache.invalidate();
+    }
+    return outcome.state;
+  });
+
+  const initializeConnector = Effect.fn("initializeConnector")(function* (
+    get: Atom.AtomContext,
+  ): Effect.fn.Return<
+    ConnectorState,
+    never,
+    ConnectorConnection | ConnectorHttpCache
+  > {
+    get.set(stateAtom, { status: "initializing" });
+    const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
+    const fragment = yield* Effect.result(connection.takeFragment());
+
+    let candidate: ConnectorCandidate | undefined;
+    let notice: DisconnectedNotice | undefined;
+    if (Result.isSuccess(fragment)) {
+      candidate = { origin: "fragment", credentials: fragment.success };
+    } else if (fragment.failure.reason === "missing-fragment") {
+      const stored = yield* connection.load();
+      if (Option.isSome(stored)) {
+        candidate = { origin: "stored", credentials: stored.value };
+      }
+    } else {
+      // An invalid handoff fragment is an explicit connect attempt; clear any
+      // previously stored session so the next reload cannot silently reconnect
+      // with stale credentials.
+      yield* connection.clear();
+      notice = fragmentErrorNotice(fragment.failure.reason);
+    }
+
+    if (candidate === undefined) {
+      yield* httpCache.invalidate();
+      const next: ConnectorState =
+        notice === undefined
+          ? { status: "disconnected" }
+          : { status: "disconnected", notice };
+      get.set(stateAtom, next);
+      return next;
+    }
+
+    get.set(stateAtom, {
+      status: "connecting",
+      port: candidate.credentials.port,
+    });
+    const next = yield* validateCredentials(
+      candidate.credentials,
+      candidate.origin,
+    );
+    get.set(stateAtom, next);
+    return next;
+  });
+
+  /**
+   * Keep-alive atom effect: mounting it reads/validates once per page and its
+   * cached AsyncResult prevents Strict Mode or remounts from consuming the
+   * fragment twice.
+   */
+  const initializeAtom = runtime
+    .atom(initializeConnector)
+    .pipe(Atom.keepAlive, Atom.withLabel("web:connector:initialize"));
+
+  const revalidateConnector = Effect.fn("revalidateConnector")(function* (
+    previous: RevalidateConnectorArg,
+    get: Atom.FnContext,
+  ) {
+    const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
+    const stored = yield* connection.load();
+    if (Option.isNone(stored)) {
+      yield* httpCache.invalidate();
+      get.set(stateAtom, { status: "disconnected" });
+      return;
+    }
+    const credentials = stored.value;
+    const snapshot = previous ?? undefined;
+    get.set(stateAtom, {
+      status: "connecting",
+      port: credentials.port,
+      ...(snapshot === undefined ? {} : { previous: snapshot }),
+    });
+    const next = yield* validateCredentials(credentials, "stored", snapshot);
+    get.set(stateAtom, next);
+  });
+
+  const revalidateAtom =
+    runtime.fn<RevalidateConnectorArg>()(revalidateConnector);
+
+  const disconnectConnector = Effect.fn("disconnectConnector")(function* (
+    _arg: void,
+    get: Atom.FnContext,
+  ) {
+    const connection = yield* ConnectorConnection;
+    const httpCache = yield* ConnectorHttpCache;
+    yield* connection.clear();
+    yield* httpCache.invalidate();
+    get.set(stateAtom, { status: "disconnected" });
+  });
+
+  const disconnectAtom = runtime.fn<void>()(disconnectConnector);
+
+  return {
+    runtime,
+    stateAtom,
+    initializeAtom,
+    revalidateAtom,
+    disconnectAtom,
+  };
+};
+
+const defaultAtoms = createConnectorAtoms();
+
+export const connectorRuntime = defaultAtoms.runtime;
+export const connectorStateAtom = defaultAtoms.stateAtom;
+export const initializeConnectorAtom = defaultAtoms.initializeAtom;
+export const revalidateConnectorAtom = defaultAtoms.revalidateAtom;
+export const disconnectConnectorAtom = defaultAtoms.disconnectAtom;

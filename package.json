@@ -14,12 +14,16 @@
   "author": "",
   "type": "module",
   "scripts": {
+    "web": "pnpm --filter @opencode-bazook/web",
+    "server": "pnpm --filter @opencode-bazook/server",
     "lint": "oxlint --type-aware",
     "lint:fix": "oxlint --type-aware --fix",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "typecheck": "pnpm -r --if-present run typecheck",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:bin": "pnpm --filter @opencode-bazook/server run test:bin",
+    "test:bin:artifact": "pnpm --filter @opencode-bazook/server run test:bin:artifact"
   },
   "devDependencies": {
     "@types/node": "catalog:",

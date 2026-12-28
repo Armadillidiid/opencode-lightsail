@@ -9,13 +9,17 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "generate-routes": "tsr generate",
-    "build": "vite build",
+    "build": "vite build && node scripts/verify-production-headers.ts",
     "preview": "vite preview",
+    "verify:headers": "node scripts/verify-production-headers.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@base-ui/react": "catalog:",
+    "@effect/atom-react": "catalog:",
     "@fontsource-variable/geist": "catalog:",
+    "@opencode-bazook/client-runtime": "workspace:*",
+    "@opencode-bazook/contracts": "workspace:*",
     "@shadcn/react": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-devtools": "catalog:",
@@ -26,6 +30,7 @@
     "cmdk": "catalog:",
     "cn": "catalog:",
     "date-fns": "catalog:",
+    "effect": "catalog:",
     "embla-carousel-react": "catalog:",
     "input-otp": "catalog:",
     "lucide-react": "catalog:",

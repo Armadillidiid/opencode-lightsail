@@ -1,0 +1,609 @@
+import { assert, describe, it } from "@effect/vitest";
+import { CANCEL_SYMBOL } from "@clack/prompts";
+import { decodeConnectorFragment } from "@opencode-bazook/contracts";
+import { Effect, Redacted, Result } from "effect";
+import packageJson from "../package.json" with { type: "json" };
+import { createServer, type Server } from "node:net";
+import { PassThrough, Writable } from "node:stream";
+import {
+  clackIntroTitle,
+  consentWarning,
+  isAffirmativeAnswer,
+  promptClackConfirm,
+  promptConfirm,
+} from "../src/auth/consent.ts";
+import {
+  buildHandoffUrl,
+  cliUsage,
+  parseCliArgs,
+  runCli,
+  type CliDeps,
+  type StartServerOptions,
+} from "../src/cli.ts";
+
+const createOutput = () => {
+  let text = "";
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      text += String(chunk);
+      callback();
+    },
+  });
+  return { stream, text: () => text };
+};
+
+const testToken = "test-token-abc123";
+
+const withOccupiedPort = <A, E>(
+  use: (port: number) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | Error> =>
+  Effect.acquireUseRelease(
+    Effect.callback<{ readonly server: Server; readonly port: number }, Error>(
+      (resume) => {
+        const server = createServer();
+        server.once("error", (error) => resume(Effect.fail(error)));
+        server.listen(0, "127.0.0.1", () => {
+          const address = server.address();
+          if (address === null || typeof address === "string") {
+            server.close();
+            resume(Effect.fail(new Error("Expected an inet address")));
+            return;
+          }
+          resume(Effect.succeed({ server, port: address.port }));
+        });
+      },
+    ),
+    ({ port }) => use(port),
+    ({ server }) =>
+      Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void));
+      }),
+  );
+
+const makeDeps = (overrides: Partial<CliDeps> = {}) => {
+  const stdout = createOutput();
+  const stderr = createOutput();
+  const started: StartServerOptions[] = [];
+  const opened: string[] = [];
+  let tokenCalls = 0;
+  const deps: CliDeps = {
+    stdin: new PassThrough(),
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    env: {
+      PORT: "51000",
+      CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+    },
+    confirm: () => Effect.succeed(true),
+    openUrl: (url) =>
+      Effect.sync(() => {
+        opened.push(url);
+      }),
+    startServer: (options) =>
+      Effect.sync(() => {
+        started.push(options);
+      }),
+    generateToken: () => {
+      tokenCalls += 1;
+      return Redacted.make(testToken);
+    },
+    ...overrides,
+  };
+  return {
+    deps,
+    stdout,
+    stderr,
+    started,
+    opened,
+    tokenCalls: () => tokenCalls,
+  };
+};
+
+const makeInteractiveClackDeps = (outcome: boolean | symbol) =>
+  makeDeps({
+    interactive: true,
+    confirm: (options) =>
+      Effect.promise(() => promptClackConfirm(options, async () => outcome)),
+  });
+
+const askPrompt = async (answer: string | undefined): Promise<boolean> => {
+  const input = new PassThrough();
+  const output = createOutput();
+  const result = promptConfirm({
+    input,
+    output: output.stream,
+    prompt: "Continue? ",
+  });
+  if (answer === undefined) {
+    input.end();
+  } else {
+    input.end(answer);
+  }
+  return result;
+};
+
+describe("CLI argument parsing", () => {
+  it("defaults to no bypass, no auto-open, and no info flags", () => {
+    assert.deepStrictEqual(parseCliArgs([]), {
+      ok: true,
+      options: { yes: false, open: false, help: false, version: false },
+    });
+  });
+
+  it("parses --yes and --open in any order", () => {
+    assert.deepStrictEqual(parseCliArgs(["--open", "--yes"]), {
+      ok: true,
+      options: { yes: true, open: true, help: false, version: false },
+    });
+  });
+
+  it("parses --help and --version", () => {
+    assert.deepStrictEqual(parseCliArgs(["--version", "--help"]), {
+      ok: true,
+      options: { yes: false, open: false, help: true, version: true },
+    });
+  });
+
+  it("rejects unknown arguments clearly", () => {
+    const parsed = parseCliArgs(["--host", "0.0.0.0"]);
+    assert.strictEqual(parsed.ok, false);
+    if (!parsed.ok) {
+      assert.include(parsed.error, "Unknown argument: --host");
+      assert.include(parsed.error, "Usage:");
+    }
+  });
+
+  it("documents flags and configured origins in usage", () => {
+    assert.include(cliUsage, "Usage: opencode-bazook-connector");
+    assert.include(cliUsage, "--yes");
+    assert.include(cliUsage, "--open");
+    assert.include(cliUsage, "--help");
+    assert.include(cliUsage, "--version");
+    assert.include(cliUsage, "CONNECTOR_WEB_ORIGIN");
+    assert.include(cliUsage, "CONNECTOR_DEV_ORIGINS");
+    assert.include(cliUsage, "http://localhost:3000");
+    assert.include(cliUsage, "http://127.0.0.1:3000");
+    assert.include(cliUsage, "PORT");
+    assert.include(cliUsage, "48456");
+  });
+});
+
+describe("Consent prompt", () => {
+  it("warns about access with this process's credentials", () => {
+    const warning = consentWarning("https://app.example.com");
+    assert.include(warning, "WARNING");
+    assert.include(warning, "hosted frontend");
+    assert.include(warning, "https://app.example.com");
+    assert.include(warning, "credentials");
+    assert.include(warning, "permissions");
+    assert.include(warning, "--yes");
+  });
+
+  it("accepts only explicit yes answers", () => {
+    assert.strictEqual(isAffirmativeAnswer("y"), true);
+    assert.strictEqual(isAffirmativeAnswer("YES"), true);
+    assert.strictEqual(isAffirmativeAnswer(" yes "), true);
+    assert.strictEqual(isAffirmativeAnswer(""), false);
+    assert.strictEqual(isAffirmativeAnswer("n"), false);
+    assert.strictEqual(isAffirmativeAnswer("no"), false);
+    assert.strictEqual(isAffirmativeAnswer("maybe"), false);
+  });
+
+  it("prompts accept and decline from stdin", async () => {
+    assert.strictEqual(await askPrompt("y\n"), true);
+    assert.strictEqual(await askPrompt("yes\n"), true);
+    assert.strictEqual(await askPrompt("n\n"), false);
+    assert.strictEqual(await askPrompt("\n"), false);
+    assert.strictEqual(await askPrompt("maybe\n"), false);
+  });
+
+  it("declines on EOF/non-interactive input", async () => {
+    assert.strictEqual(await askPrompt(undefined), false);
+  });
+});
+
+describe("Handoff formatting", () => {
+  it("puts token and port in the fragment with no query string", () => {
+    const handoffToken = "aZ09_-".repeat(8);
+    const handoff = new URL(
+      buildHandoffUrl("https://app.example.com", handoffToken, 48456),
+    );
+    assert.strictEqual(handoff.origin, "https://app.example.com");
+    assert.strictEqual(handoff.pathname, "/connect");
+    assert.strictEqual(handoff.search, "");
+    assert.strictEqual(handoff.searchParams.get("token"), null);
+    assert.strictEqual(handoff.hash.startsWith("#token="), true);
+    const decoded = decodeConnectorFragment(handoff.hash);
+    assert.isTrue(Result.isSuccess(decoded));
+    if (Result.isSuccess(decoded)) {
+      assert.strictEqual(Redacted.value(decoded.success.token), handoffToken);
+      assert.strictEqual(decoded.success.port, 48456);
+    }
+    assert.isFalse(handoff.toString().includes("?"));
+  });
+});
+
+describe("runCli", () => {
+  it("prints usage to stdout and exits 0 for --help without side effects", async () => {
+    const harness = makeDeps({
+      env: { PORT: "abc" },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for --help")),
+    });
+
+    const exitCode = await runCli(["--help"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.stdout.text(), cliUsage);
+    assert.strictEqual(harness.stderr.text(), "");
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.deepStrictEqual(harness.opened, []);
+  });
+
+  it("prints the package version to stdout and exits 0 for --version", async () => {
+    const harness = makeDeps({
+      env: { PORT: "abc" },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for --version")),
+    });
+
+    const exitCode = await runCli(["--version"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.stdout.text(), packageJson.version + "\n");
+    assert.strictEqual(harness.stderr.text(), "");
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.deepStrictEqual(harness.opened, []);
+  });
+
+  it("still rejects unknown arguments alongside --help", async () => {
+    const harness = makeDeps();
+
+    const exitCode = await runCli(["--help", "--bogus"], harness.deps);
+
+    assert.strictEqual(exitCode, 2);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "Unknown argument: --bogus");
+  });
+
+  it("requires consent and starts only after accept", async () => {
+    let confirmCalls = 0;
+    const harness = makeDeps({
+      confirm: () =>
+        Effect.sync(() => {
+          confirmCalls += 1;
+          return true;
+        }),
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(confirmCalls, 1);
+    assert.strictEqual(harness.started.length, 1);
+    assert.strictEqual(harness.tokenCalls(), 1);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.include(harness.stderr.text(), "credentials");
+    const lines = harness.stdout.text().trim().split("\n");
+    assert.strictEqual(lines.length, 2);
+    assert.strictEqual(lines[1], "Manual token: " + testToken);
+    const handoff = new URL(lines[0].replace(/^Connect URL: /, ""));
+    assert.strictEqual(handoff.origin, "https://app.example.com");
+    assert.strictEqual(handoff.pathname, "/connect");
+    assert.strictEqual(handoff.search, "");
+    const decoded = decodeConnectorFragment(handoff.hash);
+    assert.isTrue(Result.isSuccess(decoded));
+    if (Result.isSuccess(decoded)) {
+      assert.strictEqual(Redacted.value(decoded.success.token), testToken);
+      assert.strictEqual(decoded.success.port, 51000);
+    }
+    assert.notInclude(harness.stderr.text(), testToken);
+    assert.strictEqual(Redacted.value(harness.started[0].token), testToken);
+    assert.strictEqual(harness.started[0].config.port, 51000);
+    assert.strictEqual(
+      harness.started[0].config.webOrigin,
+      "https://app.example.com",
+    );
+  });
+
+  it("emits the handoff only after the server is ready", async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release = () => {};
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const harness = makeDeps({
+      startServer: () =>
+        Effect.promise(async () => {
+          markStarted();
+          await ready;
+        }),
+    });
+
+    const running = runCli(["--yes"], harness.deps);
+    await started;
+    assert.strictEqual(harness.stdout.text(), "");
+    release();
+
+    assert.strictEqual(await running, 0);
+    assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("fails without handoff or browser open when server startup fails", async () => {
+    const harness = makeDeps({
+      startServer: () => Effect.fail(new Error("address already in use")),
+    });
+
+    const exitCode = await runCli(["--yes", "--open"], harness.deps);
+
+    assert.strictEqual(exitCode, 1);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.deepStrictEqual(harness.opened, []);
+    assert.include(
+      harness.stderr.text(),
+      "Failed to start Local connector: address already in use",
+    );
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it.live("fails without handoff when the configured port is occupied", () =>
+    withOccupiedPort((port) =>
+      Effect.gen(function* () {
+        const harness = makeDeps({
+          env: {
+            PORT: String(port),
+            CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+          },
+          startServer: undefined,
+        });
+
+        const exitCode = yield* Effect.promise(() =>
+          runCli(["--yes", "--open"], harness.deps),
+        );
+
+        assert.strictEqual(exitCode, 1);
+        assert.strictEqual(harness.stdout.text(), "");
+        assert.deepStrictEqual(harness.opened, []);
+        assert.include(
+          harness.stderr.text(),
+          "Failed to start Local connector:",
+        );
+        assert.include(harness.stderr.text(), "EADDRINUSE");
+        assert.notInclude(harness.stderr.text(), testToken);
+      }),
+    ),
+  );
+
+  it("declines cleanly without token generation, listener, or stdout", async () => {
+    const harness = makeDeps({ confirm: () => Effect.succeed(false) });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("declines on EOF from default stdin prompt", async () => {
+    const input = new PassThrough();
+    input.end();
+    const harness = makeDeps({ stdin: input, confirm: undefined });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.stdout.text(), "");
+  });
+
+  it("renders clack intro/warning and accepts interactive clack confirm", async () => {
+    let seenInitialValue: boolean | undefined;
+    let seenOutput: Writable | undefined;
+    const harness = makeDeps({
+      interactive: true,
+      confirm: (options) =>
+        Effect.promise(() =>
+          promptClackConfirm(options, async (prompt) => {
+            seenInitialValue = prompt.initialValue;
+            seenOutput = prompt.output;
+            return true;
+          }),
+        ),
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(seenInitialValue, false);
+    assert.strictEqual(seenOutput, harness.stderr.stream);
+    assert.strictEqual(harness.started.length, 1);
+    assert.strictEqual(harness.tokenCalls(), 1);
+    assert.include(harness.stderr.text(), clackIntroTitle);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.include(harness.stderr.text(), "Starting the Local connector");
+    assert.notInclude(harness.stderr.text(), testToken);
+    const lines = harness.stdout.text().trim().split("\n");
+    assert.strictEqual(lines.length, 2);
+    assert.strictEqual(lines[0].startsWith("Connect URL: "), true);
+    assert.strictEqual(lines[1], "Manual token: " + testToken);
+  });
+
+  it("declines interactive clack confirm without token, listener, or stdout", async () => {
+    const harness = makeInteractiveClackDeps(false);
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("treats interactive clack cancel as refusal", async () => {
+    const harness = makeInteractiveClackDeps(CANCEL_SYMBOL);
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("--yes skips the interactive clack prompt but still warns on stderr", async () => {
+    const harness = makeDeps({
+      interactive: true,
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called with --yes")),
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.include(harness.stderr.text(), clackIntroTitle);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.notInclude(harness.stderr.text(), testToken);
+    assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("accepts an explicit yes line from non-TTY piped stdin", async () => {
+    const input = new PassThrough();
+    input.end("yes\n");
+    const harness = makeDeps({
+      stdin: input,
+      confirm: undefined,
+      interactive: false,
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.strictEqual(harness.tokenCalls(), 1);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.notInclude(harness.stderr.text(), clackIntroTitle);
+    assert.notInclude(harness.stderr.text(), testToken);
+    const lines = harness.stdout.text().trim().split("\n");
+    assert.strictEqual(lines.length, 2);
+    assert.strictEqual(lines[1], "Manual token: " + testToken);
+  });
+
+  it("declines a no line from non-TTY piped stdin without side effects", async () => {
+    const input = new PassThrough();
+    input.end("no\n");
+    const harness = makeDeps({
+      stdin: input,
+      confirm: undefined,
+      interactive: false,
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("--yes bypasses the prompt explicitly", async () => {
+    const harness = makeDeps({
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called with --yes")),
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("defaults the web origin to the local dev origin", async () => {
+    const harness = makeDeps({
+      env: { PORT: "48456" },
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    const line = harness.stdout.text().trim().split("\n")[0];
+    const handoff = new URL(line.replace(/^Connect URL: /, ""));
+    assert.strictEqual(handoff.origin, "http://localhost:3000");
+    assert.strictEqual(handoff.pathname, "/connect");
+    const fragment = new URLSearchParams(handoff.hash.slice(1));
+    assert.strictEqual(fragment.get("port"), "48456");
+  });
+
+  it("--open opens the bare web origin without token and defaults to no open", async () => {
+    const defaultHarness = makeDeps();
+    await runCli(["--yes"], defaultHarness.deps);
+    assert.deepStrictEqual(defaultHarness.opened, []);
+
+    const openHarness = makeDeps();
+    const exitCode = await runCli(["--yes", "--open"], openHarness.deps);
+    assert.strictEqual(exitCode, 0);
+    assert.deepStrictEqual(openHarness.opened, ["https://app.example.com"]);
+    const openedUrl = openHarness.opened[0];
+    assert.notInclude(openedUrl, testToken);
+    assert.notInclude(openedUrl, "#");
+    assert.notInclude(openedUrl, "?");
+  });
+
+  it("warns and continues when opening the browser fails", async () => {
+    const harness = makeDeps({
+      openUrl: () => Effect.fail(new Error("no opener")),
+    });
+
+    const exitCode = await runCli(["--yes", "--open"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.include(harness.stderr.text(), "failed to open the browser");
+    assert.include(harness.stdout.text(), "Connect URL:");
+  });
+
+  it("fails fast on invalid PORT with the existing error message", async () => {
+    const harness = makeDeps({
+      env: { PORT: "abc" },
+      confirm: () =>
+        Effect.die(new Error("confirm must not be called for invalid config")),
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 1);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "PORT");
+    assert.include(
+      harness.stderr.text(),
+      "Expected a string representing a finite number",
+    );
+  });
+
+  it("fails fast on unknown arguments", async () => {
+    const harness = makeDeps();
+
+    const exitCode = await runCli(["--port", "1234"], harness.deps);
+
+    assert.strictEqual(exitCode, 2);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "Unknown argument: --port");
+  });
+});

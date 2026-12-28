@@ -1,0 +1,208 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Layer, Logger, References } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { ConnectorToken } from "../src/auth/token.ts";
+import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { defectResponseLayer } from "../src/http/errors.ts";
+import { UrlRedactionLive } from "../src/http/logging.ts";
+import {
+  makeConnectorSecurityLayer,
+  makeConnectorSecurityPolicy,
+} from "../src/http/security.ts";
+import { ApiLive } from "../src/server.ts";
+
+const TestToken = "request-logging-test-token";
+const HostedWebOrigin = "https://app.example.test";
+const Port = DefaultPort;
+const BaseUrl = `http://127.0.0.1:${Port}`;
+
+interface CapturedLog {
+  readonly annotations: Readonly<Record<string, unknown>>;
+  readonly level: string;
+  readonly message: string;
+}
+
+const makeLogCollector = () => {
+  const logs: CapturedLog[] = [];
+  const logger = Logger.make<unknown, void>((options) => {
+    logs.push({
+      annotations: {
+        ...options.fiber.getRef(References.CurrentLogAnnotations),
+      },
+      level: options.logLevel,
+      message: Array.isArray(options.message)
+        ? options.message
+            .map((part) => (typeof part === "string" ? part : String(part)))
+            .join(" ")
+        : String(options.message),
+    });
+  });
+  return { logs, layer: Logger.layer([logger]) };
+};
+
+const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
+  Layer.mergeAll(
+    ApiLive,
+    makeConnectorSecurityLayer(
+      makeConnectorSecurityPolicy({
+        host: "127.0.0.1",
+        port: Port,
+        allowedOrigins: [HostedWebOrigin, ...DefaultDevWebOrigins],
+      }),
+    ),
+    defectResponseLayer,
+    UrlRedactionLive,
+    loggerLayer,
+  ).pipe(
+    Layer.provide(ConnectorToken.layerOf(TestToken)),
+    Layer.provide(HttpServer.layerServices),
+  );
+
+type Handler = (request: Request) => Promise<Response>;
+
+const withHandler = <A, E>(
+  layer: Layer.Layer<never, never, HttpRouter.HttpRouter>,
+  f: (handler: Handler) => Effect.Effect<A, E>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => HttpRouter.toWebHandler(layer, { disableLogger: true })),
+    ({ handler }) => f(handler),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+
+const request = (
+  path: string,
+  options: {
+    readonly method?: string;
+    readonly headers?: Record<string, string>;
+  } = {},
+): Request =>
+  new Request(BaseUrl + path, {
+    method: options.method,
+    headers: {
+      host: `127.0.0.1:${Port}`,
+      ...options.headers,
+    },
+  });
+
+describe("Error-response request logging", () => {
+  it.effect(
+    "logs failed requests with redacted URLs and never logs headers or tokens",
+    () => {
+      const collector = makeLogCollector();
+      return withHandler(makeAppLayer(collector.layer), (handler) =>
+        Effect.gen(function* () {
+          const unauthorized = yield* Effect.tryPromise(() =>
+            handler(
+              request(
+                "/connector?token=query-secret&api_key=api-key-secret&port=48456",
+                {
+                  headers: {
+                    authorization: "Bearer leaked-bearer-token",
+                    cookie: "session=cookie-secret",
+                  },
+                },
+              ),
+            ),
+          );
+          assert.strictEqual(unauthorized.status, 401);
+
+          assert.strictEqual(collector.logs.length, 1);
+          const log = collector.logs[0];
+          assert.strictEqual(log.level, "Error");
+          assert.strictEqual(log.message, "request failed");
+          assert.strictEqual(log.annotations["http.method"], "GET");
+          assert.strictEqual(
+            log.annotations["http.url"],
+            "/connector?token=REDACTED&api_key=REDACTED&port=48456",
+          );
+          assert.strictEqual(log.annotations["http.status"], 401);
+          const serialized = JSON.stringify(collector.logs);
+          assert.notInclude(serialized, "leaked-bearer-token");
+          assert.notInclude(serialized, "query-secret");
+          assert.notInclude(serialized, "api-key-secret");
+          assert.notInclude(serialized, "cookie-secret");
+
+          const healthy = yield* Effect.tryPromise(() =>
+            handler(
+              request("/connector?token=query-secret", {
+                headers: { authorization: `Bearer ${TestToken}` },
+              }),
+            ),
+          );
+          assert.strictEqual(healthy.status, 200);
+          assert.strictEqual(collector.logs.length, 1);
+          assert.notInclude(JSON.stringify(collector.logs), TestToken);
+        }),
+      );
+    },
+  );
+
+  it.effect("logs Host and Origin rejections with redacted URLs", () => {
+    const collector = makeLogCollector();
+    return withHandler(makeAppLayer(collector.layer), (handler) =>
+      Effect.gen(function* () {
+        const forbiddenHost = yield* Effect.tryPromise(() =>
+          handler(
+            request("/health?token=host-secret", {
+              headers: { host: "evil.example" },
+            }),
+          ),
+        );
+        assert.strictEqual(forbiddenHost.status, 403);
+
+        const forbiddenOrigin = yield* Effect.tryPromise(() =>
+          handler(
+            request("/health?token=origin-secret", {
+              headers: {
+                origin: "https://evil.example",
+                cookie: "session=cookie-secret",
+              },
+            }),
+          ),
+        );
+        assert.strictEqual(forbiddenOrigin.status, 403);
+
+        assert.strictEqual(collector.logs.length, 2);
+        assert.strictEqual(
+          collector.logs[0].annotations["http.url"],
+          "/health?token=REDACTED",
+        );
+        assert.strictEqual(collector.logs[0].annotations["http.status"], 403);
+        assert.strictEqual(
+          collector.logs[1].annotations["http.url"],
+          "/health?token=REDACTED",
+        );
+        assert.strictEqual(collector.logs[1].annotations["http.status"], 403);
+        const serialized = JSON.stringify(collector.logs);
+        assert.notInclude(serialized, "host-secret");
+        assert.notInclude(serialized, "origin-secret");
+        assert.notInclude(serialized, "evil.example");
+        assert.notInclude(serialized, "cookie-secret");
+      }),
+    );
+  });
+
+  it.effect("logs route-not-found responses with redacted URLs", () => {
+    const collector = makeLogCollector();
+    return withHandler(makeAppLayer(collector.layer), (handler) =>
+      Effect.gen(function* () {
+        const missing = yield* Effect.tryPromise(() =>
+          handler(request("/does-not-exist?token=missing-secret")),
+        );
+        assert.strictEqual(missing.status, 404);
+
+        assert.strictEqual(collector.logs.length, 1);
+        const log = collector.logs[0];
+        assert.strictEqual(log.level, "Error");
+        assert.strictEqual(log.annotations["http.method"], "GET");
+        assert.strictEqual(
+          log.annotations["http.url"],
+          "/does-not-exist?token=REDACTED",
+        );
+        assert.strictEqual(log.annotations["http.status"], 404);
+        assert.notInclude(JSON.stringify(collector.logs), "missing-secret");
+      }),
+    );
+  });
+});

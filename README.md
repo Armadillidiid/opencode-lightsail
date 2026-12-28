@@ -29,11 +29,14 @@ This repository is a pnpm workspace with the root package `opencode-bazook` as o
 ```text
 apps/
   web/        @opencode-bazook/web (private app package)
-  server/     @opencode-bazook/server (private app package)
+  server/     @opencode-bazook/server (Local connector CLI, bin opencode-bazook-connector)
 packages/
-  infra/      @opencode-bazook/infra (CDK app, deployment assets, offline render script)
-  */          reserved for future shared packages
+  contracts/       @opencode-bazook/contracts (private; shared Effect Schema/HttpApi contracts)
+  client-runtime/  @opencode-bazook/client-runtime (private; browser-safe Effect connector runtime)
+  infra/           @opencode-bazook/infra (CDK app, deployment assets, offline render script)
 ```
+
+Dependency direction: `packages/contracts` ← `packages/client-runtime` ← `apps/web`, and `packages/contracts` → `apps/server` (bundled into the published artifact). `packages/contracts` imports only `effect` and local modules; `packages/client-runtime` imports only `effect`, `@opencode-bazook/contracts`, and local modules; `apps/web` never imports `apps/server`; and `apps/server` never imports `apps/web` or `packages/client-runtime`. `packages/contracts/test/import-boundaries.test.ts` enforces both the source imports and workspace package manifests.
 
 Run CDK commands through the infrastructure package:
 
@@ -163,6 +166,24 @@ OPENCODE_PASSWORD='<password>' opencode --server <OpenCodeUrl>
 ```
 
 See [connect and inspect](docs/runbook.md#connect-and-inspect) and the [OpenCode web docs](https://opencode.ai/docs/cli/web/).
+
+## Local connector
+
+The Local connector CLI runs on the operator's computer and lets the hosted frontend call local infrastructure operations:
+
+```bash
+opencode-bazook-connector [--yes] [--open] [--help] [--version]
+```
+
+It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. After the listener binds, startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout; bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. The CLI version is derived from `apps/server/package.json`, and the Vite build externalizes every runtime dependency declared in that manifest while bundling the private contracts package. From the repository root, `pnpm test:bin:artifact` packs and scans the artifact without network access, and `pnpm test:bin` also installs the tarball and exercises the published bin.
+
+| Setting                 | Default                                                   | Purpose                                                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_WEB_ORIGIN`  | `http://localhost:3000`                                   | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard.                                    |
+| `CONNECTOR_DEV_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` when unset* | Comma-separated exact local development origins allowed in addition to `CONNECTOR_WEB_ORIGIN`. Set an empty value to disable dev origins; blank entries and wildcards are rejected. Same setting feeds the web CSP. |
+| `PORT`                  | `48456`                                                   | Loopback connector port, an integer from `1` to `65535`.                                                                                                                                                            |
+
+\* The default dev origins apply only when `CONNECTOR_WEB_ORIGIN` is unset (local development). When `CONNECTOR_WEB_ORIGIN` is configured, only that hosted origin is allowlisted unless `CONNECTOR_DEV_ORIGINS` explicitly adds dev origins. Dev origins are exact configured origins, not arbitrary localhost ports. Invalid configuration fails startup with a `ConfigError`. See [Local connector CLI](docs/runbook.md#local-connector-cli) for details.
 
 ## Update OpenCode
 

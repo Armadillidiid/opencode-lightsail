@@ -96,6 +96,10 @@ The persistent directory on the Instance where repositories are cloned and agent
 
 A local TUI or web browser connecting to the OpenCode server. Clients do not own sessions. The OpenCode server does.
 
+## Local connector
+
+The process on the operator's computer that gives the hosted frontend access to infrastructure operations. There is one Local connector per operator machine. It binds only to loopback and is reached only by the frontend, not by other local processes. It does not host OpenCode sessions.
+
 ## Provider credential
 
 An API key or OAuth token used by the OpenCode server to call a model provider. Env-style provider credentials belong in the [Secrets parameter](#secrets-parameter) and are written to root-only `/opt/opencode/secrets.env`. They never belong in CDK context, the template, user data, the bootstrap asset, the Backup bucket, or logs. OpenCode-managed provider credentials may also live in the OpenCode database and are treated as secrets in S3 backups.

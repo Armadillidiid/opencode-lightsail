@@ -10,7 +10,8 @@ With `exposure=caddy`, the default, Caddy is the only public entry point on TCP 
 
 The repository is a pnpm workspace with the root package `opencode-bazook` as orchestrator and workspace-wide scripts (`pnpm lint`, `pnpm lint:fix`, `pnpm format`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`).
 
-- `apps/web` (`@opencode-bazook/web`) and `apps/server` (`@opencode-bazook/server`): private application workspace packages.
+- `apps/web` (`@opencode-bazook/web`): private web application workspace package.
+- `apps/server` (`@opencode-bazook/server`): Local connector CLI package, published with bin `opencode-bazook-connector` and built JavaScript in `dist`.
 - `packages/infra` (`@opencode-bazook/infra`): the CDK app (`packages/infra/bin/app.ts`), stack and config code (`packages/infra/lib/`), deployment assets (`packages/infra/assets/`), tests (`packages/infra/test/`), and offline render script (`packages/infra/scripts/render-tailscale-setup.ts`). Its scripts are `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`.
 - `packages/*`: workspace pattern ready for future shared packages.
 

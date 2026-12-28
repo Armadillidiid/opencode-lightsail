@@ -29,7 +29,7 @@ This repository is a pnpm workspace with the root package `opencode-bazook` as o
 ```text
 apps/
   web/        @opencode-bazook/web (private app package)
-  server/     @opencode-bazook/server (private app package)
+  server/     @opencode-bazook/server (Local connector CLI, bin opencode-bazook-connector)
 packages/
   infra/      @opencode-bazook/infra (CDK app, deployment assets, offline render script)
   */          reserved for future shared packages

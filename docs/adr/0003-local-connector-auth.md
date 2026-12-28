@@ -28,8 +28,15 @@ This decision builds on the Phase 1 scaffold decisions already locked in `docs/p
 
 - **Loopback only.** Bind strictly to `127.0.0.1`, never `0.0.0.0` or another interface. Default port `48456`; allow the `PORT` environment override, validated as an integer in `1..65535` and failing fast on invalid values. Do not add a `--host` option for the Local connector.
 - **Explicit consent.** Before starting, print a warning that the Local connector lets the hosted frontend invoke Local connector operations using the process's local credentials and permissions (including future AWS proxy calls). Require explicit confirmation unless the operator passes `--yes`; `--yes` is the only bypass. No automatic consent.
-- **Startup handoff.** Print the connect URL to stdout only, in the form `<web-origin>/connect#token=<token>&port=<port>`. Never put the token in a query string, argv, environment variables, or log lines. Default does not auto-open a browser; if an explicit `--open` option is later added, open the bare hosted frontend origin without the token in argv. Never send the token to a hosted frontend server endpoint; token exchange is browser-to-loopback only.
+- **Startup handoff.** Print the connect URL to stdout only, in the form `<web-origin>/connect#token=<token>&port=<port>`. Never put the token in a query string, argv, environment variables, or log lines. Default does not auto-open a browser; `--open` opens the bare hosted frontend origin without the token in argv. Never send the token to a hosted frontend server endpoint; token exchange is browser-to-loopback only.
 - **Health.** `GET /health` remains the only unauthenticated endpoint and returns only `{ "status": "ok" }`, with no dependency checks, versions, or other data.
+
+### CLI distribution and terminal UX
+
+- **Package and bin names.** `apps/server` publishes as the public npm package `@opencode-bazook/server` (MIT, `publishConfig.access = "public"`, `engines.node >= 24`) with the bin name `opencode-bazook-connector`. Source workflows remain `pnpm --filter @opencode-bazook/server run dev` and `start`; the installed entrypoint is `opencode-bazook-connector` / `npx @opencode-bazook/server`.
+- **Published artifact.** `build` (also run by `prepack`) uses Vite in Node SSR mode to emit runnable JavaScript at `dist/cli.mjs` (preserving `#!/usr/bin/env node`) and `dist/index.mjs`. The build bundles the private `@opencode-bazook/contracts` workspace package into the output, so the published tarball has no dependency on an unpublished workspace package; runtime dependencies are `@clack/prompts`, `effect`, and `@effect/platform-node`, and `files` is `["dist"]`.
+- **Interactive consent UX.** In an interactive TTY without `--yes`, render a `@clack/prompts` intro, warning, and confirmation to stderr only, with confirmation defaulting to No. Decline, clack cancel (`isCancel`), and EOF exit cleanly with code 0 without generating a token, binding a listener, or writing stdout. Non-TTY, piped, or EOF input uses a readline line prompt that accepts only explicit `y`/`yes` and never auto-accepts or hangs. `--yes` is the only prompt bypass and still prints the warning to stderr.
+- **Stream and secret separation.** All clack prompts, logs, warnings, cancellation, and starting/status messages go to stderr; stdout stays the exact two-line handoff (`Connect URL` with fragment-only token and port, then `Manual token`). No token appears in clack output, logs, errors, or argv, and no status message claims the listener is bound or ready before startup completes.
 
 ### Token generation, storage, and verification
 
@@ -107,12 +114,12 @@ This decision builds on the Phase 1 scaffold decisions already locked in `docs/p
 - The health contract moves to the shared contracts package; `apps/server` keeps only wiring and the protected group middleware.
 - Security middleware must implement explicit Origin rejection and Host validation because Effect's CORS middleware does not reject disallowed origins; tests cover missing/malformed/wrong bearer, unknown Origin, Host spoofing, preflight/PNA, and no token leakage.
 - The token is lost on Local connector restart and never persisted server-side or in `localStorage`.
+- The Local connector ships as the public npm package `@opencode-bazook/server` with bin `opencode-bazook-connector`, built as bundled runnable JavaScript that carries the contracts code rather than a private workspace dependency.
 - User decisions recorded here: browser memory plus per-tab `sessionStorage` only (never `localStorage` auto-reconnect); Chromium HTTPS-to-loopback HTTP only for now; valid-Bearer no-Origin requests allowed while present unknown Origin is rejected.
 
 ## Unresolved configurable items
 
 - **Production hosted frontend origin.** Still unchosen and must be an explicit configuration value for Origin allowlist, CSP `connect-src`, and the startup connect URL. Local dev origins are explicit configuration as well.
 - **TLS fallback for Safari/Brave.** Optional `mkcert` HTTPS Local connector support is deferred until browser testing justifies it; document supported browsers in the meantime.
-- **Local connector CLI/package distribution.** The package/CLI name and whether `apps/server` gets a `bin`/`npx` entrypoint remain undecided.
 - **Optional failed-attempt delay/backoff.** Lightweight in-memory backoff may be added if desired; it is not required for security because the token has 256 bits of entropy.
 - **Health authentication revisit.** `/health` stays unauthenticated returning only `{ "status": "ok" }`; revisit only if it ever exposes anything beyond status.

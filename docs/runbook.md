@@ -4,7 +4,7 @@ Use this runbook to deploy, inspect, back up, restore, update, replace, and dest
 
 ## Repository and command layout
 
-The repository root is a pnpm workspace orchestrator (`opencode-bazook`). Workspace-wide commands run from the root: `pnpm install`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`. The CDK app lives in `packages/infra` (`@opencode-bazook/infra`), with `apps/web` (`@opencode-bazook/web`) and `apps/server` (`@opencode-bazook/server`) as private packages and `packages/*` ready for future shared packages.
+The repository root is a pnpm workspace orchestrator (`opencode-bazook`). Workspace-wide commands run from the root: `pnpm install`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`. The CDK app lives in `packages/infra` (`@opencode-bazook/infra`), `apps/web` (`@opencode-bazook/web`) is a private package, `apps/server` (`@opencode-bazook/server`) is the Local connector CLI published with bin `opencode-bazook-connector`, and `packages/*` holds shared workspace packages.
 
 Run CDK commands through the package filter: `pnpm --filter @opencode-bazook/infra run <script>` for `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live under `packages/infra/`.
 

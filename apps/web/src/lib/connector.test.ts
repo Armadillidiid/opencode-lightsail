@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { Option, Redacted } from "effect";
-import { AtomRegistry } from "effect/reactivity";
+import { Duration, Option, Redacted } from "effect";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import {
   ConnectorStorageKey,
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import type { ConnectorState } from "./connector-state.ts";
+import type {
+  ConnectorHealthState,
+  ConnectorState,
+} from "./connector-state.ts";
 import { createConnectorAtoms } from "./connector.ts";
 
 const tokenA = "A".repeat(43);
@@ -106,6 +109,7 @@ const installBrowserGlobals = (hash: string) => {
 
 interface RecordedRequest {
   readonly url: string;
+  readonly method: string;
   readonly authorization: string | null;
   readonly storedDuringRequest: string | null;
 }
@@ -116,6 +120,7 @@ interface HarnessOptions {
   readonly hash?: string;
   readonly stored?: { readonly token: string; readonly port: number };
   readonly handler?: FetchHandler;
+  readonly timeout?: Duration.Input;
 }
 
 const createHarness = (options: HarnessOptions = {}) => {
@@ -138,6 +143,7 @@ const createHarness = (options: HarnessOptions = {}) => {
           : input instanceof URL
             ? input.toString()
             : input.url,
+      method: init?.method ?? "GET",
       authorization: headers.get("authorization"),
       storedDuringRequest: fakeStorage.data.get(ConnectorStorageKey) ?? null,
     };
@@ -147,6 +153,7 @@ const createHarness = (options: HarnessOptions = {}) => {
   const atoms = createConnectorAtoms({
     sessionStorage: fakeStorage.storage,
     fetch: fetchImpl,
+    timeout: options.timeout,
   });
   const registry = AtomRegistry.make();
   const storedCredentials = () =>
@@ -219,6 +226,47 @@ const observeStates = (
   });
   return states;
 };
+
+const waitForAtomValue = <A>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<A>,
+  predicate: (value: A) => boolean,
+  action: () => void,
+  label: string,
+): Promise<A> =>
+  new Promise((resolve, reject) => {
+    let settled = false;
+    let unsubscribe: () => void = () => {};
+    const timeout = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      unsubscribe();
+      reject(
+        new Error(
+          `Timed out waiting for ${label}: ` +
+            JSON.stringify(registry.get(atom)),
+        ),
+      );
+    }, 2_000);
+    unsubscribe = registry.subscribe(atom, (value) => {
+      if (settled || !predicate(value)) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      unsubscribe();
+      resolve(value);
+    });
+    try {
+      action();
+    } catch (error) {
+      clearTimeout(timeout);
+      unsubscribe();
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
 
 const withHarness = async (
   options: HarnessOptions,
@@ -664,6 +712,584 @@ describe("web connector orchestration", () => {
         expect(storage.data.has(ConnectorStorageKey)).toBe(false);
         expect(storedCredentials()).toBeUndefined();
         expect(requests).toHaveLength(1);
+      },
+    ));
+});
+
+describe("web connector manual authentication", () => {
+  it("validates a manual token and persists the confirmed connection", () =>
+    withHarness(
+      {},
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const states = observeStates(registry, atoms.stateAtom);
+        registry.mount(atoms.authenticateAtom);
+
+        const state = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+
+        expect(state).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toContain("http://127.0.0.1:2222/connector");
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBeNull();
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+        expect(states.some((entry) => entry.status === "connecting")).toBe(
+          true,
+        );
+        expect(JSON.stringify(state)).not.toContain(tokenB);
+        expect(JSON.stringify(states)).not.toContain(tokenB);
+      },
+    ));
+
+  it("rejects invalid token and port formats without requesting or storing", () =>
+    withHarness(
+      {},
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+
+        const tokenError = await waitForAtomValue(
+          registry,
+          atoms.authErrorAtom,
+          (value) => value?.reason === "invalid-token-format",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: "bad token value",
+              port: 48456,
+            });
+          },
+          "invalid token error",
+        );
+        expect(tokenError).toEqual({
+          field: "token",
+          reason: "invalid-token-format",
+          message: "Connector token format is invalid",
+        });
+        expect(JSON.stringify(tokenError)).not.toContain("bad token value");
+
+        const portError = await waitForAtomValue(
+          registry,
+          atoms.authErrorAtom,
+          (value) => value?.reason === "invalid-port",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 70000,
+            });
+          },
+          "invalid port error",
+        );
+        expect(portError).toEqual({
+          field: "port",
+          reason: "invalid-port",
+          message: "Connector port must be between 1 and 65535",
+        });
+        expect(JSON.stringify(portError)).not.toContain(tokenB);
+        expect(requests).toHaveLength(0);
+        expect(storedCredentials()).toBeUndefined();
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+        expect(
+          storage.calls.filter(
+            (call) => call.startsWith("set:") || call.startsWith("remove:"),
+          ),
+        ).toEqual([]);
+      },
+    ));
+
+  it("replaces and clears validation errors on new attempts and reset", () =>
+    withHarness({}, async ({ atoms, registry, requests }) => {
+      registry.mount(atoms.authenticateAtom);
+      registry.mount(atoms.clearAuthErrorAtom);
+
+      await waitForAtomValue(
+        registry,
+        atoms.authErrorAtom,
+        (value) => value?.reason === "invalid-token-format",
+        () => {
+          registry.set(atoms.authenticateAtom, {
+            token: "bad token",
+            port: 48456,
+          });
+        },
+        "invalid token error",
+      );
+
+      const cleared = await waitForAtomValue(
+        registry,
+        atoms.authErrorAtom,
+        (value) => value === undefined,
+        () => {
+          registry.set(atoms.clearAuthErrorAtom, undefined);
+        },
+        "cleared auth error",
+      );
+      expect(cleared).toBeUndefined();
+
+      await waitForAtomValue(
+        registry,
+        atoms.authErrorAtom,
+        (value) => value?.reason === "invalid-port",
+        () => {
+          registry.set(atoms.authenticateAtom, {
+            token: tokenB,
+            port: 0,
+          });
+        },
+        "invalid port error",
+      );
+
+      const connected = await waitForState(
+        registry,
+        atoms.stateAtom,
+        (next) => next.status === "connected",
+        () => {
+          registry.set(atoms.authenticateAtom, {
+            token: tokenB,
+            port: 48456,
+          });
+        },
+      );
+      expect(connected.status).toBe("connected");
+      expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+    }));
+
+  it("clears stored credentials when a manual attempt is rejected with 401", () =>
+    withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler: () => unauthorizedResponse(),
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+        const state = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "invalid-token",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+
+        expect(state).toEqual({ status: "invalid-token", port: 2222 });
+        expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+        expect(storedCredentials()).toBeUndefined();
+        expect(JSON.stringify(state)).not.toContain(tokenB);
+      },
+    ));
+
+  it("does not overwrite a verified connection when a manual candidate is unreachable", () => {
+    const handler: FetchHandler = (request) => {
+      if (request.authorization === "Bearer " + tokenA) {
+        return descriptorResponse();
+      }
+      throw new TypeError("fetch failed");
+    };
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+        expect(connected.status).toBe("connected");
+
+        registry.mount(atoms.authenticateAtom);
+        const lost = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connection-lost",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+
+        expect(lost).toEqual({
+          status: "connection-lost",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[1]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 1111,
+        });
+      },
+    );
+  });
+});
+
+describe("web connector health probe", () => {
+  const healthOk = (): Response => jsonResponse({ status: "ok" });
+  const isHealth = (request: RecordedRequest): boolean =>
+    request.url.endsWith("/health");
+
+  it("probes /health without authorization and preserves connection and credentials", () =>
+    withHarness(
+      {
+        stored: { token: tokenA, port: 48456 },
+        handler: (request) =>
+          isHealth(request) ? healthOk() : descriptorResponse(),
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+        expect(connected.status).toBe("connected");
+        expect(registry.get(atoms.healthStateAtom)).toEqual({
+          status: "idle",
+        });
+
+        const healthStates: ConnectorHealthState[] = [];
+        registry.subscribe(
+          atoms.healthStateAtom,
+          (state) => healthStates.push(state),
+          { immediate: true },
+        );
+        registry.mount(atoms.probeHealthAtom);
+
+        const detected = await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (state) => state.status === "detected",
+          () => {
+            registry.set(atoms.probeHealthAtom, 48456);
+          },
+          "detected health",
+        );
+
+        expect(detected).toEqual({ status: "detected", port: 48456 });
+        expect(healthStates).toContainEqual({
+          status: "checking",
+          port: 48456,
+        });
+        const healthRequests = requests.filter(isHealth);
+        expect(healthRequests).toHaveLength(1);
+        expect(healthRequests[0]?.method).toBe("GET");
+        expect(healthRequests[0]?.url).toContain(
+          "http://127.0.0.1:48456/health",
+        );
+        expect(healthRequests[0]?.authorization).toBeNull();
+        expect(healthRequests[0]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 48456 }),
+        );
+        expect(registry.get(atoms.stateAtom)).toEqual(connected);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 48456 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 48456,
+        });
+      },
+    ));
+
+  it("keeps the latest probed port", () =>
+    withHarness(
+      {
+        handler: (request) =>
+          isHealth(request) ? healthOk() : descriptorResponse(),
+      },
+      async ({ atoms, registry }) => {
+        registry.mount(atoms.probeHealthAtom);
+
+        await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (state) => state.status === "detected" && state.port === 1111,
+          () => {
+            registry.set(atoms.probeHealthAtom, 1111);
+          },
+          "detected 1111",
+        );
+        const latest = await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (state) => state.status === "detected" && state.port === 2222,
+          () => {
+            registry.set(atoms.probeHealthAtom, 2222);
+          },
+          "detected 2222",
+        );
+
+        expect(latest).toEqual({ status: "detected", port: 2222 });
+        expect(registry.get(atoms.healthStateAtom)).toEqual({
+          status: "detected",
+          port: 2222,
+        });
+      },
+    ));
+
+  it("reports unreachable when the health request fails", () =>
+    withHarness(
+      {
+        handler: (request) => {
+          if (isHealth(request)) {
+            throw new TypeError("fetch failed");
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry }) => {
+        registry.mount(atoms.probeHealthAtom);
+        const state = await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.probeHealthAtom, 48456);
+          },
+          "unreachable health",
+        );
+        expect(state).toEqual({
+          status: "unreachable",
+          port: 48456,
+          reason: "unreachable",
+        });
+      },
+    ));
+
+  it("reports timeout when the health request stalls", () =>
+    withHarness(
+      {
+        timeout: Duration.millis(25),
+        handler: (request) => {
+          if (isHealth(request)) {
+            return new Promise<Response>(() => {});
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry }) => {
+        registry.mount(atoms.probeHealthAtom);
+        const state = await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.probeHealthAtom, 48456);
+          },
+          "timed out health",
+        );
+        expect(state).toEqual({
+          status: "unreachable",
+          port: 48456,
+          reason: "timeout",
+        });
+      },
+    ));
+
+  it("reports protocol errors for invalid health responses", () =>
+    withHarness(
+      {
+        handler: (request) =>
+          isHealth(request)
+            ? jsonResponse({ status: "degraded" })
+            : descriptorResponse(),
+      },
+      async ({ atoms, registry }) => {
+        registry.mount(atoms.probeHealthAtom);
+        const state = await waitForAtomValue(
+          registry,
+          atoms.healthStateAtom,
+          (next) => next.status === "protocol-error",
+          () => {
+            registry.set(atoms.probeHealthAtom, 48456);
+          },
+          "protocol error health",
+        );
+        expect(state).toEqual({ status: "protocol-error", port: 48456 });
+      },
+    ));
+
+  it("rejects invalid health ports without making a request", () =>
+    withHarness({}, async ({ atoms, registry, storage, requests }) => {
+      registry.mount(atoms.probeHealthAtom);
+      const state = await waitForAtomValue(
+        registry,
+        atoms.healthStateAtom,
+        (next) => next.status === "invalid-port",
+        () => {
+          registry.set(atoms.probeHealthAtom, 0);
+        },
+        "invalid health port",
+      );
+      expect(state).toEqual({ status: "invalid-port", port: 0 });
+      expect(requests).toHaveLength(0);
+      expect(storage.data.size).toBe(0);
+    }));
+});
+
+describe("web connector retry behavior", () => {
+  it("keeps connection-lost across repeated failures and reconnects on success", () => {
+    let attempts = 0;
+    const handler: FetchHandler = () => {
+      attempts += 1;
+      if (attempts === 1 || attempts === 4) {
+        return descriptorResponse();
+      }
+      throw new TypeError("fetch failed");
+    };
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 48456 },
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(connected.status).toBe("connected");
+
+        const lost = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connection-lost",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(lost).toEqual({
+          status: "connection-lost",
+          port: 48456,
+          descriptor,
+        });
+
+        const stillLost = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connection-lost",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(stillLost).toEqual(lost);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 48456 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 48456,
+        });
+
+        const resumed = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(resumed).toEqual({
+          status: "connected",
+          port: 48456,
+          descriptor,
+        });
+        expect(requests).toHaveLength(4);
+      },
+    );
+  });
+
+  it("stays unreachable across repeated failures before any connection", () =>
+    withHarness(
+      {
+        stored: { token: tokenA, port: 48456 },
+        handler: () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+
+        const first = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(first).toEqual({
+          status: "unreachable",
+          port: 48456,
+          reason: "unreachable",
+        });
+
+        const second = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(second).toEqual(first);
+        expect(requests).toHaveLength(2);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 48456 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 48456,
+        });
       },
     ));
 });

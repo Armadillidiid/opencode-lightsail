@@ -1,9 +1,13 @@
 import {
   ConnectorConnection,
+  ConnectorHealth,
   ConnectorHttpCache,
   browserSessionStorage,
   connectorBaseUrl,
+  isValidConnectorPort,
+  isValidConnectorToken,
   layerConnectorConnection,
+  layerConnectorHealth,
   layerConnectorHttpCache,
   layerConnectorStorage,
   type ConnectorClientError,
@@ -11,19 +15,28 @@ import {
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import { Effect, Layer, Option, Result } from "effect";
+import { Effect, Layer, Option, Redacted, Result, type Duration } from "effect";
 import { Atom } from "effect/reactivity";
 import {
+  connectorConnectedSnapshot,
   describeConnectorFailure,
+  describeConnectorHealthFailure,
   fragmentErrorNotice,
+  type ConnectorAuthValidationError,
   type ConnectorConnectedSnapshot,
+  type ConnectorHealthState,
   type ConnectorState,
   type DisconnectedNotice,
 } from "#/lib/connector-state.ts";
 
 export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
 
-type CredentialOrigin = "fragment" | "stored";
+export interface AuthenticateConnectorArg {
+  readonly token: string;
+  readonly port: number;
+}
+
+type CredentialOrigin = "fragment" | "stored" | "manual";
 
 interface ConnectorCandidate {
   readonly origin: CredentialOrigin;
@@ -33,6 +46,7 @@ interface ConnectorCandidate {
 export interface ConnectorAtomsOptions {
   readonly sessionStorage?: ConnectorKeyValueStorage | null;
   readonly fetch?: typeof globalThis.fetch;
+  readonly timeout?: Duration.Input;
 }
 
 export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
@@ -41,9 +55,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       ? browserSessionStorage()
       : options.sessionStorage;
   const storageLayer = layerConnectorStorage(sessionStorage);
-  const connectorLayer = Layer.merge(
+  const connectorLayer = Layer.mergeAll(
     layerConnectorConnection.pipe(Layer.provideMerge(storageLayer)),
     layerConnectorHttpCache,
+    layerConnectorHealth,
   );
 
   /**
@@ -56,6 +71,14 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     status: "initializing",
   }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:state"));
 
+  const authErrorAtom = Atom.make<ConnectorAuthValidationError | undefined>(
+    undefined,
+  ).pipe(Atom.keepAlive, Atom.withLabel("web:connector:auth-error"));
+
+  const healthStateAtom = Atom.make<ConnectorHealthState>({
+    status: "idle",
+  }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:health"));
+
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
   ): Effect.fn.Return<
@@ -67,6 +90,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const http = yield* httpCache.get({
       baseUrl: connectorBaseUrl(credentials.port),
       token: credentials.token,
+      timeout: options.timeout,
       fetch: options.fetch,
     });
     return yield* http.describe();
@@ -85,10 +109,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const httpCache = yield* ConnectorHttpCache;
     const result = yield* Effect.result(requestDescriptor(credentials));
     if (Result.isSuccess(result)) {
-      if (origin === "fragment") {
-        // Fragment candidates stay in memory until the connector confirms
-        // them. The fragment decoder and storage schema agree, so a save
-        // failure here is an invariant violation, not a user error.
+      if (origin === "fragment" || origin === "manual") {
+        // Candidate credentials stay in memory until the connector confirms
+        // them. The validation and storage schema agree, so a save failure
+        // here is an invariant violation, not a user error.
         yield* Effect.orDie(connection.save(credentials));
       }
       return {
@@ -103,14 +127,21 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       previous,
     );
     // A rejected candidate is discarded without touching any previously
-    // verified session. Only a stored session that the connector now rejects
-    // with 401 is cleared.
-    if (outcome.clearCredentials && origin === "stored") {
+    // verified session. A stored session or manual attempt that the connector
+    // rejects with 401 is cleared; fragment 401 keeps the prior session.
+    if (
+      outcome.clearCredentials &&
+      (origin === "stored" || origin === "manual")
+    ) {
       yield* connection.clear();
     }
     // Keep validated clients for transport retries, but drop a rejected
     // candidate and any credential that was cleared.
-    if (outcome.clearCredentials || origin === "fragment") {
+    if (
+      outcome.clearCredentials ||
+      origin === "fragment" ||
+      origin === "manual"
+    ) {
       yield* httpCache.invalidate();
     }
     return outcome.state;
@@ -176,6 +207,91 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     .atom(initializeConnector)
     .pipe(Atom.keepAlive, Atom.withLabel("web:connector:initialize"));
 
+  const authenticateConnector = Effect.fn("authenticateConnector")(function* (
+    input: AuthenticateConnectorArg,
+    get: Atom.FnContext,
+  ) {
+    if (
+      typeof input.token !== "string" ||
+      !isValidConnectorToken(input.token)
+    ) {
+      get.set(authErrorAtom, {
+        field: "token",
+        reason: "invalid-token-format",
+        message: "Connector token format is invalid",
+      });
+      return;
+    }
+    if (typeof input.port !== "number" || !isValidConnectorPort(input.port)) {
+      get.set(authErrorAtom, {
+        field: "port",
+        reason: "invalid-port",
+        message: "Connector port must be between 1 and 65535",
+      });
+      return;
+    }
+    get.set(authErrorAtom, undefined);
+    const previous = connectorConnectedSnapshot(get(stateAtom));
+    const credentials: ConnectorCredentials = {
+      token: Redacted.make(input.token),
+      port: input.port,
+    };
+    get.set(stateAtom, {
+      status: "connecting",
+      port: input.port,
+      ...(previous === undefined ? {} : { previous }),
+    });
+    const next = yield* validateCredentials(credentials, "manual", previous);
+    get.set(stateAtom, next);
+  });
+
+  const authenticateAtom = runtime.fn<AuthenticateConnectorArg>()(
+    authenticateConnector,
+  );
+
+  const clearAuthError = Effect.fn("clearConnectorAuthError")(
+    (_arg: void, get: Atom.FnContext) =>
+      Effect.sync(() => {
+        get.set(authErrorAtom, undefined);
+      }),
+  );
+
+  const clearAuthErrorAtom = runtime.fn<void>()(clearAuthError);
+
+  let latestHealthProbe = 0;
+  const probeConnectorHealth = Effect.fn("probeConnectorHealth")(function* (
+    port: number,
+    get: Atom.FnContext,
+  ) {
+    const probe = ++latestHealthProbe;
+    if (typeof port !== "number" || !isValidConnectorPort(port)) {
+      get.set(healthStateAtom, { status: "invalid-port", port });
+      return;
+    }
+    get.set(healthStateAtom, { status: "checking", port });
+    const health = yield* ConnectorHealth;
+    const result = yield* Effect.result(
+      health.probe({
+        baseUrl: connectorBaseUrl(port),
+        timeout: options.timeout,
+        fetch: options.fetch,
+      }),
+    );
+    if (probe !== latestHealthProbe) {
+      return;
+    }
+    if (Result.isSuccess(result)) {
+      get.set(healthStateAtom, { status: "detected", port });
+      return;
+    }
+    get.set(
+      healthStateAtom,
+      describeConnectorHealthFailure(result.failure, port),
+    );
+  });
+
+  const probeHealthAtom = runtime.fn<number>()(probeConnectorHealth);
+
   const revalidateConnector = Effect.fn("revalidateConnector")(function* (
     previous: RevalidateConnectorArg,
     get: Atom.FnContext,
@@ -189,7 +305,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       return;
     }
     const credentials = stored.value;
-    const snapshot = previous ?? undefined;
+    const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
     get.set(stateAtom, {
       status: "connecting",
       port: credentials.port,
@@ -218,7 +334,12 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   return {
     runtime,
     stateAtom,
+    authErrorAtom,
+    healthStateAtom,
     initializeAtom,
+    authenticateAtom,
+    clearAuthErrorAtom,
+    probeHealthAtom,
     revalidateAtom,
     disconnectAtom,
   };
@@ -228,6 +349,11 @@ const defaultAtoms = createConnectorAtoms();
 
 export const connectorRuntime = defaultAtoms.runtime;
 export const connectorStateAtom = defaultAtoms.stateAtom;
+export const connectorAuthErrorAtom = defaultAtoms.authErrorAtom;
+export const connectorHealthStateAtom = defaultAtoms.healthStateAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;
+export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
+export const clearConnectorAuthErrorAtom = defaultAtoms.clearAuthErrorAtom;
+export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;
 export const revalidateConnectorAtom = defaultAtoms.revalidateAtom;
 export const disconnectConnectorAtom = defaultAtoms.disconnectAtom;

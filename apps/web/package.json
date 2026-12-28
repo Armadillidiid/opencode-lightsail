@@ -9,8 +9,9 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "generate-routes": "tsr generate",
-    "build": "vite build",
+    "build": "vite build && node scripts/verify-production-headers.ts",
     "preview": "vite preview",
+    "verify:headers": "node scripts/verify-production-headers.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

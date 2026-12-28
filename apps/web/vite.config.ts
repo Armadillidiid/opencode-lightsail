@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Result } from "effect";
 import {
   ConnectorDevOriginsEnvName,
@@ -15,10 +17,12 @@ import {
   type WebSecurityOptions,
 } from "./src/lib/security-headers.ts";
 
+const webRoot = dirname(fileURLToPath(import.meta.url));
+
 const readDevOrigins = (mode: string): ReadonlyArray<string> | undefined => {
   const env: Readonly<Record<string, string | undefined>> = loadEnv(
     mode,
-    process.cwd(),
+    webRoot,
     "",
   );
   const raw = env[ConnectorDevOriginsEnvName];
@@ -47,8 +51,9 @@ const config = defineConfig(({ mode }) => {
       tanstackRouter({ target: "react", autoCodeSplitting: true }),
       viteReact(),
     ],
-    // Production hosting must apply the same production headers (see
-    // src/lib/security-headers.ts) in front of the built dist/ directory.
+    // Preview enforces the production headers locally and build verifies
+    // them over HTTP. The chosen production host/CDN must apply the same
+    // headers (see src/lib/security-headers.ts) in front of the built dist/.
     server: {
       headers: createSecurityHeaders("development", securityOptions),
     },

@@ -3,10 +3,14 @@
  *
  * - Development/preview: applied by `vite.config.ts` through Vite's
  *   `server.headers` and `preview.headers` options.
- * - Production hosting: the web host/CDN serving `apps/web/dist` MUST apply
- *   these same headers to HTML and asset responses. `frame-ancestors` cannot be
- *   enforced from an `index.html` meta tag, so it must be a real HTTP header.
- *   Keep this module as the single source of truth for the deployed policy.
+ * - Build verification: `scripts/verify-production-headers.ts` starts Vite
+ *   preview against the built output and fails the build if HTML or assets lack
+ *   these headers or if `index.html` contains CSP-blocked inline script/style.
+ * - Production hosting: the chosen web host/CDN serving `apps/web/dist` MUST
+ *   apply these same headers to HTML and asset responses. `frame-ancestors`
+ *   cannot be enforced from an `index.html` meta tag, so it must be a real
+ *   HTTP header. Keep this module as the single source of truth for the deployed
+ *   policy.
  */
 
 import {

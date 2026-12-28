@@ -9,12 +9,21 @@ Run from `apps/web`, or from the repo root with `pnpm --filter @opencode-bazook/
 | Script            | Description                                          |
 | ----------------- | ---------------------------------------------------- |
 | `dev`             | Start the Vite dev server on port 3000               |
-| `build`           | Build the production bundle into `dist/`             |
+| `build`           | Build into `dist/` and verify production headers     |
 | `preview`         | Serve the production build locally                   |
+| `verify:headers`  | Check security headers on the built `dist/` output   |
 | `generate-routes` | Regenerate `src/routeTree.gen.ts` from `src/routes/` |
 | `typecheck`       | Run TypeScript with `--noEmit`                       |
 
 `src/routeTree.gen.ts` is generated and committed. Do not edit it by hand; it is excluded from linting and formatting. Routes live in `src/routes/` and follow TanStack Router file-based conventions.
+
+## Security headers
+
+`src/lib/security-headers.ts` is the single source of truth for the Content Security Policy and response headers. Vite applies the development policy to `server.headers` and the production policy to `preview.headers`.
+
+`build` runs `scripts/verify-production-headers.ts` after Vite emits `dist/`. The script rejects HTML containing CSP-blocked inline scripts, styles, or event handlers, starts Vite preview, and asserts the full production header set on `/`, `/connect`, and every built script and stylesheet asset. `verify:headers` runs the same check against an existing `dist/`.
+
+The chosen production web host or CDN must emit the same headers from `createSecurityHeaders("production")` in front of `dist/`. Do not rely on an `index.html` meta tag: `frame-ancestors` only works as a real HTTP response header.
 
 ## Aliases
 

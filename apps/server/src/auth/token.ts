@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Redacted } from "effect";
+import { Context, Layer, Redacted } from "effect";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const TokenBytes = 32;
@@ -42,11 +42,6 @@ export class ConnectorToken extends Context.Service<
   ConnectorToken,
   ConnectorTokenService
 >()("opencode-bazook/server/ConnectorToken") {
-  static readonly layer = Layer.effect(
-    ConnectorToken,
-    Effect.sync(() => makeConnectorToken(generateToken())),
-  );
-
   static readonly layerOf = (
     token: string | Redacted.Redacted<string>,
   ): Layer.Layer<ConnectorToken> =>

@@ -4,7 +4,6 @@ import {
   Cause,
   Effect,
   Layer,
-  Logger,
   type PlatformError,
   Redacted,
   Result,
@@ -23,6 +22,7 @@ import {
   showConsentDeclined,
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
+import { RedactedLoggerLive } from "./http/logging.ts";
 import { makeServerLiveForToken } from "./server.ts";
 import { ConnectorVersion } from "./version.ts";
 
@@ -226,8 +226,9 @@ const defaultStartServer = ({
         }),
       ),
       // Effect's server runtime logs "Listening on ..." by default. Route all
-      // runtime logs to stderr so stdout remains only the two handoff lines.
-      Effect.provideService(Logger.LogToStderr, true),
+      // runtime logs through the redacting stderr logger so stdout remains only
+      // the two handoff lines and secrets never reach stderr.
+      Effect.provide(RedactedLoggerLive),
     );
 
     NodeRuntime.runMain(program, { disableErrorReporting: true });

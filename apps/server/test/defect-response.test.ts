@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Layer, Logger, References, Schema } from "effect";
+import { Cause, Effect, Layer, Logger, References, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { ConnectorInternalError } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
@@ -11,6 +11,7 @@ const BaseUrl = "http://127.0.0.1:48456";
 
 interface CapturedLog {
   readonly annotations: Readonly<Record<string, unknown>>;
+  readonly cause: string;
   readonly message: string;
 }
 
@@ -21,6 +22,7 @@ const makeLogCollector = () => {
       annotations: {
         ...options.fiber.getRef(References.CurrentLogAnnotations),
       },
+      cause: Cause.pretty(options.cause),
       message: Array.isArray(options.message)
         ? options.message
             .map((part) => (typeof part === "string" ? part : String(part)))
@@ -40,6 +42,15 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
       "GET",
       "/explicit-response",
       Effect.die(HttpServerResponse.text("explicit response", { status: 503 })),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/secret-defect",
+      Effect.die(
+        new Error(
+          `Authorization: Bearer ${TestToken} at /connector?token=leaked-query-secret&api_key=leaked-api-key`,
+        ),
+      ),
     ),
     loggerLayer,
   ).pipe(
@@ -132,6 +143,30 @@ describe("Defect response middleware", () => {
           assert.strictEqual(explicit.status, 503);
           const explicitBody = yield* Effect.tryPromise(() => explicit.text());
           assert.strictEqual(explicitBody, "explicit response");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "redacts token-bearing causes and query values from authenticated request logs",
+    () => {
+      const collector = makeLogCollector();
+      return withHandler(makeAppLayer(collector.layer), (handler) =>
+        Effect.gen(function* () {
+          const response = yield* send(handler, "/secret-defect", {
+            headers: {
+              authorization: `Bearer ${TestToken}`,
+            },
+          });
+          assert.strictEqual(response.status, 500);
+
+          assert.strictEqual(collector.logs.length, 1);
+          const serialized = JSON.stringify(collector.logs);
+          assert.notInclude(serialized, TestToken);
+          assert.notInclude(serialized, "leaked-query-secret");
+          assert.notInclude(serialized, "leaked-api-key");
+          assert.include(serialized, "REDACTED");
         }),
       );
     },

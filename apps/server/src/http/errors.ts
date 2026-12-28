@@ -12,6 +12,7 @@ import {
   UrlParams,
 } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
+import { redactLogCause, redactLogText } from "./logging.ts";
 
 const ReasonLimit = 1024;
 
@@ -50,10 +51,10 @@ export const defectResponseLayer = HttpRouter.middleware(
             request.url,
             yield* UrlParams.CurrentRedactedNames,
           );
-          yield* Effect.logError("request failed", cause).pipe(
+          yield* Effect.logError("request failed", redactLogCause(cause)).pipe(
             Effect.annotateLogs({
               ref,
-              route: `${request.method} ${url}`,
+              route: redactLogText(`${request.method} ${url}`),
             }),
           );
           const body = yield* HttpServerResponse.schemaJson(
@@ -83,6 +84,7 @@ export const schemaErrorLayer = HttpApiMiddleware.layerSchemaErrorTransform(
   ConnectorSchemaError,
   (error, context) => {
     const reason = truncateSchemaReason(error.cause.message);
+    const logReason = redactLogText(reason);
     if (error.kind === "Body" || error.kind === "ResponseHeaders") {
       const ref = makeErrorRef();
       return Effect.logError("failed to encode response").pipe(
@@ -91,7 +93,7 @@ export const schemaErrorLayer = HttpApiMiddleware.layerSchemaErrorTransform(
           kind: error.kind,
           endpoint: `${context.group.identifier}.${context.endpoint.identifier}`,
           route: `${context.endpoint.method} ${context.endpoint.path}`,
-          reason,
+          reason: logReason,
         }),
         Effect.as(
           HttpServerResponse.jsonUnsafe(
@@ -106,7 +108,7 @@ export const schemaErrorLayer = HttpApiMiddleware.layerSchemaErrorTransform(
       );
     }
     return Effect.logWarning("schema rejection").pipe(
-      Effect.annotateLogs({ kind: error.kind, reason }),
+      Effect.annotateLogs({ kind: error.kind, reason: logReason }),
       Effect.andThen(
         Effect.fail(
           new ConnectorInvalidRequest({ message: reason, kind: error.kind }),

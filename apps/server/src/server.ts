@@ -13,7 +13,11 @@ import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
-import { UrlRedactionLive } from "./http/logging.ts";
+import {
+  HeaderRedactionLive,
+  RedactedLoggerLive,
+  UrlRedactionLive,
+} from "./http/logging.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -75,6 +79,8 @@ export const AppLive = Layer.mergeAll(
   SecurityLive,
   defectResponseLayer,
   UrlRedactionLive,
+  HeaderRedactionLive,
+  RedactedLoggerLive,
 );
 
 /** Serve the API on the already-resolved connector config. */

@@ -25,6 +25,7 @@ const tempRoot = mkdtempSync(join(tempParent, "connector-bin-smoke-"));
 const packDir = join(tempRoot, "pack");
 const extractDir = join(tempRoot, "extract");
 const installDir = join(tempRoot, "install");
+const artifactOnly = process.argv.includes("--artifact-only");
 
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -251,6 +252,20 @@ try {
     "packed package metadata must not contain workspace protocol dependencies",
   );
 
+  const serverPackage = parsePackedPackage(
+    readFileSync(join(packageRoot, "package.json"), "utf8"),
+  );
+  const expectedVersion = readStringField(serverPackage, "version");
+  assert.ok(
+    expectedVersion !== undefined && expectedVersion.length > 0,
+    "server package.json must declare a version",
+  );
+  assert.equal(
+    readStringField(packed, "version"),
+    expectedVersion,
+    "packed manifest version must match the source package",
+  );
+
   const cliPath = join(extractedRoot, "dist", "cli.mjs");
   assert.ok(existsSync(cliPath), "dist/cli.mjs must exist in tarball");
   const cliSource = readFileSync(cliPath, "utf8");
@@ -258,6 +273,7 @@ try {
     cliSource.startsWith("#!/usr/bin/env node\n"),
     "built bin must preserve the node shebang",
   );
+  const importedModules = new Set<string>();
   for (const file of readDistFiles(join(extractedRoot, "dist"))) {
     const source = readFileSync(file, "utf8");
     assert.ok(
@@ -268,97 +284,112 @@ try {
       !/from\s+["'][^"']+\.ts["']/.test(source),
       "built JS must not import TypeScript files",
     );
+    for (const match of source.matchAll(
+      /(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']/g,
+    )) {
+      importedModules.add(match[1]);
+    }
+  }
+  const runtimeDependencies = Object.keys(dependencies);
+  assert.ok(
+    runtimeDependencies.length > 0,
+    "packed package must declare runtime dependencies",
+  );
+  for (const dependency of runtimeDependencies) {
+    assert.ok(
+      [...importedModules].some(
+        (specifier) =>
+          specifier === dependency || specifier.startsWith(dependency + "/"),
+      ),
+      "runtime dependency " + dependency + " must stay external in built JS",
+    );
   }
 
-  writeFileSync(
-    join(installDir, "package.json"),
-    JSON.stringify({
-      name: "connector-smoke-consumer",
-      private: true,
-      type: "module",
-    }),
-  );
-  execFileSync(
-    "npm",
-    [
-      "install",
-      "--no-audit",
-      "--no-fund",
-      "--ignore-scripts",
-      "--omit=dev",
-      tarball,
-    ],
-    {
-      cwd: installDir,
+  if (artifactOnly) {
+    console.log("Packed artifact checks passed (install smoke skipped).");
+  } else {
+    writeFileSync(
+      join(installDir, "package.json"),
+      JSON.stringify({
+        name: "connector-smoke-consumer",
+        private: true,
+        type: "module",
+      }),
+    );
+    execFileSync(
+      "npm",
+      [
+        "install",
+        "--no-audit",
+        "--no-fund",
+        "--ignore-scripts",
+        "--omit=dev",
+        tarball,
+      ],
+      {
+        cwd: installDir,
+        encoding: "utf8",
+        env: { ...process.env, npm_config_update_notifier: "false" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    const binPath = join(
+      installDir,
+      "node_modules",
+      ".bin",
+      "opencode-bazook-connector",
+    );
+    assert.ok(existsSync(binPath), "installed bin symlink must exist");
+
+    const invalidPort = spawnSync(binPath, ["--yes"], {
       encoding: "utf8",
-      env: { ...process.env, npm_config_update_notifier: "false" },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+      env: { ...process.env, PORT: "not-a-port" },
+      timeout: 15000,
+    });
+    assert.equal(invalidPort.status, 1);
+    assert.equal(invalidPort.stdout, "");
+    assert.ok(invalidPort.stderr.includes("PORT"));
+    assert.ok(
+      invalidPort.stderr.includes(
+        "Expected a string representing a finite number",
+      ),
+    );
 
-  const binPath = join(
-    installDir,
-    "node_modules",
-    ".bin",
-    "opencode-bazook-connector",
-  );
-  assert.ok(existsSync(binPath), "installed bin symlink must exist");
+    const unknownArg = spawnSync(binPath, ["--bogus"], {
+      encoding: "utf8",
+      env: { ...process.env, PORT: "51000" },
+      timeout: 15000,
+    });
+    assert.equal(unknownArg.status, 2);
+    assert.equal(unknownArg.stdout, "");
+    assert.ok(unknownArg.stderr.includes("Unknown argument: --bogus"));
 
-  const invalidPort = spawnSync(binPath, ["--yes"], {
-    encoding: "utf8",
-    env: { ...process.env, PORT: "not-a-port" },
-    timeout: 15000,
-  });
-  assert.equal(invalidPort.status, 1);
-  assert.equal(invalidPort.stdout, "");
-  assert.ok(invalidPort.stderr.includes("PORT"));
-  assert.ok(
-    invalidPort.stderr.includes(
-      "Expected a string representing a finite number",
-    ),
-  );
+    const help = spawnSync(binPath, ["--help"], {
+      encoding: "utf8",
+      env: { ...process.env, PORT: "not-a-port" },
+      timeout: 15000,
+    });
+    assert.equal(help.status, 0);
+    assert.equal(help.stderr, "");
+    assert.ok(help.stdout.includes("Usage: opencode-bazook-connector"));
+    assert.ok(help.stdout.includes("--yes"));
+    assert.ok(help.stdout.includes("--open"));
+    assert.ok(help.stdout.includes("--help"));
+    assert.ok(help.stdout.includes("--version"));
 
-  const unknownArg = spawnSync(binPath, ["--bogus"], {
-    encoding: "utf8",
-    env: { ...process.env, PORT: "51000" },
-    timeout: 15000,
-  });
-  assert.equal(unknownArg.status, 2);
-  assert.equal(unknownArg.stdout, "");
-  assert.ok(unknownArg.stderr.includes("Unknown argument: --bogus"));
+    const version = spawnSync(binPath, ["--version"], {
+      encoding: "utf8",
+      env: { ...process.env, PORT: "not-a-port" },
+      timeout: 15000,
+    });
+    assert.equal(version.status, 0);
+    assert.equal(version.stderr, "");
+    assert.equal(version.stdout, expectedVersion + "\n");
 
-  const help = spawnSync(binPath, ["--help"], {
-    encoding: "utf8",
-    env: { ...process.env, PORT: "not-a-port" },
-    timeout: 15000,
-  });
-  assert.equal(help.status, 0);
-  assert.equal(help.stderr, "");
-  assert.ok(help.stdout.includes("Usage: opencode-bazook-connector"));
-  assert.ok(help.stdout.includes("--yes"));
-  assert.ok(help.stdout.includes("--open"));
-  assert.ok(help.stdout.includes("--help"));
-  assert.ok(help.stdout.includes("--version"));
-
-  const serverPackage = parsePackedPackage(
-    readFileSync(join(packageRoot, "package.json"), "utf8"),
-  );
-  const expectedVersion = readStringField(serverPackage, "version");
-  assert.ok(
-    expectedVersion !== undefined && expectedVersion.length > 0,
-    "server package.json must declare a version",
-  );
-  const version = spawnSync(binPath, ["--version"], {
-    encoding: "utf8",
-    env: { ...process.env, PORT: "not-a-port" },
-    timeout: 15000,
-  });
-  assert.equal(version.status, 0);
-  assert.equal(version.stderr, "");
-  assert.equal(version.stdout, expectedVersion + "\n");
-
-  await verifyHandoff(binPath);
-  console.log("Packed bin smoke check passed.");
+    await verifyHandoff(binPath);
+    console.log("Packed bin smoke check passed.");
+  }
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
+import packageJson from "../package.json" with { type: "json" };
 import { HttpRouter, HttpServer } from "effect/http";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
@@ -179,7 +180,7 @@ describe("Connector security middleware", () => {
             const body = yield* Effect.tryPromise(() => response.json());
             assert.deepStrictEqual(body, {
               name: "opencode-bazook",
-              version: "0.1.0",
+              version: packageJson.version,
             });
           }
         }),
@@ -370,7 +371,7 @@ describe("Connector security middleware", () => {
         const body = yield* Effect.tryPromise(() => response.json());
         assert.deepStrictEqual(body, {
           name: "opencode-bazook",
-          version: "0.1.0",
+          version: packageJson.version,
         });
       }),
     ),

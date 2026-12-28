@@ -1,5 +1,6 @@
 import { assert, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
+import packageJson from "../package.json" with { type: "json" };
 import { HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
 import { HttpApiMiddleware, HttpApiTest } from "effect/http-api";
 import {
@@ -75,7 +76,7 @@ layer(
 
       assert.deepStrictEqual(descriptor, {
         name: "opencode-bazook",
-        version: "0.1.0",
+        version: packageJson.version,
       });
     }).pipe(Effect.provide(bearerClient(testToken))),
   );
@@ -88,7 +89,7 @@ layer(
 
       assert.deepStrictEqual(descriptor, {
         name: "opencode-bazook",
-        version: "0.1.0",
+        version: packageJson.version,
       });
     }).pipe(Effect.provide(headerClient(`bearer   ${testToken}`))),
   );

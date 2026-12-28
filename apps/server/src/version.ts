@@ -1,33 +1,12 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import packageJson from "../package.json" with { type: "json" };
 
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+declare const __CONNECTOR_VERSION__: string | undefined;
 
 /**
- * Read the version from the nearest package.json. Source, bundled chunks, and
- * the installed bin all live at different depths, so walk up to the manifest.
+ * Build-time value injected by Vite from package.json; source runs and tests
+ * fall back to the package manifest so the version has one source.
  */
-const readPackageVersion = (): string => {
-  let directory = dirname(fileURLToPath(import.meta.url));
-  for (;;) {
-    try {
-      const manifest: unknown = JSON.parse(
-        readFileSync(join(directory, "package.json"), "utf8"),
-      );
-      if (isRecord(manifest) && typeof manifest.version === "string") {
-        return manifest.version;
-      }
-    } catch {
-      // Keep walking up until the package manifest is found.
-    }
-    const parent = dirname(directory);
-    if (parent === directory) {
-      throw new Error("Unable to locate package.json for connector version");
-    }
-    directory = parent;
-  }
-};
-
-export const ConnectorVersion = readPackageVersion();
+export const ConnectorVersion: string =
+  typeof __CONNECTOR_VERSION__ === "string"
+    ? __CONNECTOR_VERSION__
+    : packageJson.version;

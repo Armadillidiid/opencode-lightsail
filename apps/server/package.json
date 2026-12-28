@@ -25,7 +25,8 @@
     "prepack": "pnpm run build",
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
     "test": "vitest run",
-    "test:bin": "node scripts/smoke-packed-bin.ts"
+    "test:bin": "node scripts/smoke-packed-bin.ts",
+    "test:bin:artifact": "node scripts/smoke-packed-bin.ts --artifact-only"
   },
   "dependencies": {
     "@clack/prompts": "catalog:",

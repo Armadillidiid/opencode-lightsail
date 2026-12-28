@@ -1,11 +1,11 @@
 import {
   Api,
   ConnectorAuth,
-  ConnectorDescriptor,
   ConnectorForbidden,
   ConnectorInvalidRequest,
-  Health,
   ConnectorUnauthorized,
+  type ConnectorDescriptor,
+  type Health,
 } from "@opencode-bazook/contracts";
 import {
   Cause,
@@ -31,9 +31,6 @@ export {
 } from "@opencode-bazook/contracts";
 
 export const DefaultConnectorTimeout = Duration.seconds(5);
-
-export type ConnectorDescriptorType = typeof ConnectorDescriptor.Type;
-export type ConnectorHealthType = typeof Health.Type;
 
 export class ConnectorUnreachable extends Schema.TaggedError<ConnectorUnreachable>()(
   "ConnectorUnreachable",
@@ -130,13 +127,10 @@ const classifyError = (error: unknown): ConnectorClientError => {
 
 export interface ConnectorHttpShape {
   readonly describe: () => Effect.Effect<
-    ConnectorDescriptorType,
+    ConnectorDescriptor,
     ConnectorClientError
   >;
-  readonly health: () => Effect.Effect<
-    ConnectorHealthType,
-    ConnectorClientError
-  >;
+  readonly health: () => Effect.Effect<Health, ConnectorClientError>;
 }
 
 export class ConnectorHttp extends Context.Service<

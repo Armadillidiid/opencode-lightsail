@@ -1,10 +1,8 @@
 import {
   type ConnectorClientError,
-  type ConnectorDescriptorType,
   type ConnectorFragmentErrorReason,
 } from "@opencode-bazook/client-runtime";
-
-export type ConnectorDescriptor = ConnectorDescriptorType;
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 
 export type DisconnectedNotice =
   | "malformed-fragment"

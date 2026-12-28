@@ -5,8 +5,8 @@ import { HttpApiBuilder } from "effect/http-api";
 import { createServer } from "node:http";
 import {
   Api,
-  ConnectorDescriptor,
   ConnectorPrincipal,
+  type ConnectorDescriptor,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
@@ -35,7 +35,7 @@ export const ConnectorHandlers = HttpApiBuilder.group(
     handlers.handleAll({
       describe: Effect.fn("ConnectorHandlers.describe")(
         function* (): Effect.fn.Return<
-          typeof ConnectorDescriptor.Type,
+          ConnectorDescriptor,
           never,
           ConnectorPrincipal
         > {

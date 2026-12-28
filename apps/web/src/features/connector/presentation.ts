@@ -1,6 +1,6 @@
 import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import type {
-  ConnectorDescriptor,
   ConnectorState,
   DisconnectedNotice,
 } from "#/lib/connector-state.ts";

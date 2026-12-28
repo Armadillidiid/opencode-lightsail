@@ -7,10 +7,10 @@ import {
   ConnectorUnauthorized,
   ConnectorUnreachable,
 } from "@opencode-bazook/client-runtime";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import {
   describeConnectorFailure,
   fragmentErrorNotice,
-  type ConnectorDescriptor,
 } from "./connector-state.ts";
 
 const descriptor: ConnectorDescriptor = { name: "bazook", version: "1.2.3" };

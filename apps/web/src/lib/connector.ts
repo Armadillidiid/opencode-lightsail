@@ -10,13 +10,13 @@ import {
   type ConnectorCredentials,
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import { Effect, Layer, Option, Result } from "effect";
 import { Atom } from "effect/reactivity";
 import {
   describeConnectorFailure,
   fragmentErrorNotice,
   type ConnectorConnectedSnapshot,
-  type ConnectorDescriptor,
   type ConnectorState,
   type DisconnectedNotice,
 } from "#/lib/connector-state.ts";

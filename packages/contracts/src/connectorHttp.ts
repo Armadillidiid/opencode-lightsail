@@ -3,14 +3,18 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { ConnectorAuth, ConnectorUnauthorized } from "./auth.ts";
 import { ConnectorSchemaError } from "./errors.ts";
 
+export interface Health extends Schema.Schema.Type<typeof Health> {}
 export const Health = Schema.Struct({
   status: Schema.Literal("ok"),
-});
+}).annotate({ identifier: "Connector.Health" });
 
+export interface ConnectorDescriptor extends Schema.Schema.Type<
+  typeof ConnectorDescriptor
+> {}
 export const ConnectorDescriptor = Schema.Struct({
   name: Schema.String,
   version: Schema.String,
-});
+}).annotate({ identifier: "Connector.Descriptor" });
 
 export const SystemApi = HttpApiGroup.make("system", { topLevel: true }).add(
   HttpApiEndpoint.get("health", "/health", {

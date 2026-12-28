@@ -18,8 +18,11 @@ export const DevWebOrigins: ReadonlyArray<string> = [
   "http://127.0.0.1:3000",
 ];
 
+/** Loopback HTTP origin for the Local connector, without a port. */
+export const ConnectorOrigin = `http://${ConnectorHost}`;
+
 /** CSP connect-src source for the loopback Local connector. */
-export const LoopbackConnectorConnectSource = `http://${ConnectorHost}:*`;
+export const LoopbackConnectorConnectSource = `${ConnectorOrigin}:*`;
 
 const TokenPattern = /^[A-Za-z0-9_-]{1,1024}$/;
 const PortStringPattern = /^[1-9][0-9]{0,4}$/;

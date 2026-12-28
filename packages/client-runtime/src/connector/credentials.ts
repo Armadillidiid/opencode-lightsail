@@ -1,9 +1,10 @@
-import { ConnectorHost } from "@opencode-bazook/contracts";
+import { ConnectorOrigin } from "@opencode-bazook/contracts";
 
 export {
   ConnectorCredentialsSchema,
   ConnectorFragmentError,
   ConnectorHost,
+  ConnectorOrigin,
   ConnectorPortSchema,
   ConnectorPortStringSchema,
   ConnectorTokenSchema,
@@ -18,4 +19,4 @@ export {
 } from "@opencode-bazook/contracts";
 
 export const connectorBaseUrl = (port: number): string =>
-  `http://${ConnectorHost}:${port}`;
+  `${ConnectorOrigin}:${port}`;

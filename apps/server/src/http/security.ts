@@ -1,5 +1,5 @@
 import { Effect, Layer, Option } from "effect";
-import { ConnectorForbidden } from "@opencode-bazook/contracts";
+import { ConnectorForbidden, ConnectorHost } from "@opencode-bazook/contracts";
 import {
   Headers,
   HttpEffect,
@@ -18,7 +18,7 @@ export const CorsMaxAgeSeconds = 600;
 export const PrivateNetworkHeader = "access-control-allow-private-network";
 
 export const loopbackHostsForPort = (port: number): ReadonlyArray<string> => [
-  `127.0.0.1:${port}`,
+  `${ConnectorHost}:${port}`,
   `localhost:${port}`,
   `[::1]:${port}`,
 ];

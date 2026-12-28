@@ -10,7 +10,11 @@ import {
   CardHeader,
   CardTitle,
 } from "#/components/ui/card.tsx";
-import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
+import {
+  ConnectorHost,
+  ConnectorOrigin,
+  connectorBaseUrl,
+} from "@opencode-bazook/client-runtime";
 import type { ConnectorActionKind } from "./presentation.ts";
 import { presentConnectorStatus } from "./presentation.ts";
 import { useConnector } from "./use-connector.ts";
@@ -30,9 +34,9 @@ export function ConnectorConnectPage() {
         <p className="text-sm text-muted-foreground">OpenCode Bazook</p>
         <h1 className="mt-1 text-3xl font-bold">Connect Local connector</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          The hosted web app connects directly to the Local connector on
-          127.0.0.1. This page validates the token with the protected describe
-          endpoint.
+          The hosted web app connects directly to the Local connector on{" "}
+          {ConnectorHost}. This page validates the token with the protected
+          describe endpoint.
         </p>
       </header>
 
@@ -85,10 +89,10 @@ export function ConnectorConnectPage() {
       <Alert>
         <AlertTitle>Browser requirement</AlertTitle>
         <AlertDescription>
-          Chrome and Edge can call the loopback HTTP connector at
-          http://127.0.0.1 from an HTTPS hosted page. Safari and Brave may block
-          HTTPS-to-loopback HTTP requests, and an HTTPS/TLS connector fallback
-          is not available yet.
+          Chrome and Edge can call the loopback HTTP connector at{" "}
+          {ConnectorOrigin} from an HTTPS hosted page. Safari and Brave may
+          block HTTPS-to-loopback HTTP requests, and an HTTPS/TLS connector
+          fallback is not available yet.
         </AlertDescription>
       </Alert>
 

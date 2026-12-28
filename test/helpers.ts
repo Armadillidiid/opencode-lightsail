@@ -12,8 +12,8 @@ import type { UserDataValues } from "../lib/user-data/types.ts";
 
 export const USER_DATA_FIXTURE: UserDataValues = {
   hostname: "test.example.com",
-  bucketName: "bazook-123456789012",
-  secretsParameterName: "/bazook/bazook/secrets.env",
+  bucketName: "opencode-bazook-123456789012",
+  secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
   region: "eu-west-2",
   opencodeVersion: "2.6.4",
   backupRetentionDays: 30,
@@ -29,7 +29,7 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     hostname: "box.tail1234.ts.net",
     access: "serve",
     httpsPort: 443,
-    authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
+    authKeyParameterName: "/opencode-bazook/opencode-bazook/tailscale-auth-key",
   },
 };
 

@@ -114,7 +114,9 @@ describe("tailscale-setup.sh static contract", () => {
 
   it("renders the configured script without residual tokens", () => {
     expect(setup).toContain('R="eu-west-2"');
-    expect(setup).toContain('K="/bazook/bazook/tailscale-auth-key"');
+    expect(setup).toContain(
+      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
     expect(setup).toContain('P="443"');
@@ -171,13 +173,13 @@ describe("tailscale-setup.sh static contract", () => {
     expect(setup).toContain("NeedsLogin");
   });
 
-  it("uses supported Serve and Funnel CLI flags and Bazook enrollment options", () => {
+  it("uses supported Serve and Funnel CLI flags and OpenCodeBazook enrollment options", () => {
     expect(setup).toContain("timeout 90 tailscale serve --bg --yes --https=");
     expect(setup).toContain("timeout 90 tailscale funnel --bg --yes --https=");
     expect(setup).toContain('--auth-key="file:${KEY_FILE}"');
     expect(setup).toContain('--hostname="${SHORT_NAME}"');
-    expect(setup).toContain('--advertise-tags="tag:bazook"');
-    expect(setup).toContain('index("tag:bazook")');
+    expect(setup).toContain('--advertise-tags="tag:opencode-bazook"');
+    expect(setup).toContain('index("tag:opencode-bazook")');
     expect(setup).toContain("--timeout=60s");
     expect(setup).toContain("--force-reauth");
     expect(setup).toContain("CertDomains");
@@ -619,7 +621,7 @@ describe("tailscale-setup.sh pure functions", () => {
         BackendState: "Running",
         Self: {
           DNSName: HOST + ".",
-          Tags: ["tag:bazook"],
+          Tags: ["tag:opencode-bazook"],
         },
         CurrentTailnet: {
           MagicDNSSuffix: "tail1234.ts.net.",
@@ -634,7 +636,9 @@ describe("tailscale-setup.sh pure functions", () => {
       );
     expect(verify(status())).toBe(0);
     expect(
-      verify(status({ Self: { DNSName: HOST, Tags: ["tag:bazook"] } })),
+      verify(
+        status({ Self: { DNSName: HOST, Tags: ["tag:opencode-bazook"] } }),
+      ),
     ).toBe(0);
     expect(
       verify(
@@ -648,12 +652,12 @@ describe("tailscale-setup.sh pure functions", () => {
       {
         Self: {
           DNSName: "other.tail1234.ts.net.",
-          Tags: ["tag:bazook"],
+          Tags: ["tag:opencode-bazook"],
         },
       },
       { Self: { DNSName: HOST + "." } },
       { Self: { DNSName: HOST + ".", Tags: ["tag:wrong"] } },
-      { Self: { DNSName: HOST + ".", Tags: "tag:bazook" } },
+      { Self: { DNSName: HOST + ".", Tags: "tag:opencode-bazook" } },
       {
         CurrentTailnet: {
           MagicDNSSuffix: "other.ts.net.",
@@ -746,7 +750,9 @@ exit "\${FAKE_AWS_STATUS:-0}"
 
   const createAuthHarness = (): AuthHarness => {
     mkdirSync("/tmp/opencode", { recursive: true });
-    const root = mkdtempSync(join("/tmp/opencode", "bazook-tailscale-auth-"));
+    const root = mkdtempSync(
+      join("/tmp/opencode", "opencode-bazook-tailscale-auth-"),
+    );
     tempRoots.push(root);
     const tempRoot = join(root, "tmp");
     const binDir = join(root, "bin");
@@ -832,7 +838,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
     expect(result.stdout).toContain("VALUE=tskey-auth-SENTINEL\n");
     expect(result.stdout).not.toContain("SENTINEL\r");
     expect(readFileSync(harness.log, "utf8")).toContain(
-      "ssm get-parameter --name /bazook/bazook/tailscale-auth-key --with-decryption --output json --region eu-west-2",
+      "ssm get-parameter --name /opencode-bazook/opencode-bazook/tailscale-auth-key --with-decryption --output json --region eu-west-2",
     );
     expect(readdirSync(harness.tempRoot)).toEqual([]);
   });
@@ -865,7 +871,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "missing SSM Parameter Store auth key",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
         "SecureString",
         "apply",
       ],
@@ -881,7 +887,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "access denied reading SSM parameter",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
         "ssm:GetParameter",
       ],
       awsStatus: "254",
@@ -896,7 +902,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "access denied reading SSM parameter",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
         "ssm:GetParameter",
       ],
       awsStatus: "254",
@@ -911,7 +917,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "cannot decrypt SSM parameter",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
         "aws/ssm",
       ],
       awsStatus: "254",
@@ -928,7 +934,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "is type String, not SecureString",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
       ],
     },
     {
@@ -941,7 +947,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "without Parameter.Value",
-        "/bazook/bazook/tailscale-auth-key",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
       ],
     },
     {
@@ -949,14 +955,20 @@ exit "\${FAKE_AWS_STATUS:-0}"
       setup: (harness) => {
         writeAwsOutput(harness, "");
       },
-      expected: ["is empty", "/bazook/bazook/tailscale-auth-key"],
+      expected: [
+        "is empty",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      ],
     },
     {
       name: "CR/LF-only value",
       setup: (harness) => {
         writeAwsOutput(harness, "\r\n");
       },
-      expected: ["is empty", "/bazook/bazook/tailscale-auth-key"],
+      expected: [
+        "is empty",
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      ],
     },
     {
       name: "unexpected AWS failure",
@@ -1007,7 +1019,7 @@ describe("tailscale-setup.sh apply enrollment and cleanup behavior", () => {
     BackendState: "Running",
     Self: {
       DNSName: HOST + ".",
-      Tags: ["tag:bazook"],
+      Tags: ["tag:opencode-bazook"],
     },
     CurrentTailnet: {
       MagicDNSSuffix: "tail1234.ts.net.",

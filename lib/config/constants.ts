@@ -55,8 +55,8 @@ export const OPENCODE_VERSION_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
 export const TAILSCALE_HOSTNAME_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
-export const TAILSCALE_NODE_TAG = "tag:bazook";
-export const PARAMETER_STORE_PREFIX = "/bazook";
+export const TAILSCALE_NODE_TAG = "tag:opencode-bazook";
+export const PARAMETER_STORE_PREFIX = "/opencode-bazook";
 export const TAILSCALE_AUTH_KEY_PARAMETER_PREFIX = PARAMETER_STORE_PREFIX;
 export const TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN =
   /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;

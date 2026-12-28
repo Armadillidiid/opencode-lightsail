@@ -1,8 +1,8 @@
-# Bazook: OpenCode on AWS EC2
+# OpenCodeBazook: OpenCode on AWS EC2
 
 This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one Amazon EC2 instance in an existing public subnet. Browser and terminal clients connect over HTTPS through Caddy or Tailscale Serve/Funnel. Sessions, tools, and shell commands keep running on the instance.
 
-The stack uses a Bazook identity: project `bazook`, stack `Bazook`, default instance name `bazook`, default backup bucket `bazook-<account>`, and Parameter Store paths under `/bazook/<instanceName>/`.
+The stack uses a OpenCodeBazook identity: project `opencode-bazook`, stack `OpenCodeBazook`, default instance name `opencode-bazook`, default backup bucket `opencode-bazook-<account>`, and Parameter Store paths under `/opencode-bazook/<instanceName>/`.
 
 ## Architecture
 
@@ -47,14 +47,14 @@ All modes open SSH 22 to IPv4 and allow IPv4 egress. IPv6 is not configured.
 
 ## Deploy Tailscale Serve
 
-In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:bazook` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
+In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:opencode-bazook` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
 
-Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/bazook/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
+Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/opencode-bazook/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
 
 ```bash
 chmod 0600 tailscale-auth.key
 aws ssm put-parameter \
-  --name /bazook/<InstanceName>/tailscale-auth-key \
+  --name /opencode-bazook/<InstanceName>/tailscale-auth-key \
   --type SecureString --value file://tailscale-auth.key --region <region>
 
 pnpm install
@@ -64,7 +64,7 @@ pnpm deploy --profile <profile> \
 
 `tailscaleHostname` is a lowercase MagicDNS FQDN such as `box.tail1234.ts.net`. `tailscaleAccess` defaults to `serve`. Tailscale mode rejects `dnsMode=route53` and `tlsMode=http`.
 
-First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CDK bootstrap asset at `/opt/opencode/bin/tailscale-setup.sh` and runs `apply`. The script reads the SecureString directly from Parameter Store with the instance role, enrolls the node with `tag:bazook`, verifies identity and certificates, and registers Serve. There is no deployment trigger, Lambda, bucket object, or script loader. A missing or invalid auth key fails first boot rather than stack deployment; the MOTD prints `Tailscale Serve not configured` with recovery steps. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
+First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CDK bootstrap asset at `/opt/opencode/bin/tailscale-setup.sh` and runs `apply`. The script reads the SecureString directly from Parameter Store with the instance role, enrolls the node with `tag:opencode-bazook`, verifies identity and certificates, and registers Serve. There is no deployment trigger, Lambda, bucket object, or script loader. A missing or invalid auth key fails first boot rather than stack deployment; the MOTD prints `Tailscale Serve not configured` with recovery steps. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
 
 To rotate the auth key, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` on the instance. A single-use key is consumed on enrollment, so store a fresh key before reauth or instance replacement.
 
@@ -125,7 +125,7 @@ aws ssm start-session --target <InstanceId> --region <region>
 Read the generated password from the Secrets parameter or on the instance:
 
 ```bash
-aws ssm get-parameter --name /bazook/<InstanceName>/secrets.env \
+aws ssm get-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
   --with-decryption --region <region> --query Parameter.Value --output text
 sudo cat /opt/opencode/secrets.env
 ```
@@ -184,4 +184,4 @@ Elastic IPs are released on destroy; retained S3 buckets and DLM snapshots keep 
 - [Runbook](docs/runbook.md)
 - [Architecture](docs/architecture.md)
 - [Glossary](GLOSSARY.md)
-- [ADR 0002: Bazook on EC2](docs/adr/0002-bazook-on-ec2.md)
+- [ADR 0002: OpenCodeBazook on EC2](docs/adr/0002-opencode-bazook-on-ec2.md)

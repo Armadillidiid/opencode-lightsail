@@ -1,5 +1,5 @@
 /**
- * EC2 instance resources for Bazook in an existing public subnet: ED25519 key
+ * EC2 instance resources for OpenCodeBazook in an existing public subnet: ED25519 key
  * pair with CDK-managed SSM private key, IPv4-only security group, IAM role
  * with SSM/S3/Parameter Store/asset read permissions, Ubuntu 24.04 via the
  * regional Canonical public SSM parameter, 80 GiB encrypted gp3 root volume,
@@ -158,7 +158,7 @@ export const createInstanceResources = (
 
   const securityGroup = new SecurityGroup(scope, "SecurityGroup", {
     vpc,
-    description: "Bazook instance ingress (SSH and exposure ports)",
+    description: "OpenCodeBazook instance ingress (SSH and exposure ports)",
     allowAllOutbound: true,
     allowAllIpv6Outbound: false,
   });

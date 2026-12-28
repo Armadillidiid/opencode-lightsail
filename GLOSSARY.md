@@ -4,7 +4,7 @@
 
 The single Amazon EC2 instance that hosts this deployment. There is one Instance per environment. It runs Ubuntu 24.04 amd64 selected through the regional Canonical public SSM parameter, uses an instance type defaulting to `t3.medium` (see `instanceType`), and is placed by [VPC and subnet selection](#vpc-and-subnet-selection) in an existing public IPv4 subnet. The stack creates no VPC, subnet, internet gateway, or NAT resources.
 
-The Instance has an Elastic IP associated with it, an IPv4-only security group, an instance role with `AmazonSSMManagedInstanceCore` and least-privilege access to the Backup bucket prefix, Secrets parameter, asset object, and (in Tailscale mode only) the Tailscale auth key parameter, IMDSv2 required, and a single fixed 80 GiB encrypted gp3 root EBS volume with delete-on-termination. There is no separate data volume. The root volume carries the `project=bazook` and `managed-by=cdk` tags targeted by the [Snapshot policy](#snapshot-policy).
+The Instance has an Elastic IP associated with it, an IPv4-only security group, an instance role with `AmazonSSMManagedInstanceCore` and least-privilege access to the Backup bucket prefix, Secrets parameter, asset object, and (in Tailscale mode only) the Tailscale auth key parameter, IMDSv2 required, and a single fixed 80 GiB encrypted gp3 root EBS volume with delete-on-termination. There is no separate data volume. The root volume carries the `project=opencode-bazook` and `managed-by=cdk` tags targeted by the [Snapshot policy](#snapshot-policy).
 
 CloudFormation returns once the Instance is running; bootstrap is asynchronous. Instance `UserData` is a tiny stub referencing the [Bootstrap asset](#bootstrap-asset). Any change to that stub, the rendered bootstrap asset, installed files, or rendered configuration changes the asset URI and replaces the Instance. Changes to the AMI, key pair, placement, or instance name also replace it. Replacement loses the root EBS disk, Workspace, local backups, and Tailscale node state. The retained [Backup bucket](#backup-bucket), the [Secrets parameter](#secrets-parameter) for the same `instanceName`, and the stack-managed Elastic IP survive replacement. Run a final backup, take a snapshot, and clean up the old Tailscale device before a replacing deploy.
 
@@ -16,11 +16,11 @@ With `exposure=caddy`, the security group opens inbound TCP 22, 80, and 443 to I
 
 ## Tailnet
 
-A Tailscale private network and its tailnet policy. The policy covers MagicDNS, HTTPS Certificates, `tagOwners`, ACLs, grants, and node attributes. Devices join with tagged auth keys. The Bazook node tag is `tag:bazook`. In Tailscale Serve mode, tailnet grants and ACLs control which devices can reach `tag:bazook`. Funnel is public and ignores tailnet grants.
+A Tailscale private network and its tailnet policy. The policy covers MagicDNS, HTTPS Certificates, `tagOwners`, ACLs, grants, and node attributes. Devices join with tagged auth keys. The OpenCodeBazook node tag is `tag:opencode-bazook`. In Tailscale Serve mode, tailnet grants and ACLs control which devices can reach `tag:opencode-bazook`. Funnel is public and ignores tailnet grants.
 
 ## Tailscale Serve
 
-The tailnet-only HTTPS proxy from Tailscale, used when `tailscaleAccess=serve`. This is the default under `exposure=tailscale`. The setup script registers `tailscale serve --https=<port> http://127.0.0.1:49374`. Serve requires MagicDNS, HTTPS Certificates, and the `tag:bazook` tag.
+The tailnet-only HTTPS proxy from Tailscale, used when `tailscaleAccess=serve`. This is the default under `exposure=tailscale`. The setup script registers `tailscale serve --https=<port> http://127.0.0.1:49374`. Serve requires MagicDNS, HTTPS Certificates, and the `tag:opencode-bazook` tag.
 
 Only granted tailnet devices can reach the endpoint, and OpenCode authentication is still required. Serve does not pass Tailscale identity into OpenCode.
 
@@ -32,7 +32,7 @@ Funnel requires MagicDNS, HTTPS Certificates, admin or network policy enablement
 
 ## Tailscale auth key parameter
 
-The operator-managed Parameter Store SecureString holding the Tailscale auth key. The key is tagged `tag:bazook`, preauthorized, and non-ephemeral. Prefer a single-use key with a short expiry. The parameter name is public configuration. The default is `/bazook/<InstanceName>/tailscale-auth-key`, overridden with the optional `tailscaleAuthKeyParameterName` CDK context key, validated as a Parameter Store name or path. The secret value is never accepted through CDK context, the template, user data, bootstrap asset, environment, outputs, MOTD, or logs.
+The operator-managed Parameter Store SecureString holding the Tailscale auth key. The key is tagged `tag:opencode-bazook`, preauthorized, and non-ephemeral. Prefer a single-use key with a short expiry. The parameter name is public configuration. The default is `/opencode-bazook/<InstanceName>/tailscale-auth-key`, overridden with the optional `tailscaleAuthKeyParameterName` CDK context key, validated as a Parameter Store name or path. The secret value is never accepted through CDK context, the template, user data, bootstrap asset, environment, outputs, MOTD, or logs.
 
 The Instance role has `ssm:GetParameter` on the exact parameter ARN only when `exposure=tailscale`. The rendered `tailscale-setup.sh` reads the parameter directly with decryption when it needs to enroll: on first boot when `BackendState` is not `Running`, or when invoked with `apply --reauth`. A `Running` node without `--reauth` skips the parameter and fetches no key. The script stages the key in a root-only temporary directory under `/run/opencode-tailscale.*`, checks for missing, empty, non-SecureString, access-denied, and KMS failures with actionable messages, strips CR/LF, passes the key to `tailscale up --auth-key=file:<path>`, and shreds temporary files on exit. It never logs the key and never writes, updates, or deletes the Parameter Store value. There is no auth-key bucket object, no Tailscale setup script object, no deployment trigger, no Lambda, and no custom resource.
 
@@ -46,13 +46,13 @@ The root-owned file `/opt/opencode/tailscale-serve.state`, with mode `0600`. It 
 
 ## Backup bucket
 
-A private, retained Amazon S3 bucket in the `Bazook` stack. Its default name is `bazook-<account>`, independent of `instanceName`, and can be overridden with `bucketName`. It stores only OpenCode backup artifacts under `backups/`: SQLite copies `opencode-db-<UTC stamp>.db` and non-secret config archives `opencode-config-<UTC stamp>.tar.gz`. It does not store `secrets.env` or any Tailscale object.
+A private, retained Amazon S3 bucket in the `OpenCodeBazook` stack. Its default name is `opencode-bazook-<account>`, independent of `instanceName`, and can be overridden with `bucketName`. It stores only OpenCode backup artifacts under `backups/`: SQLite copies `opencode-db-<UTC stamp>.db` and non-secret config archives `opencode-config-<UTC stamp>.tar.gz`. It does not store `secrets.env` or any Tailscale object.
 
 The bucket has Block Public Access fully enabled, SSE-S3 encryption, versioning off, enforced SSL, and `DeletionPolicy: Retain` with `UpdateReplacePolicy: Retain`. It is independent of the disposable Instance and survives stack deletion and replacement. The Instance role has `s3:ListBucket` with an `s3:prefix` condition for `backups/*` and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` only on `arn:aws:s3:::<BucketName>/backups/*`. Redeploying over a retained or pre-existing bucket requires importing it into the stack first. The Workspace is not backed up.
 
 ## Secrets parameter
 
-The single operator-visible Parameter Store SecureString holding the per-instance env file, with default and derived name `/bazook/<InstanceName>/secrets.env`. The value is the full `secrets.env` text: `OPENCODE_PASSWORD=` plus optional provider credentials such as API keys. No secret value is accepted through CDK context, the template, user data, the bootstrap asset, or the Backup bucket. The stack creates no SSM parameter resource and no customer-managed KMS key; SecureString encryption uses the default AWS-managed `aws/ssm` key.
+The single operator-visible Parameter Store SecureString holding the per-instance env file, with default and derived name `/opencode-bazook/<InstanceName>/secrets.env`. The value is the full `secrets.env` text: `OPENCODE_PASSWORD=` plus optional provider credentials such as API keys. No secret value is accepted through CDK context, the template, user data, the bootstrap asset, or the Backup bucket. The stack creates no SSM parameter resource and no customer-managed KMS key; SecureString encryption uses the default AWS-managed `aws/ssm` key.
 
 The Instance role has `ssm:GetParameter` and `ssm:PutParameter` on the exact parameter ARN. `opencode-secrets.service` runs `fetch-secrets.sh` as root. On first boot, if the parameter is missing (`ParameterNotFound`), the script generates `OPENCODE_PASSWORD=$(openssl rand -hex 32)`, writes a root-only mode `0600` file, and calls `aws ssm put-parameter --type SecureString` without overwrite. If the parameter already exists, including after a concurrent create race, it reads it with decryption and writes the value to root-only `/opt/opencode/secrets.env` mode `0600`. Access-denied errors retry for up to 40 attempts at 15-second intervals while IAM propagates. Values are never logged.
 
@@ -74,7 +74,7 @@ The security group opens TCP 22 to IPv4 in both exposure modes; the key pair is 
 
 ## Snapshot policy
 
-The DLM EBS snapshot lifecycle policy in the `Bazook` stack. It uses `EBS_SNAPSHOT_MANAGEMENT` targeting `VOLUME` resources tagged with `project=bazook` and `managed-by=cdk`, matching the root EBS volume tags propagated from the Instance. Its schedule runs daily at 03:00 UTC with `copyTags` and retains snapshots for `backupRetentionDays` days (1 to 3650, default 30). It uses a dedicated DLM service role trusted by `dlm.amazonaws.com` with least-privilege EC2 snapshot, tag, describe, and delete actions.
+The DLM EBS snapshot lifecycle policy in the `OpenCodeBazook` stack. It uses `EBS_SNAPSHOT_MANAGEMENT` targeting `VOLUME` resources tagged with `project=opencode-bazook` and `managed-by=cdk`, matching the root EBS volume tags propagated from the Instance. Its schedule runs daily at 03:00 UTC with `copyTags` and retains snapshots for `backupRetentionDays` days (1 to 3650, default 30). It uses a dedicated DLM service role trusted by `dlm.amazonaws.com` with least-privilege EC2 snapshot, tag, describe, and delete actions.
 
 The snapshot runs before the nightly S3 backup at 04:30 UTC. Both recovery layers are independent. DLM snapshots capture the whole root disk, including local backups and Tailscale node state; the S3 backup captures OpenCode SQLite state and non-secret config. Snapshots cost storage and are not exported. Destroying the stack removes the policy and stops new scheduled snapshots; existing snapshots are not deleted by stack destroy and need manual cleanup or another retention policy.
 

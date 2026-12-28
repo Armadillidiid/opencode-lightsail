@@ -32,7 +32,7 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  * hostedZoneId. recordName defaults to hostname and is validated in every mode.
  * bucketName defaults to `${PROJECT}-${account}`, independent of the disposable
  * runtime instanceName, and the resolved name is validated even when derived.
- * secretsParameterName defaults to `/bazook/<instanceName>/secrets.env`.
+ * secretsParameterName defaults to `/opencode-bazook/<instanceName>/secrets.env`.
  */
 const deriveBucketName = (
   account: string,

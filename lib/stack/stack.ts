@@ -5,9 +5,9 @@ import { createDnsRecord } from "./dns.ts";
 import { createInstanceResources } from "./instance.ts";
 import { createOutputs } from "./outputs.ts";
 import { createSnapshotPolicy } from "./snapshots.ts";
-import type { BazookStackProps } from "./types.ts";
+import type { OpenCodeBazookStackProps } from "./types.ts";
 
-export type { BazookStackProps } from "./types.ts";
+export type { OpenCodeBazookStackProps } from "./types.ts";
 
 /**
  * Composes one deployment in a single stack: EC2 instance and associated
@@ -17,8 +17,8 @@ export type { BazookStackProps } from "./types.ts";
  * internet gateway, or NAT resources are created, and no secret values are
  * embedded in the template. Destroying the stack retains the bucket.
  */
-export class BazookStack extends Stack {
-  constructor(scope: Construct, id: string, props: BazookStackProps) {
+export class OpenCodeBazookStack extends Stack {
+  constructor(scope: Construct, id: string, props: OpenCodeBazookStackProps) {
     super(scope, id, props);
     const { config, network } = props;
 

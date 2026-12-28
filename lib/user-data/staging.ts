@@ -24,7 +24,7 @@ const registerCleanup = (): void => {
  */
 export const stageBootstrapAsset = (script: string): string => {
   registerCleanup();
-  const directory = mkdtempSync(join(tmpdir(), "bazook-bootstrap-"));
+  const directory = mkdtempSync(join(tmpdir(), "opencode-bazook-bootstrap-"));
   stagedDirectories.add(directory);
   const filePath = join(directory, BOOTSTRAP_ASSET);
   writeFileSync(filePath, script, { encoding: "utf8", mode: 0o700 });

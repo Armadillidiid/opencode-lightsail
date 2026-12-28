@@ -17,7 +17,7 @@ import type { Asset } from "aws-cdk-lib/aws-s3-assets";
 import type { ResolvedConfig } from "../config/types.ts";
 import type { ResolvedNetwork } from "./network.ts";
 
-export interface BazookStackProps extends StackProps {
+export interface OpenCodeBazookStackProps extends StackProps {
   config: ResolvedConfig;
   /** Existing VPC/subnet resolved by resolveStackNetwork at synth time. */
   network: ResolvedNetwork;

@@ -31,7 +31,7 @@ describe("loadConfig", () => {
     const config = loadConfig(reader({}));
     expect(config).toEqual({
       hostname: "opencode.example.com",
-      instanceName: "bazook",
+      instanceName: "opencode-bazook",
       instanceType: "t3.medium",
       subnetId: undefined,
       opencodeVersion: "2.6.4",
@@ -39,8 +39,8 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "opencode.example.com",
-      bucketName: "bazook-123456789012",
-      secretsParameterName: "/bazook/bazook/secrets.env",
+      bucketName: "opencode-bazook-123456789012",
+      secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -73,19 +73,21 @@ describe("loadConfig", () => {
 
   it("derives the default bucket name from project and CDK_DEFAULT_ACCOUNT", () => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", "987654321098");
-    expect(loadConfig(reader({})).bucketName).toBe("bazook-987654321098");
+    expect(loadConfig(reader({})).bucketName).toBe(
+      "opencode-bazook-987654321098",
+    );
     expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      "bazook-987654321098",
+      "opencode-bazook-987654321098",
     );
   });
 
   it("derives the secrets parameter name from the instance name", () => {
     expect(loadConfig(reader({})).secretsParameterName).toBe(
-      "/bazook/bazook/secrets.env",
+      "/opencode-bazook/opencode-bazook/secrets.env",
     );
     expect(
       loadConfig(reader({ instanceName: "custom-box" })).secretsParameterName,
-    ).toBe("/bazook/custom-box/secrets.env");
+    ).toBe("/opencode-bazook/custom-box/secrets.env");
   });
 
   it("applies context overrides", () => {
@@ -108,8 +110,8 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "test.example.com",
-      bucketName: "bazook-123456789012",
-      secretsParameterName: "/bazook/custom-box/secrets.env",
+      bucketName: "opencode-bazook-123456789012",
+      secretsParameterName: "/opencode-bazook/custom-box/secrets.env",
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -353,7 +355,7 @@ describe("loadConfig", () => {
   it("resolves the deployment region and account-scoped default bucket name", () => {
     expect(loadConfig(reader({})).region).toBe("eu-west-2");
     expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      `bazook-${TEST_ACCOUNT}`,
+      `opencode-bazook-${TEST_ACCOUNT}`,
     );
   });
 
@@ -397,10 +399,10 @@ describe("loadConfig", () => {
   it("keeps the derived bucket name independent of a long instance name", () => {
     const instanceName = "a".repeat(60);
     expect(loadConfig(reader({ instanceName })).bucketName).toBe(
-      `bazook-${TEST_ACCOUNT}`,
+      `opencode-bazook-${TEST_ACCOUNT}`,
     );
     expect(loadConfig(reader({ instanceName })).secretsParameterName).toBe(
-      `/bazook/${instanceName}/secrets.env`,
+      `/opencode-bazook/${instanceName}/secrets.env`,
     );
     expect(
       loadConfig(reader({ instanceName, bucketName: "custom-bucket-123" }))
@@ -528,7 +530,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
+      authKeyParameterName:
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
     });
   });
 
@@ -545,7 +548,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
-      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
+      authKeyParameterName:
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
     });
   });
 
@@ -574,7 +578,7 @@ describe("loadConfig", () => {
       }),
     );
     expect(config.tailscale?.authKeyParameterName).toBe(
-      "/bazook/custom-box/tailscale-auth-key",
+      "/opencode-bazook/custom-box/tailscale-auth-key",
     );
     expect(config.tailscale).not.toHaveProperty("authKeyObject");
     expect(config.tailscale).not.toHaveProperty("setupScriptObject");
@@ -833,7 +837,8 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName: "/bazook/bazook/tailscale-auth-key",
+      authKeyParameterName:
+        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
     });
     expect(JSON.stringify(config)).not.toContain("SENTINEL");
     expect(JSON.stringify(config)).not.toContain("authKeyObject");

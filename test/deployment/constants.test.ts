@@ -58,7 +58,7 @@ describe("deployment constants", () => {
     });
     expect(INSTALLED_FILES).toContainEqual({
       asset: "motd",
-      target: "/etc/update-motd.d/99-bazook",
+      target: "/etc/update-motd.d/99-opencode-bazook",
       mode: "0755",
       exposures: ["caddy"],
     });
@@ -71,7 +71,7 @@ describe("deployment constants", () => {
     });
     expect(INSTALLED_FILES).toContainEqual({
       asset: "motd-tailscale.sh",
-      target: "/etc/update-motd.d/99-bazook",
+      target: "/etc/update-motd.d/99-opencode-bazook",
       mode: "0755",
       exposures: ["tailscale"],
     });
@@ -105,7 +105,7 @@ describe("deployment constants", () => {
   });
 
   it("installs exactly one MOTD target per exposure", () => {
-    const target = "/etc/update-motd.d/99-bazook";
+    const target = "/etc/update-motd.d/99-opencode-bazook";
     for (const [exposure, asset] of [
       ["caddy", "motd"],
       ["tailscale", "motd-tailscale.sh"],

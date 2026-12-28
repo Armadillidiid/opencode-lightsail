@@ -42,8 +42,10 @@ describe("renderBootstrap", () => {
 
   it("substitutes the hostname, bucket, secrets parameter, region, and OpenCode version", () => {
     expect(script).toContain("host=test.example.com");
-    expect(script).toContain('BUCKET="bazook-123456789012"');
-    expect(script).toContain('PARAMETER_NAME="/bazook/bazook/secrets.env"');
+    expect(script).toContain('BUCKET="opencode-bazook-123456789012"');
+    expect(script).toContain(
+      'PARAMETER_NAME="/opencode-bazook/opencode-bazook/secrets.env"',
+    );
     expect(script).toContain('REGION="eu-west-2"');
     expect(script).toContain('--version "2.6.4"');
     expect(script).not.toContain("__HOSTNAME__");
@@ -105,7 +107,7 @@ describe("renderBootstrap", () => {
     expect(script).toContain("chmod 0644 /etc/systemd/system/opencode.service");
     expect(script).toContain("chmod 0644 /etc/caddy/Caddyfile");
     expect(script).toContain("chmod 0644 /etc/cron.d/opencode-backup");
-    expect(script).toContain("/etc/update-motd.d/99-bazook");
+    expect(script).toContain("/etc/update-motd.d/99-opencode-bazook");
   });
 
   it("ensures SSM agent and AWS CLI v2 even if the stub installed CLI v1", () => {
@@ -466,7 +468,7 @@ describe("renderBootstrap tailscale exposure", () => {
     expect(script).not.toContain("apt_get install -y caddy");
     expect(script).not.toContain("systemctl start caddy.service");
     expect(script).not.toContain(
-      "cat > /etc/update-motd.d/99-bazook <<'OPENCODE_FILE_EOF'\n#!/bin/bash\n# Login MOTD",
+      "cat > /etc/update-motd.d/99-opencode-bazook <<'OPENCODE_FILE_EOF'\n#!/bin/bash\n# Login MOTD",
     );
   });
 
@@ -477,13 +479,15 @@ describe("renderBootstrap tailscale exposure", () => {
     expect(script).toContain("chmod 0750 /opt/opencode/bin/tailscale-setup.sh");
     expect(setup).toBe(renderTailscaleSetupScript(TAILSCALE_FIXTURE).trimEnd());
     expect(setup).toContain('R="eu-west-2"');
-    expect(setup).toContain('K="/bazook/bazook/tailscale-auth-key"');
+    expect(setup).toContain(
+      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
     expect(setup).toContain('P="443"');
     expect(setup).toContain('W="/opt/opencode/bin/tailscale-setup.sh"');
-    expect(setup).toContain('--advertise-tags="tag:bazook"');
-    expect(setup).toContain('index("tag:bazook")');
+    expect(setup).toContain('--advertise-tags="tag:opencode-bazook"');
+    expect(setup).toContain('index("tag:opencode-bazook")');
     expect(setup).not.toContain("__BUCKET__");
     expect(setup.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
     expect(setup).not.toMatch(/aws s3|head-object|set-resource-access|loader/i);
@@ -492,11 +496,16 @@ describe("renderBootstrap tailscale exposure", () => {
 
   it("installs the Tailscale MOTD only and keeps no Caddy MOTD", () => {
     expect(
-      script.match(/cat > \/etc\/update-motd\.d\/99-bazook/g),
+      script.match(/cat > \/etc\/update-motd\.d\/99-opencode-bazook/g),
     ).toHaveLength(1);
-    const motd = extractInstalledFile(script, "/etc/update-motd.d/99-bazook");
-    expect(motd).toContain('AUTH_PARAM="/bazook/bazook/tailscale-auth-key"');
-    expect(motd).toContain('TAG="tag:bazook"');
+    const motd = extractInstalledFile(
+      script,
+      "/etc/update-motd.d/99-opencode-bazook",
+    );
+    expect(motd).toContain(
+      'AUTH_PARAM="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
+    expect(motd).toContain('TAG="tag:opencode-bazook"');
     expect(motd).not.toContain("caddy.service");
   });
 
@@ -591,8 +600,8 @@ describe("renderUserDataStub", () => {
       renderUserDataStub(
         {
           hostname: "test.example.com",
-          bucketName: "bazook-123456789012",
-          secretsParameterName: "/bazook/bazook/secrets.env",
+          bucketName: "opencode-bazook-123456789012",
+          secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
           region: "eu-west-2",
           opencodeVersion: "2.6.4",
           backupRetentionDays: 30,

@@ -18,7 +18,7 @@ const DLM_ACTIONS = [
 
 /**
  * Creates a DLM EBS snapshot lifecycle policy targeting volumes tagged
- * project=bazook and managed-by=cdk. Snapshots run daily at 03:00 UTC and are
+ * project=opencode-bazook and managed-by=cdk. Snapshots run daily at 03:00 UTC and are
  * retained for backupRetentionDays days. DLM service role gets only the EC2
  * actions required to create, tag, describe, and delete snapshots. DLM stops
  * managing snapshots when the stack is destroyed; existing snapshots remain

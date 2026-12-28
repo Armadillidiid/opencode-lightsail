@@ -4,13 +4,13 @@ Tailscale exposure needs two artifacts in the private Backup bucket before first
 
 Previous behavior required the operator to render and upload the script and to manually copy the auth key into the bucket. Tailscale-only deployments instead synthesize a CDK Trigger Lambda. A least-privilege IAM role backs the Lambda. The trigger runs after the bucket exists.
 
-The operator stores the Tailscale auth key in an operator-managed Parameter Store SecureString. The default parameter name is `/bazook/<InstanceName>/tailscale-auth-key`. The optional public `tailscaleAuthKeyParameterName` overrides it. The trigger reads the parameter with decryption. It uploads the auth key object first, then the rendered setup script object second.
+The operator stores the Tailscale auth key in an operator-managed Parameter Store SecureString. The default parameter name is `/opencode-lightsail/<InstanceName>/tailscale-auth-key`. The optional public `tailscaleAuthKeyParameterName` overrides it. The trigger reads the parameter with decryption. It uploads the auth key object first, then the rendered setup script object second.
 
 Missing or unreadable parameters fail deployment fast with an actionable message naming the parameter. No key material enters CDK context, templates, user data, the handler asset config, or logs. Fresh deployments therefore need no manual S3 upload or SSH `apply`.
 
 ## Status
 
-Superseded by [ADR 0002: Bazook on EC2](0002-bazook-on-ec2.md).
+Superseded by [ADR 0002: OpenCodeBazook on EC2](0002-opencode-bazook-on-ec2.md).
 
 ## Considered options
 

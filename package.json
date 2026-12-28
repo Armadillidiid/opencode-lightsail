@@ -1,13 +1,13 @@
 {
-  "name": "bazook",
+  "name": "opencode-bazook",
   "version": "0.1.0",
   "description": "OpenCode on AWS EC2 in an existing VPC, deployed via AWS CDK",
   "keywords": [
     "aws",
-    "bazook",
     "cdk",
     "ec2",
-    "opencode"
+    "opencode",
+    "opencode-bazook"
   ],
   "license": "MIT",
   "author": "",

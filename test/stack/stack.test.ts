@@ -12,7 +12,7 @@ import type {
   Ec2Command,
   Ec2Response,
 } from "../../lib/stack/network.ts";
-import { BazookStack } from "../../lib/stack/stack.ts";
+import { OpenCodeBazookStack } from "../../lib/stack/stack.ts";
 import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
 import {
@@ -87,7 +87,7 @@ const createAppStack = (
     context: { ...context, [AMI_CONTEXT_KEY]: AMI_ID },
   });
   const config = loadConfig((key) => app.node.tryGetContext(key));
-  const stack = new BazookStack(app, id, {
+  const stack = new OpenCodeBazookStack(app, id, {
     config,
     network,
     env: { account: TEST_ACCOUNT, region: TEST_REGION },
@@ -171,7 +171,7 @@ const statementBySid = (statements: JsonObject[], sid: string): JsonObject => {
   return match;
 };
 
-describe("BazookStack", () => {
+describe("OpenCodeBazookStack", () => {
   let template: Template;
 
   beforeAll(() => {
@@ -188,7 +188,7 @@ describe("BazookStack", () => {
     const keyPairs = findResources(template, "AWS::EC2::KeyPair");
     expect(keyPairs).toHaveLength(1);
     expect(propertiesOf(keyPairs[0])).toEqual({
-      KeyName: "bazook-key",
+      KeyName: "opencode-bazook-key",
       KeyType: "ed25519",
       KeyFormat: "pem",
     });
@@ -209,7 +209,7 @@ describe("BazookStack", () => {
     const properties = propertiesOf(groups[0]);
     expect(properties.VpcId).toBe(TEST_NETWORK.vpcId);
     expect(properties.GroupDescription).toBe(
-      "Bazook instance ingress (SSH and exposure ports)",
+      "OpenCodeBazook instance ingress (SSH and exposure ports)",
     );
     const ingress = asArray(
       properties.SecurityGroupIngress,
@@ -280,8 +280,8 @@ describe("BazookStack", () => {
         },
       ],
     });
-    expect(findTag(properties.Tags, "Name")).toBe("bazook");
-    expect(findTag(properties.Tags, "project")).toBe("bazook");
+    expect(findTag(properties.Tags, "Name")).toBe("opencode-bazook");
+    expect(findTag(properties.Tags, "project")).toBe("opencode-bazook");
     expect(findTag(properties.Tags, "managed-by")).toBe("cdk");
     expect(properties.UserDataCausesReplacement).toBeUndefined();
   });
@@ -377,7 +377,7 @@ describe("BazookStack", () => {
     ]);
     const secretsResource = JSON.stringify(secretsStatement.Resource);
     expect(secretsResource).toContain(
-      ":ssm:eu-west-2:123456789012:parameter/bazook/bazook/secrets.env",
+      ":ssm:eu-west-2:123456789012:parameter/opencode-bazook/opencode-bazook/secrets.env",
     );
     expect(secretsResource).not.toContain("*");
 
@@ -413,7 +413,7 @@ describe("BazookStack", () => {
     expect(bucket.resource.UpdateReplacePolicy).toBe("Retain");
     const properties = propertiesOf(bucket);
     expect(properties).toMatchObject({
-      BucketName: "bazook-123456789012",
+      BucketName: "opencode-bazook-123456789012",
       BucketEncryption: {
         ServerSideEncryptionConfiguration: [
           { ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } },
@@ -427,7 +427,7 @@ describe("BazookStack", () => {
       },
     });
     expect(properties.VersioningConfiguration).toBeUndefined();
-    expect(findTag(properties.Tags, "project")).toBe("bazook");
+    expect(findTag(properties.Tags, "project")).toBe("opencode-bazook");
     expect(findTag(properties.Tags, "managed-by")).toBe("cdk");
 
     template.resourceCountIs("AWS::S3::BucketPolicy", 1);
@@ -450,8 +450,8 @@ describe("BazookStack", () => {
   it("allocates and associates an Elastic IP and uses it for PublicIp", () => {
     const eip = firstResource(template, "AWS::EC2::EIP");
     expect(propertiesOf(eip)).toMatchObject({ Domain: "vpc" });
-    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("bazook-ip");
-    expect(findTag(propertiesOf(eip).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("opencode-bazook-ip");
+    expect(findTag(propertiesOf(eip).Tags, "project")).toBe("opencode-bazook");
     expect(findTag(propertiesOf(eip).Tags, "managed-by")).toBe("cdk");
 
     const association = firstResource(template, "AWS::EC2::EIPAssociation");
@@ -478,7 +478,7 @@ describe("BazookStack", () => {
       ResourceLocations: ["CLOUD"],
       ResourceTypes: ["VOLUME"],
       TargetTags: [
-        { Key: "project", Value: "bazook" },
+        { Key: "project", Value: "opencode-bazook" },
         { Key: "managed-by", Value: "cdk" },
       ],
       Schedules: [
@@ -622,9 +622,11 @@ describe("BazookStack", () => {
         "PublicIp",
       ].sort(),
     );
-    expect(allOutputs.BucketName).toEqual({ Value: "bazook-123456789012" });
+    expect(allOutputs.BucketName).toEqual({
+      Value: "opencode-bazook-123456789012",
+    });
     expect(allOutputs.Hostname).toEqual({ Value: "opencode.example.com" });
-    expect(allOutputs.InstanceName).toEqual({ Value: "bazook" });
+    expect(allOutputs.InstanceName).toEqual({ Value: "opencode-bazook" });
     expect(allOutputs.OpenCodeUrl).toEqual({
       Value: "https://opencode.example.com",
     });
@@ -651,9 +653,9 @@ describe("BazookStack", () => {
     });
     expect(findTag(propertiesOf(instance).Tags, "Name")).toBe("custom-box");
     custom.hasResourceProperties("AWS::S3::Bucket", {
-      BucketName: "bazook-123456789012",
+      BucketName: "opencode-bazook-123456789012",
     });
-    custom.hasOutput("BucketName", { Value: "bazook-123456789012" });
+    custom.hasOutput("BucketName", { Value: "opencode-bazook-123456789012" });
     custom.hasOutput("InstanceName", { Value: "custom-box" });
     custom.hasOutput("Hostname", { Value: "box.example.com" });
     custom.hasOutput("OpenCodeUrl", { Value: "https://box.example.com" });
@@ -661,7 +663,7 @@ describe("BazookStack", () => {
     const { statements } = instanceRoleAndPolicy(custom);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain("parameter/bazook/custom-box/secrets.env");
+    ).toContain("parameter/opencode-bazook/custom-box/secrets.env");
     expect(config.instanceName).toBe("custom-box");
   });
 
@@ -710,7 +712,7 @@ describe("BazookStack", () => {
       "LongName",
     );
     longName.hasResourceProperties("AWS::S3::Bucket", {
-      BucketName: "bazook-123456789012",
+      BucketName: "opencode-bazook-123456789012",
     });
     longName.hasResourceProperties("AWS::EC2::KeyPair", {
       KeyName: `${longInstanceName}-key`,
@@ -718,7 +720,7 @@ describe("BazookStack", () => {
     const { statements } = instanceRoleAndPolicy(longName);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain(`parameter/bazook/${longInstanceName}/secrets.env`);
+    ).toContain(`parameter/opencode-bazook/${longInstanceName}/secrets.env`);
   });
 });
 
@@ -727,7 +729,7 @@ const TAILSCALE_CONTEXT = {
   tailscaleHostname: "box.tail1234.ts.net",
 } as const;
 
-describe("BazookStack Tailscale exposure", () => {
+describe("OpenCodeBazookStack Tailscale exposure", () => {
   beforeAll(() => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
     vi.stubEnv("CDK_DEFAULT_REGION", TEST_REGION);
@@ -778,7 +780,7 @@ describe("BazookStack Tailscale exposure", () => {
           [
             "arn:",
             { Ref: "AWS::Partition" },
-            ":ssm:eu-west-2:123456789012:parameter/bazook/bazook/tailscale-auth-key",
+            ":ssm:eu-west-2:123456789012:parameter/opencode-bazook/opencode-bazook/tailscale-auth-key",
           ],
         ],
       },
@@ -786,7 +788,7 @@ describe("BazookStack Tailscale exposure", () => {
     expect(JSON.stringify(authKey.Resource)).not.toContain("*");
     const serialized =
       JSON.stringify(roleProperties) + JSON.stringify(statements);
-    expect(serialized).not.toContain("tailscale/bazook");
+    expect(serialized).not.toContain("tailscale/opencode-bazook");
     expect(serialized).not.toContain("tailscale-setup.sh");
     expect(serialized).not.toContain("lightsail:");
     expect(serialized.toLowerCase()).not.toContain("auth-key object");
@@ -888,19 +890,25 @@ describe("BazookStack Tailscale exposure", () => {
     );
   });
 
-  it("retains the backup bucket, EIP, snapshot policy, and Bazook tags", () => {
+  it("retains the backup bucket, EIP, snapshot policy, and OpenCodeBazook tags", () => {
     const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleBackup");
     const bucket = firstResource(tailscale, "AWS::S3::Bucket");
     expect(propertiesOf(bucket)).toMatchObject({
-      BucketName: "bazook-123456789012",
+      BucketName: "opencode-bazook-123456789012",
     });
-    expect(findTag(propertiesOf(bucket).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(bucket).Tags, "project")).toBe(
+      "opencode-bazook",
+    );
     expect(findTag(propertiesOf(bucket).Tags, "managed-by")).toBe("cdk");
     const eip = firstResource(tailscale, "AWS::EC2::EIP");
-    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("bazook-ip");
+    expect(findTag(propertiesOf(eip).Tags, "Name")).toBe("opencode-bazook-ip");
     const instance = firstResource(tailscale, "AWS::EC2::Instance");
-    expect(findTag(propertiesOf(instance).Tags, "Name")).toBe("bazook");
-    expect(findTag(propertiesOf(instance).Tags, "project")).toBe("bazook");
+    expect(findTag(propertiesOf(instance).Tags, "Name")).toBe(
+      "opencode-bazook",
+    );
+    expect(findTag(propertiesOf(instance).Tags, "project")).toBe(
+      "opencode-bazook",
+    );
     expect(findTag(propertiesOf(instance).Tags, "managed-by")).toBe("cdk");
     tailscale.resourceCountIs("AWS::DLM::LifecyclePolicy", 1);
   });

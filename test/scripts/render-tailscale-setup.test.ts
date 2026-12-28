@@ -51,13 +51,13 @@ describe("render-tailscale-setup command", () => {
     expect(result.stdout).toContain('K="/team/box/auth-key"');
     expect(result.stdout).toContain('P="8443"');
     expect(result.stdout).toContain('A="funnel"');
-    expect(result.stdout).toContain('--advertise-tags="tag:bazook"');
+    expect(result.stdout).toContain('--advertise-tags="tag:opencode-bazook"');
     expect(result.stdout).not.toContain("__BUCKET__");
     expect(result.stdout).not.toMatch(/aws s3|head-object|loader/i);
     expect(result.stdout).not.toMatch(/__[A-Z_]+__/g);
   });
 
-  it("defaults the auth-key parameter to the Bazook path and uses serve on 443", () => {
+  it("defaults the auth-key parameter to the OpenCodeBazook path and uses serve on 443", () => {
     const result = run([
       "--context",
       "exposure=tailscale",
@@ -65,7 +65,9 @@ describe("render-tailscale-setup command", () => {
       "tailscaleHostname=box.tail1234.ts.net",
     ]);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('K="/bazook/bazook/tailscale-auth-key"');
+    expect(result.stdout).toContain(
+      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
     expect(result.stdout).toContain('A="serve"');
     expect(result.stdout).toContain('P="443"');
   });

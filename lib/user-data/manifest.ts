@@ -53,7 +53,7 @@ export const INSTALLED_FILES: readonly InstalledFile[] = [
   },
   {
     asset: "motd",
-    target: "/etc/update-motd.d/99-bazook",
+    target: "/etc/update-motd.d/99-opencode-bazook",
     mode: "0755",
     exposures: ["caddy"],
   },
@@ -66,7 +66,7 @@ export const INSTALLED_FILES: readonly InstalledFile[] = [
   },
   {
     asset: "motd-tailscale.sh",
-    target: "/etc/update-motd.d/99-bazook",
+    target: "/etc/update-motd.d/99-opencode-bazook",
     mode: "0755",
     exposures: ["tailscale"],
   },

@@ -20,7 +20,7 @@ import {
   TAILSCALE_FIXTURE,
 } from "../helpers.ts";
 
-const MOTD_TARGET = "/etc/update-motd.d/99-bazook";
+const MOTD_TARGET = "/etc/update-motd.d/99-opencode-bazook";
 
 describe("motd", () => {
   const script = renderFixture();
@@ -75,7 +75,7 @@ describe("motd", () => {
 
   it("does not expand an asset into duplicated bootstrap content", () => {
     expect(
-      script.match(/cat > \/etc\/update-motd\.d\/99-bazook/g),
+      script.match(/cat > \/etc\/update-motd\.d\/99-opencode-bazook/g),
     ).toHaveLength(1);
     expect(script.match(/MOTD%s  %sOpenCode %s%s/g)).toHaveLength(1);
   });
@@ -213,8 +213,10 @@ describe("tailscale motd", () => {
     expect(motd).toContain('URL+=":${PORT}"');
     expect(motd).toContain("OPENCODE_PASSWORD='<server-password>'");
     expect(motd).toContain("opencode pair --url");
-    expect(motd).toContain('AUTH_PARAM="/bazook/bazook/tailscale-auth-key"');
-    expect(motd).toContain('TAG="tag:bazook"');
+    expect(motd).toContain(
+      'AUTH_PARAM="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
+    expect(motd).toContain('TAG="tag:opencode-bazook"');
     expect(motd).not.toContain("AUTH_OBJ");
     expect(motd).not.toContain("SETUP_OBJ");
     expect(motd).not.toContain("s3://");
@@ -260,9 +262,9 @@ describe("tailscale motd", () => {
     expect(result.stdout).not.toContain("render setup:");
     expect(result.stdout).not.toContain("tailscale-setup.rendered.sh");
     expect(result.stdout).toContain(
-      "aws ssm put-parameter --overwrite --name /bazook/bazook/tailscale-auth-key --type SecureString --value file://tailscale-auth.key --region eu-west-2",
+      "aws ssm put-parameter --overwrite --name /opencode-bazook/opencode-bazook/tailscale-auth-key --type SecureString --value file://tailscale-auth.key --region eu-west-2",
     );
-    expect(result.stdout).toContain("Tailscale node tag: tag:bazook");
+    expect(result.stdout).toContain("Tailscale node tag: tag:opencode-bazook");
     expect(result.stdout).not.toContain("s3://");
     expect(result.stdout).not.toContain("aws s3");
     expect(result.stdout).toContain(

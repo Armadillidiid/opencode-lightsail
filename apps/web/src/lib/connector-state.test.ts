@@ -10,7 +10,7 @@ import {
   describeConnectorFailure,
   fragmentErrorNotice,
   type ConnectorDescriptor,
-} from "./model.ts";
+} from "./connector-state.ts";
 
 const descriptor: ConnectorDescriptor = { name: "bazook", version: "1.2.3" };
 

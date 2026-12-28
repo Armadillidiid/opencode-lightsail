@@ -18,6 +18,7 @@
     "@effect/atom-react": "catalog:",
     "@fontsource-variable/geist": "catalog:",
     "@opencode-bazook/client-runtime": "workspace:*",
+    "@opencode-bazook/contracts": "workspace:*",
     "@shadcn/react": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-devtools": "catalog:",

@@ -18,7 +18,7 @@ import {
   type ConnectorDescriptor,
   type ConnectorState,
   type DisconnectedNotice,
-} from "#/features/connector/model.ts";
+} from "#/lib/connector-state.ts";
 
 const storageLayer = layerConnectorStorage(browserSessionStorage());
 const connectorLayer = layerConnectorConnection.pipe(
@@ -70,7 +70,7 @@ const validateCredentials = (
       previous,
     );
     if (outcome.clearCredentials) {
-      yield* connection.disconnect();
+      yield* connection.clear();
     }
     return outcome.state;
   });
@@ -81,7 +81,7 @@ const initializeConnector = (
   Effect.gen(function* () {
     get.set(connectorStateAtom, { status: "initializing" });
     const connection = yield* ConnectorConnection;
-    const fragment = yield* Effect.result(connection.connectFromFragment());
+    const fragment = yield* Effect.result(connection.ingestFragment());
 
     let credentials: ConnectorCredentials | undefined;
     let notice: DisconnectedNotice | undefined;
@@ -123,49 +123,25 @@ export const initializeConnectorAtom = connectorRuntime
   .atom(initializeConnector)
   .pipe(Atom.keepAlive, Atom.withLabel("web:connector:initialize"));
 
-export type RetryConnectorArg = ConnectorConnectedSnapshot | null;
+export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
 
-export const retryConnectorAtom = connectorRuntime.fn<RetryConnectorArg>()(
-  (previous, get) =>
+export const revalidateConnectorAtom =
+  connectorRuntime.fn<RevalidateConnectorArg>()((previous, get) =>
     Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      const state = yield* connection.getState();
-      if (state.status !== "connected") {
+      const stored = yield* connection.load();
+      if (Option.isNone(stored)) {
         get.set(connectorStateAtom, { status: "disconnected" });
         return;
       }
+      const credentials = stored.value;
       const snapshot = previous ?? undefined;
       get.set(connectorStateAtom, {
         status: "connecting",
-        port: state.port,
+        port: credentials.port,
         ...(snapshot === undefined ? {} : { previous: snapshot }),
       });
-      const next = yield* validateCredentials(
-        { token: state.token, port: state.port },
-        snapshot,
-      );
-      get.set(connectorStateAtom, next);
-    }),
-);
-
-export const checkConnectorAtom =
-  connectorRuntime.fn<ConnectorConnectedSnapshot>()((snapshot, get) =>
-    Effect.gen(function* () {
-      const connection = yield* ConnectorConnection;
-      const state = yield* connection.getState();
-      if (state.status !== "connected") {
-        get.set(connectorStateAtom, { status: "disconnected" });
-        return;
-      }
-      get.set(connectorStateAtom, {
-        status: "connecting",
-        port: state.port,
-        previous: snapshot,
-      });
-      const next = yield* validateCredentials(
-        { token: state.token, port: state.port },
-        snapshot,
-      );
+      const next = yield* validateCredentials(credentials, snapshot);
       get.set(connectorStateAtom, next);
     }),
   );
@@ -174,7 +150,7 @@ export const disconnectConnectorAtom = connectorRuntime.fn<void>()(
   (_arg, get) =>
     Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      yield* connection.disconnect();
+      yield* connection.clear();
       get.set(connectorStateAtom, { status: "disconnected" });
     }),
 );

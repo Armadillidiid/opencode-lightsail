@@ -10,126 +10,19 @@ import {
   CardHeader,
   CardTitle,
 } from "#/components/ui/card.tsx";
-import type { ConnectorState, DisconnectedNotice } from "./model.ts";
+import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
+import type { ConnectorActionKind } from "./presentation.ts";
+import { presentConnectorStatus } from "./presentation.ts";
 import { useConnector } from "./use-connector.ts";
-
-type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
-
-interface StatusView {
-  readonly badgeLabel: string;
-  readonly badgeVariant: BadgeVariant;
-  readonly title: string;
-  readonly description: string;
-}
-
-const disconnectedDescription = (notice?: DisconnectedNotice): string => {
-  switch (notice) {
-    case "malformed-fragment":
-      return "This connect link is malformed. Run the Local connector again and open the new link it prints.";
-    case "invalid-token-fragment":
-      return "This connect link has an invalid token format. Run the Local connector again and open the new link it prints.";
-    case "invalid-port-fragment":
-      return "This connect link has an invalid port. Run the Local connector again and open the new link it prints.";
-    case "unexpected-error":
-      return "Something went wrong while starting the connector client. Reload the page and open a fresh connect link.";
-    case undefined:
-      return "Run the Local connector in a terminal and open the connect link it prints. The token arrives in the URL fragment and is removed before any network request.";
-  }
-};
-
-const statusView = (state: ConnectorState): StatusView => {
-  switch (state.status) {
-    case "initializing":
-      return {
-        badgeLabel: "Starting",
-        badgeVariant: "secondary",
-        title: "Preparing connector request",
-        description:
-          "Reading the connect link or this tab's saved session. No request is sent until the URL fragment is removed.",
-      };
-    case "connecting":
-      return {
-        badgeLabel: "Connecting",
-        badgeVariant: "secondary",
-        title: state.previous
-          ? "Checking the Local connector connection"
-          : "Connecting to the Local connector",
-        description: `Calling the protected describe endpoint on port ${state.port}.`,
-      };
-    case "connected":
-      return {
-        badgeLabel: "Connected",
-        badgeVariant: "default",
-        title: "Connected to the Local connector",
-        description:
-          "The bearer token was accepted by the protected describe endpoint.",
-      };
-    case "unreachable":
-      return {
-        badgeLabel: state.reason === "timeout" ? "Timed out" : "Not running",
-        badgeVariant: "destructive",
-        title:
-          state.reason === "timeout"
-            ? "Connector timed out"
-            : "Connector not running",
-        description: `Could not reach the Local connector at http://127.0.0.1:${state.port}. Start the Local connector in a terminal, then retry.`,
-      };
-    case "invalid-token":
-      return {
-        badgeLabel: "Invalid token",
-        badgeVariant: "destructive",
-        title: "Invalid connector token",
-        description:
-          "The connector rejected the bearer token (HTTP 401). It may have restarted and rotated its token. Run the connector again and open the new connect link it prints.",
-      };
-    case "forbidden":
-      return {
-        badgeLabel: "Origin rejected",
-        badgeVariant: "destructive",
-        title: "Web origin not allowed",
-        description:
-          "The connector rejected this web origin (HTTP 403). Open the app from a configured allowed origin.",
-      };
-    case "protocol-error":
-      return {
-        badgeLabel: "Unexpected response",
-        badgeVariant: "destructive",
-        title: "Unexpected connector response",
-        description:
-          "The Local connector returned a response this app could not understand. Check that the connector and web app versions match, then retry.",
-      };
-    case "connection-lost":
-      return {
-        badgeLabel: "Connection lost",
-        badgeVariant: "destructive",
-        title: "Connection lost",
-        description: `Lost contact with the Local connector on port ${state.port}. Make sure it is still running, then reconnect.`,
-      };
-    case "disconnected":
-      return {
-        badgeLabel: "Not connected",
-        badgeVariant: "outline",
-        title: "Not connected",
-        description: disconnectedDescription(state.notice),
-      };
-  }
-};
 
 export function ConnectorConnectPage() {
   const { state, retry, check, disconnect } = useConnector();
-  const view = statusView(state);
-  const connectedInfo =
-    state.status === "connected" || state.status === "connection-lost"
-      ? state
-      : undefined;
-  const canRetry =
-    state.status === "unreachable" ||
-    state.status === "connection-lost" ||
-    state.status === "protocol-error" ||
-    state.status === "forbidden";
-  const canCheck = state.status === "connected";
-  const canDisconnect =
-    canCheck || canRetry || state.status === "invalid-token";
+  const presentation = presentConnectorStatus(state);
+  const actionHandlers: Record<ConnectorActionKind, () => void> = {
+    check,
+    retry,
+    disconnect,
+  };
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-6 p-6 sm:p-8">
@@ -147,49 +40,44 @@ export function ConnectorConnectPage() {
         <CardHeader>
           <div className="flex items-start justify-between gap-4">
             <div>
-              <CardTitle>{view.title}</CardTitle>
-              <CardDescription>{view.description}</CardDescription>
+              <CardTitle>{presentation.title}</CardTitle>
+              <CardDescription>{presentation.description}</CardDescription>
             </div>
-            <Badge variant={view.badgeVariant}>{view.badgeLabel}</Badge>
+            <Badge variant={presentation.badgeVariant}>
+              {presentation.badgeLabel}
+            </Badge>
           </div>
         </CardHeader>
 
-        {connectedInfo !== undefined && (
+        {presentation.details !== undefined && (
           <CardContent>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
               <dt className="text-muted-foreground">
-                {state.status === "connection-lost"
-                  ? "Last known connector"
-                  : "Connector"}
+                {presentation.details.label}
               </dt>
-              <dd>{connectedInfo.descriptor.name}</dd>
+              <dd>{presentation.details.descriptor.name}</dd>
               <dt className="text-muted-foreground">Version</dt>
-              <dd>{connectedInfo.descriptor.version}</dd>
+              <dd>{presentation.details.descriptor.version}</dd>
               <dt className="text-muted-foreground">Port</dt>
-              <dd>{connectedInfo.port}</dd>
+              <dd>{presentation.details.port}</dd>
               <dt className="text-muted-foreground">Endpoint</dt>
-              <dd>http://127.0.0.1:{connectedInfo.port}</dd>
+              <dd>{connectorBaseUrl(presentation.details.port)}</dd>
             </dl>
           </CardContent>
         )}
 
-        {(canRetry || canCheck || canDisconnect) && (
+        {presentation.actions.length > 0 && (
           <CardFooter className="justify-end gap-2">
-            {canCheck && (
-              <Button variant="outline" type="button" onClick={check}>
-                Check connection
+            {presentation.actions.map((action) => (
+              <Button
+                key={action.kind}
+                variant={action.variant}
+                type="button"
+                onClick={actionHandlers[action.kind]}
+              >
+                {action.label}
               </Button>
-            )}
-            {canRetry && (
-              <Button type="button" onClick={retry}>
-                {state.status === "connection-lost" ? "Reconnect" : "Retry"}
-              </Button>
-            )}
-            {canDisconnect && (
-              <Button variant="outline" type="button" onClick={disconnect}>
-                {state.status === "invalid-token" ? "Clear" : "Disconnect"}
-              </Button>
-            )}
+            ))}
           </CardFooter>
         )}
       </Card>

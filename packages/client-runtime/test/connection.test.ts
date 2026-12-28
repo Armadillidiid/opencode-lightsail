@@ -1,6 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import { Effect, Result, Layer, Redacted } from "effect";
 import {
+  decodeConnectorFragment,
+  encodeConnectorFragment,
+} from "@opencode-bazook/contracts";
+import {
   ConnectorConnection,
   ConnectorFragmentError,
   ConnectorHttp,
@@ -74,6 +78,19 @@ const assertFragmentError = (
   }
   throw new Error("expected fragment error");
 };
+
+it.effect("accepts the shared fragment encoder output", () =>
+  Effect.sync(() => {
+    const fragment = encodeConnectorFragment({
+      token: Redacted.make(token),
+      port,
+    });
+    const parsed = parseConnectorFragment(fragment);
+    assert.isTrue(Result.isSuccess(parsed));
+    const decoded = decodeConnectorFragment(fragment);
+    assert.isTrue(Result.isSuccess(decoded));
+  }),
+);
 
 it.effect("parses token and port from the fragment only", () =>
   Effect.sync(() => {
@@ -251,7 +268,7 @@ it.effect("strips an invalid fragment before returning an error", () =>
 );
 
 it.effect(
-  "connectFromFragment strips the fragment before any network call",
+  "ingestFragment strips the fragment before any network call and saves credentials",
   () => {
     const events: string[] = [];
     const fake = makeFakeStorage();
@@ -275,12 +292,18 @@ it.effect(
 
     return Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      const credentials = yield* connection.connectFromFragment({
+      const credentials = yield* connection.ingestFragment({
         location: locationWith("#token=" + token + "&port=" + port, "?keep=1"),
         history: customHistory,
       });
       assert.deepStrictEqual(events, ["strip:/connect?keep=1"]);
       assert.strictEqual(fake.data.size, 1);
+      const loaded = yield* connection.load();
+      assert.strictEqual(loaded._tag, "Some");
+      if (loaded._tag === "Some") {
+        assert.strictEqual(Redacted.value(loaded.value.token), token);
+        assert.strictEqual(loaded.value.port, port);
+      }
 
       const descriptor = yield* Effect.gen(function* () {
         const http = yield* ConnectorHttp;
@@ -315,17 +338,11 @@ it.effect(
     );
     return Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      assert.deepStrictEqual(yield* connection.getState(), {
-        status: "disconnected",
-      });
       const loaded = yield* connection.load();
       assert.strictEqual(loaded._tag, "Some");
-      const state = yield* connection.getState();
-      assert.strictEqual(state.status, "connected");
-      if (state.status === "connected") {
-        assert.strictEqual(Redacted.value(state.token), token);
-        assert.strictEqual(state.port, port);
-        assert.strictEqual(state.baseUrl, connectorBaseUrl(port));
+      if (loaded._tag === "Some") {
+        assert.strictEqual(Redacted.value(loaded.value.token), token);
+        assert.strictEqual(loaded.value.port, port);
       }
     }).pipe(Effect.provide(connectionLayer));
   },

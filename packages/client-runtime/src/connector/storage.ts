@@ -1,10 +1,10 @@
-import { Context, Layer, Option, Redacted, Schema } from "effect";
-import { readGlobal } from "./browser.ts";
 import {
-  isValidConnectorPort,
-  isValidConnectorToken,
+  ConnectorCredentialsSchema,
+  InvalidConnectorCredentials,
   type ConnectorCredentials,
-} from "./credentials.ts";
+} from "@opencode-bazook/contracts";
+import { Context, Layer, Option, Result, Redacted, Schema } from "effect";
+import { readGlobal } from "./browser.ts";
 
 export const ConnectorStorageKey = "opencode-bazook.connector.connection";
 
@@ -14,14 +14,11 @@ export interface ConnectorKeyValueStorage {
   readonly removeItem: (key: string) => void;
 }
 
-const StoredConnection = Schema.Struct({
-  token: Schema.String,
-  port: Schema.Number,
-});
-
 export interface ConnectorStorageShape {
   readonly load: () => Option.Option<ConnectorCredentials>;
-  readonly save: (credentials: ConnectorCredentials) => void;
+  readonly save: (
+    credentials: ConnectorCredentials,
+  ) => Result.Result<void, InvalidConnectorCredentials>;
   readonly clear: () => void;
 }
 
@@ -66,15 +63,9 @@ const decodeStoredConnection = (
   } catch {
     return undefined;
   }
-  const decoded = Schema.decodeUnknownOption(StoredConnection)(parsed);
-  if (Option.isNone(decoded)) {
-    return undefined;
-  }
-  const { token, port } = decoded.value;
-  if (!isValidConnectorToken(token) || !isValidConnectorPort(port)) {
-    return undefined;
-  }
-  return { token: Redacted.make(token), port };
+  return Option.getOrUndefined(
+    Schema.decodeUnknownOption(ConnectorCredentialsSchema)(parsed),
+  );
 };
 
 export const makeConnectorStorage = (
@@ -120,27 +111,32 @@ export const makeConnectorStorage = (
       return memory;
     },
     save: (credentials) => {
-      if (
-        !isValidConnectorPort(credentials.port) ||
-        !isValidConnectorToken(Redacted.value(credentials.token))
-      ) {
-        return;
-      }
-      memory = Option.some(credentials);
-      if (storage === undefined) {
-        return;
-      }
-      try {
-        storage.setItem(
-          ConnectorStorageKey,
-          JSON.stringify({
-            token: Redacted.value(credentials.token),
-            port: credentials.port,
+      const decoded = Schema.decodeUnknownResult(ConnectorCredentialsSchema)({
+        token: Redacted.value(credentials.token),
+        port: credentials.port,
+      });
+      if (Result.isFailure(decoded)) {
+        return Result.fail(
+          new InvalidConnectorCredentials({
+            message: "Connector credentials are invalid",
           }),
         );
-      } catch {
-        // Quota or blocked storage; keep the in-memory connection.
       }
+      const valid = decoded.success;
+      memory = Option.some(valid);
+      if (storage !== undefined) {
+        try {
+          storage.setItem(
+            ConnectorStorageKey,
+            JSON.stringify(
+              Schema.encodeSync(ConnectorCredentialsSchema)(valid),
+            ),
+          );
+        } catch {
+          // Quota or blocked storage; keep the in-memory connection.
+        }
+      }
+      return Result.succeed(undefined);
     },
     clear: () => {
       memory = Option.none();

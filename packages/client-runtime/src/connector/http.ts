@@ -61,21 +61,10 @@ export type ConnectorClientError =
   | ConnectorTimeout
   | ConnectorProtocolError;
 
-export class ConnectorToken extends Context.Service<
-  ConnectorToken,
-  Redacted.Redacted<string>
->()("opencode-bazook/client-runtime/ConnectorToken") {}
-
-export const layerConnectorAuth = HttpApiMiddleware.layerClient(
-  ConnectorAuth,
-  ({ next, request }) =>
-    Effect.gen(function* () {
-      const token = yield* ConnectorToken;
-      return yield* next(
-        HttpClientRequest.bearerToken(request, Redacted.value(token)),
-      );
-    }),
-);
+const layerConnectorAuth = (token: Redacted.Redacted<string>) =>
+  HttpApiMiddleware.layerClient(ConnectorAuth, ({ next, request }) =>
+    next(HttpClientRequest.bearerToken(request, Redacted.value(token))),
+  );
 
 const timeoutError = (): ConnectorTimeout =>
   new ConnectorTimeout({ message: "Connector request timed out" });
@@ -169,26 +158,22 @@ export const layerConnectorHttp = (
   const requestInitLayer = Layer.succeed(FetchHttpClient.RequestInit, {
     credentials: "omit",
   });
-  const fetchContextLayer =
+  const fetchContextLayer = Layer.mergeAll(
+    requestInitLayer,
     options.fetch === undefined
-      ? requestInitLayer
-      : Layer.mergeAll(
-          requestInitLayer,
-          Layer.succeed(FetchHttpClient.Fetch, options.fetch),
-        );
+      ? Layer.empty
+      : Layer.succeed(FetchHttpClient.Fetch, options.fetch),
+  );
   const httpClientLayer = FetchHttpClient.layer.pipe(
     Layer.provide(fetchContextLayer),
   );
-  const tokenLayer = Layer.succeed(ConnectorToken, options.token);
-  const authLayer = layerConnectorAuth.pipe(Layer.provide(tokenLayer));
+  const authLayer = layerConnectorAuth(options.token);
 
   return Layer.effect(
     ConnectorHttp,
     Effect.gen(function* () {
       const client = yield* HttpApiClient.make(Api, {
         baseUrl: resolveBaseUrl(options.baseUrl),
-        transformClient: (baseClient) =>
-          HttpClient.timeout(baseClient, timeout),
       });
 
       const run = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -197,11 +182,13 @@ export const layerConnectorHttp = (
           // `traceparent` headers by default, which triggers a browser CORS
           // preflight for headers the connector intentionally does not allow.
           Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          Effect.catch((error) => Effect.fail(classifyError(error))),
+          // `HttpClient.timeout` only covers receiving response headers; the
+          // outer timeout also bounds response decoding.
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () => Effect.fail(timeoutError()),
           }),
-          Effect.catch((error) => Effect.fail(classifyError(error))),
         );
 
       return {

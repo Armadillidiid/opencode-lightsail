@@ -303,6 +303,40 @@ it.live("maps a stalled request to ConnectorTimeout", () => {
   );
 });
 
+it.live("bounds response body decoding with the same timeout", () => {
+  const mock = makeFetch(
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"name":'));
+          },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.describe());
+
+    assert.instanceOf(error, ConnectorTimeout);
+    assert.strictEqual(error.message, "Connector request timed out");
+    assertTokenNotLeaked(error, token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+        timeout: Duration.millis(25),
+      }),
+    ),
+  );
+});
+
 it.effect("maps schema decode failures to ConnectorProtocolError", () => {
   const mock = makeFetch(() => jsonResponse({ name: 123, version: "0.1.0" }));
   return Effect.gen(function* () {

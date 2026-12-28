@@ -1,9 +1,4 @@
 import {
-  ConnectorForbidden,
-  ConnectorProtocolError,
-  ConnectorTimeout,
-  ConnectorUnauthorized,
-  ConnectorUnreachable,
   type ConnectorClientError,
   type ConnectorDescriptorType,
   type ConnectorFragmentErrorReason,
@@ -14,8 +9,7 @@ export type ConnectorDescriptor = ConnectorDescriptorType;
 export type DisconnectedNotice =
   | "malformed-fragment"
   | "invalid-token-fragment"
-  | "invalid-port-fragment"
-  | "unexpected-error";
+  | "invalid-port-fragment";
 
 export interface ConnectorConnectedSnapshot {
   readonly descriptor: ConnectorDescriptor;
@@ -79,48 +73,55 @@ export const describeConnectorFailure = (
   port: number,
   previous?: ConnectorConnectedSnapshot,
 ): ConnectorFailureOutcome => {
-  if (error instanceof ConnectorUnauthorized) {
-    return {
-      state: { status: "invalid-token", port },
-      clearCredentials: true,
-    };
+  switch (error._tag) {
+    case "ConnectorUnauthorized":
+      return {
+        state: { status: "invalid-token", port },
+        clearCredentials: true,
+      };
+    case "ConnectorForbidden":
+      return {
+        state: { status: "forbidden", port },
+        clearCredentials: false,
+      };
+    case "ConnectorUnreachable":
+    case "ConnectorTimeout":
+    case "ConnectorProtocolError": {
+      if (previous !== undefined) {
+        return {
+          state: {
+            status: "connection-lost",
+            port,
+            descriptor: previous.descriptor,
+          },
+          clearCredentials: false,
+        };
+      }
+      switch (error._tag) {
+        case "ConnectorUnreachable":
+          return {
+            state: { status: "unreachable", port, reason: "unreachable" },
+            clearCredentials: false,
+          };
+        case "ConnectorTimeout":
+          return {
+            state: { status: "unreachable", port, reason: "timeout" },
+            clearCredentials: false,
+          };
+        case "ConnectorProtocolError":
+          return {
+            state: { status: "protocol-error", port },
+            clearCredentials: false,
+          };
+        default: {
+          const unreachable: never = error;
+          return unreachable;
+        }
+      }
+    }
+    default: {
+      const unreachable: never = error;
+      return unreachable;
+    }
   }
-  if (error instanceof ConnectorForbidden) {
-    return {
-      state: { status: "forbidden", port },
-      clearCredentials: false,
-    };
-  }
-  if (previous !== undefined) {
-    return {
-      state: {
-        status: "connection-lost",
-        port,
-        descriptor: previous.descriptor,
-      },
-      clearCredentials: false,
-    };
-  }
-  if (error instanceof ConnectorTimeout) {
-    return {
-      state: { status: "unreachable", port, reason: "timeout" },
-      clearCredentials: false,
-    };
-  }
-  if (error instanceof ConnectorUnreachable) {
-    return {
-      state: { status: "unreachable", port, reason: "unreachable" },
-      clearCredentials: false,
-    };
-  }
-  if (error instanceof ConnectorProtocolError) {
-    return {
-      state: { status: "protocol-error", port },
-      clearCredentials: false,
-    };
-  }
-  return {
-    state: { status: "protocol-error", port },
-    clearCredentials: false,
-  };
 };

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer, Option, Redacted } from "effect";
+import { Effect, Layer, Option, Redacted, Result } from "effect";
 import {
   browserSessionStorage,
   ConnectorConnection,
@@ -39,7 +39,7 @@ it.effect("saves and loads credentials in memory and sessionStorage", () =>
     const storage = makeConnectorStorage(fake.storage);
     const credentials = { token: Redacted.make(token), port };
 
-    storage.save(credentials);
+    assert.isTrue(Result.isSuccess(storage.save(credentials)));
     assert.isTrue(fake.data.has(ConnectorStorageKey));
     const storedRaw = fake.data.get(ConnectorStorageKey) ?? "";
     assert.include(storedRaw, token);
@@ -77,6 +77,23 @@ it.effect("rejects and clears invalid stored session data", () =>
     fake.data.set(ConnectorStorageKey, JSON.stringify({ token, port: 70000 }));
     assert.isTrue(Option.isNone(storage.load()));
     assert.isFalse(fake.data.has(ConnectorStorageKey));
+  }),
+);
+
+it.effect("rejects invalid credentials without saving them", () =>
+  Effect.sync(() => {
+    const fake = makeFakeStorage();
+    const storage = makeConnectorStorage(fake.storage);
+    const invalid = storage.save({
+      token: Redacted.make("invalid token"),
+      port: 70000,
+    });
+    assert.isTrue(Result.isFailure(invalid));
+    if (Result.isFailure(invalid)) {
+      assert.strictEqual(invalid.failure._tag, "InvalidConnectorCredentials");
+    }
+    assert.isFalse(fake.data.has(ConnectorStorageKey));
+    assert.isTrue(Option.isNone(storage.load()));
   }),
 );
 
@@ -140,7 +157,7 @@ it.effect("does not reconnect from another tab or localStorage", () =>
 );
 
 it.effect(
-  "disconnect clears memory, sessionStorage, and connection state",
+  "connection save rejects invalid credentials instead of reporting success",
   () => {
     const fake = makeFakeStorage();
     const connectionLayer = layerConnectorConnection.pipe(
@@ -148,20 +165,39 @@ it.effect(
     );
     return Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      yield* connection.connect({ token: Redacted.make(token), port });
-      assert.strictEqual(fake.data.has(ConnectorStorageKey), true);
-      assert.strictEqual((yield* connection.getState()).status, "connected");
-
-      yield* connection.disconnect();
+      const result = yield* Effect.result(
+        connection.save({ token: Redacted.make("bad token"), port: 70000 }),
+      );
+      assert.isTrue(Result.isFailure(result));
+      if (Result.isFailure(result)) {
+        assert.strictEqual(result.failure._tag, "InvalidConnectorCredentials");
+      }
       assert.strictEqual(fake.data.has(ConnectorStorageKey), false);
-      assert.strictEqual((yield* connection.getState()).status, "disconnected");
-      assert.isTrue(Option.isNone(makeConnectorStorage(fake.storage).load()));
+      assert.isTrue(Option.isNone(yield* connection.load()));
     }).pipe(Effect.provide(connectionLayer));
   },
 );
 
+it.effect("clear removes credentials from memory and sessionStorage", () => {
+  const fake = makeFakeStorage();
+  const connectionLayer = layerConnectorConnection.pipe(
+    Layer.provide(layerConnectorStorage(fake.storage)),
+  );
+  return Effect.gen(function* () {
+    const connection = yield* ConnectorConnection;
+    yield* connection.save({ token: Redacted.make(token), port });
+    assert.strictEqual(fake.data.has(ConnectorStorageKey), true);
+    assert.isTrue(Option.isSome(yield* connection.load()));
+
+    yield* connection.clear();
+    assert.strictEqual(fake.data.has(ConnectorStorageKey), false);
+    assert.isTrue(Option.isNone(yield* connection.load()));
+    assert.isTrue(Option.isNone(makeConnectorStorage(fake.storage).load()));
+  }).pipe(Effect.provide(connectionLayer));
+});
+
 it.effect(
-  "a new connection service starts disconnected until load is called",
+  "a new connection service loads existing stored credentials without network activity",
   () => {
     const fake = makeFakeStorage();
     makeConnectorStorage(fake.storage).save({
@@ -178,12 +214,12 @@ it.effect(
     };
     return Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      assert.deepStrictEqual(yield* connection.getState(), {
-        status: "disconnected",
-      });
       const loaded = yield* connection.load();
       assert.isTrue(Option.isSome(loaded));
-      assert.strictEqual((yield* connection.getState()).status, "connected");
+      if (Option.isSome(loaded)) {
+        assert.strictEqual(Redacted.value(loaded.value.token), token);
+        assert.strictEqual(loaded.value.port, port);
+      }
       assert.strictEqual(fetchCalls, 0);
       assert.isDefined(fetchImpl);
     }).pipe(Effect.provide(connectionLayer));

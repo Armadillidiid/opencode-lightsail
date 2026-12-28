@@ -1,22 +1,16 @@
 import {
-  Context,
-  Effect,
-  Result,
-  Layer,
-  Option,
-  Redacted,
-  Ref,
-  Schema,
-} from "effect";
-import { readGlobal } from "./browser.ts";
-import {
-  connectorBaseUrl,
-  isValidConnectorPort,
-  isValidConnectorToken,
-  type ConnectorConnectionState,
+  ConnectorFragmentError,
+  decodeConnectorFragment,
   type ConnectorCredentials,
-} from "./credentials.ts";
+  type ConnectorFragmentErrorReason,
+  type InvalidConnectorCredentials,
+} from "@opencode-bazook/contracts";
+import { Context, Effect, Layer, Option, Result } from "effect";
+import { readGlobal } from "./browser.ts";
 import { ConnectorStorage } from "./storage.ts";
+
+export type { ConnectorFragmentErrorReason };
+export { ConnectorFragmentError };
 
 export interface ConnectorLocationLike {
   readonly hash: string;
@@ -32,25 +26,6 @@ export interface ConnectorHistoryLike {
     url?: string | URL | null,
   ) => void;
 }
-
-export type ConnectorFragmentErrorReason =
-  | "missing-fragment"
-  | "malformed-fragment"
-  | "invalid-token"
-  | "invalid-port";
-
-export class ConnectorFragmentError extends Schema.TaggedError<ConnectorFragmentError>()(
-  "ConnectorFragmentError",
-  {
-    reason: Schema.Literals([
-      "missing-fragment",
-      "malformed-fragment",
-      "invalid-token",
-      "invalid-port",
-    ]),
-    message: Schema.String,
-  },
-) {}
 
 const fragmentError = (
   reason: ConnectorFragmentErrorReason,
@@ -76,97 +51,7 @@ export const stripConnectorFragment = (
   return url;
 };
 
-const decodeFragmentValue = (value: string): string | undefined => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return undefined;
-  }
-};
-
-export const parseConnectorFragment = (
-  hash: string,
-): Result.Result<ConnectorCredentials, ConnectorFragmentError> => {
-  if (!hash.startsWith("#")) {
-    return Result.fail(
-      fragmentError("missing-fragment", "Connector fragment is missing"),
-    );
-  }
-  const raw = hash.slice(1);
-  if (raw.length === 0) {
-    return Result.fail(
-      fragmentError("missing-fragment", "Connector fragment is missing"),
-    );
-  }
-
-  const segments = raw.split("&");
-  if (segments.length > 2) {
-    return Result.fail(
-      fragmentError("malformed-fragment", "Connector fragment is malformed"),
-    );
-  }
-
-  let tokenValue: string | undefined;
-  let portValue: string | undefined;
-  const seen = new Set<string>();
-
-  for (const segment of segments) {
-    const separator = segment.indexOf("=");
-    if (separator <= 0) {
-      return Result.fail(
-        fragmentError("malformed-fragment", "Connector fragment is malformed"),
-      );
-    }
-    const key = segment.slice(0, separator);
-    if (key !== "token" && key !== "port") {
-      return Result.fail(
-        fragmentError("malformed-fragment", "Connector fragment is malformed"),
-      );
-    }
-    if (seen.has(key)) {
-      return Result.fail(
-        fragmentError("malformed-fragment", "Connector fragment is malformed"),
-      );
-    }
-    seen.add(key);
-
-    const decoded = decodeFragmentValue(segment.slice(separator + 1));
-    if (decoded === undefined) {
-      return Result.fail(
-        fragmentError("malformed-fragment", "Connector fragment is malformed"),
-      );
-    }
-    if (key === "token") {
-      tokenValue = decoded;
-    } else {
-      portValue = decoded;
-    }
-  }
-
-  if (tokenValue === undefined || portValue === undefined) {
-    return Result.fail(
-      fragmentError("malformed-fragment", "Connector fragment is malformed"),
-    );
-  }
-  if (!isValidConnectorToken(tokenValue)) {
-    return Result.fail(
-      fragmentError("invalid-token", "Connector fragment token is invalid"),
-    );
-  }
-  if (!/^[1-9][0-9]{0,4}$/.test(portValue)) {
-    return Result.fail(
-      fragmentError("invalid-port", "Connector fragment port is invalid"),
-    );
-  }
-  const port = Number(portValue);
-  if (!isValidConnectorPort(port)) {
-    return Result.fail(
-      fragmentError("invalid-port", "Connector fragment port is invalid"),
-    );
-  }
-
-  return Result.succeed({ token: Redacted.make(tokenValue), port });
-};
+export const parseConnectorFragment = decodeConnectorFragment;
 
 const isLocationLike = (value: unknown): value is ConnectorLocationLike => {
   if (typeof value !== "object" || value === null) {
@@ -224,15 +109,14 @@ export const takeConnectorFragment = (
 };
 
 export interface ConnectorConnectionShape {
-  readonly getState: () => Effect.Effect<ConnectorConnectionState>;
   readonly load: () => Effect.Effect<Option.Option<ConnectorCredentials>>;
-  readonly connect: (
+  readonly save: (
     credentials: ConnectorCredentials,
-  ) => Effect.Effect<ConnectorCredentials>;
-  readonly connectFromFragment: (
+  ) => Effect.Effect<void, InvalidConnectorCredentials>;
+  readonly clear: () => Effect.Effect<void>;
+  readonly ingestFragment: (
     options?: TakeConnectorFragmentOptions,
   ) => Effect.Effect<ConnectorCredentials, ConnectorFragmentError>;
-  readonly disconnect: () => Effect.Effect<void>;
 }
 
 export class ConnectorConnection extends Context.Service<
@@ -240,53 +124,36 @@ export class ConnectorConnection extends Context.Service<
   ConnectorConnectionShape
 >()("opencode-bazook/client-runtime/ConnectorConnection") {}
 
-const connectedState = (
-  credentials: ConnectorCredentials,
-): ConnectorConnectionState => ({
-  status: "connected",
-  port: credentials.port,
-  baseUrl: connectorBaseUrl(credentials.port),
-  token: credentials.token,
-});
-
 export const layerConnectorConnection = Layer.effect(
   ConnectorConnection,
   Effect.gen(function* () {
     const storage = yield* ConnectorStorage;
-    const stateRef = yield* Ref.make<ConnectorConnectionState>({
-      status: "disconnected",
-    });
 
-    const connect = (credentials: ConnectorCredentials) =>
+    const save: ConnectorConnectionShape["save"] = (credentials) =>
       Effect.gen(function* () {
-        storage.save(credentials);
-        yield* Ref.set(stateRef, connectedState(credentials));
-        return credentials;
+        const result = storage.save(credentials);
+        if (Result.isFailure(result)) {
+          return yield* Effect.fail(result.failure);
+        }
       });
 
     return {
-      getState: () => Ref.get(stateRef),
-      load: () =>
-        Effect.gen(function* () {
-          const stored = storage.load();
-          if (Option.isSome(stored)) {
-            yield* Ref.set(stateRef, connectedState(stored.value));
-          }
-          return stored;
+      load: () => Effect.sync(() => storage.load()),
+      save,
+      clear: () =>
+        Effect.sync(() => {
+          storage.clear();
         }),
-      connect,
-      connectFromFragment: (options) =>
+      ingestFragment: (options) =>
         Effect.gen(function* () {
           const parsed = takeConnectorFragment(options);
           if (Result.isFailure(parsed)) {
             return yield* Effect.fail(parsed.failure);
           }
-          return yield* connect(parsed.success);
-        }),
-      disconnect: () =>
-        Effect.gen(function* () {
-          storage.clear();
-          yield* Ref.set(stateRef, { status: "disconnected" });
+          // The fragment decoder and storage save share the same schema; a
+          // save failure here is an invariant violation, not a user error.
+          yield* Effect.orDie(save(parsed.success));
+          return parsed.success;
         }),
     };
   }),

@@ -1,23 +1,21 @@
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
-  checkConnectorAtom,
   connectorStateAtom,
   disconnectConnectorAtom,
   initializeConnectorAtom,
-  retryConnectorAtom,
+  revalidateConnectorAtom,
 } from "#/lib/connector.ts";
 
 export function useConnector() {
   useAtomMount(initializeConnectorAtom);
   const state = useAtomValue(connectorStateAtom);
-  const retryConnector = useAtomSet(retryConnectorAtom);
-  const checkConnector = useAtomSet(checkConnectorAtom);
+  const revalidateConnector = useAtomSet(revalidateConnectorAtom);
   const disconnectConnector = useAtomSet(disconnectConnectorAtom);
 
   return {
     state,
     retry: () => {
-      retryConnector(
+      revalidateConnector(
         state.status === "connection-lost"
           ? { descriptor: state.descriptor, port: state.port }
           : null,
@@ -25,7 +23,7 @@ export function useConnector() {
     },
     check: () => {
       if (state.status === "connected") {
-        checkConnector({
+        revalidateConnector({
           descriptor: state.descriptor,
           port: state.port,
         });

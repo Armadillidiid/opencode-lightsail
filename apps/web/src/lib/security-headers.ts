@@ -9,19 +9,20 @@
  *   Keep this module as the single source of truth for the deployed policy.
  */
 
+import {
+  DevWebOrigins,
+  LoopbackConnectorConnectSource,
+} from "@opencode-bazook/contracts";
+
 export type WebSecurityEnvironment = "development" | "production";
 
-export const LOOPBACK_CONNECTOR_CONNECT_SOURCE = "http://127.0.0.1:*";
+export const LOOPBACK_CONNECTOR_CONNECT_SOURCE = LoopbackConnectorConnectSource;
 
-export const DEV_WEB_ORIGINS = [
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-] as const;
+export const DEV_WEB_ORIGINS = DevWebOrigins;
 
-export const DEV_WEB_SOCKET_ORIGINS = [
-  "ws://localhost:3000",
-  "ws://127.0.0.1:3000",
-] as const;
+export const DEV_WEB_SOCKET_ORIGINS = DevWebOrigins.map((origin) =>
+  origin.replace(/^http:/, "ws:"),
+);
 
 export const createContentSecurityPolicy = (
   environment: WebSecurityEnvironment = "production",

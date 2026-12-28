@@ -3,6 +3,7 @@ import {
   LOOPBACK_CONNECTOR_CONNECT_SOURCE,
   createContentSecurityPolicy,
   createSecurityHeaders,
+  createStaticHostingHeaders,
 } from "./security-headers.ts";
 
 const directive = (policy: string, name: string): string | undefined =>
@@ -76,5 +77,24 @@ describe("security headers", () => {
     expect(headers["X-Content-Type-Options"]).toBe("nosniff");
     expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
     expect(headers["X-Frame-Options"]).toBe("DENY");
+  });
+
+  it("renders a _headers artifact from the production headers", () => {
+    const headers = createSecurityHeaders("production");
+    const artifact = createStaticHostingHeaders("production");
+    expect(artifact).toBe(
+      "/*\n" +
+        Object.entries(headers)
+          .map(([name, value]) => `  ${name}: ${value}\n`)
+          .join(""),
+    );
+    expect(artifact).toContain("Content-Security-Policy: ");
+    expect(artifact).toContain("frame-ancestors 'none'");
+    expect(artifact).toContain("X-Content-Type-Options: nosniff");
+    expect(artifact).toContain(
+      "Referrer-Policy: strict-origin-when-cross-origin",
+    );
+    expect(artifact).toContain("X-Frame-Options: DENY");
+    expect(artifact).not.toContain("unsafe-inline");
   });
 });

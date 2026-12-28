@@ -4,10 +4,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { preview } from "vite";
 
-import { createSecurityHeaders } from "../src/lib/security-headers.ts";
+import {
+  createSecurityHeaders,
+  createStaticHostingHeaders,
+} from "../src/lib/security-headers.ts";
+import { readWebSecurityOptions } from "../web-security-config.ts";
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const productionHeaders = createSecurityHeaders("production");
 
 const isInlineEventAttribute = (html: string): boolean =>
   /\son[a-z]+\s*=/i.test(html);
@@ -67,8 +70,11 @@ const productionAssetPaths = (html: string): ReadonlyArray<string> => {
 export const assertProductionHeaders = (
   headers: Headers,
   path: string,
+  expectedHeaders: Readonly<Record<string, string>> = createSecurityHeaders(
+    "production",
+  ),
 ): void => {
-  for (const [name, expected] of Object.entries(productionHeaders)) {
+  for (const [name, expected] of Object.entries(expectedHeaders)) {
     assert.equal(
       headers.get(name),
       expected,
@@ -81,6 +87,17 @@ export const verifyProductionHeaders = async (
   outDir: string,
 ): Promise<ReadonlyArray<string>> => {
   const resolvedOutDir = resolve(outDir);
+  const securityOptions = readWebSecurityOptions("production", webRoot);
+  const expectedHeaders = createSecurityHeaders("production", securityOptions);
+  const hostingHeaders = await readFile(
+    join(resolvedOutDir, "_headers"),
+    "utf8",
+  );
+  assert.equal(
+    hostingHeaders,
+    createStaticHostingHeaders("production", securityOptions),
+    "Built _headers artifact does not match the production security headers",
+  );
   const indexHtml = await readFile(join(resolvedOutDir, "index.html"), "utf8");
   const violations = findProductionHtmlViolations(indexHtml);
   assert.deepEqual(
@@ -111,7 +128,7 @@ export const verifyProductionHeaders = async (
         200,
         `${path} returned HTTP ${response.status}`,
       );
-      assertProductionHeaders(response.headers, path);
+      assertProductionHeaders(response.headers, path, expectedHeaders);
       if (path === "/" || path === "/connect") {
         assert.match(
           response.headers.get("content-type") ?? "",

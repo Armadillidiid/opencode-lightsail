@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,5 +53,9 @@ describe("production web security headers", () => {
     expect(checked).toContain("/connect");
     expect(checked.some((path) => path.endsWith(".js"))).toBe(true);
     expect(checked.some((path) => path.endsWith(".css"))).toBe(true);
+    const hostingHeaders = readFileSync(join(outDir, "_headers"), "utf8");
+    expect(hostingHeaders).toContain("Content-Security-Policy: ");
+    expect(hostingHeaders).toContain("frame-ancestors 'none'");
+    expect(hostingHeaders).toContain("X-Frame-Options: DENY");
   });
 });

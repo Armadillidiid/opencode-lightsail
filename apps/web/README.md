@@ -21,9 +21,9 @@ Run from `apps/web`, or from the repo root with `pnpm --filter @opencode-bazook/
 
 `src/lib/security-headers.ts` is the single source of truth for the Content Security Policy and response headers. Vite applies the development policy to `server.headers` and the production policy to `preview.headers`.
 
-`build` runs `scripts/verify-production-headers.ts` after Vite emits `dist/`. The script rejects HTML containing CSP-blocked inline scripts, styles, or event handlers, starts Vite preview, and asserts the full production header set on `/`, `/connect`, and every built script and stylesheet asset. `verify:headers` runs the same check against an existing `dist/`.
+`build` emits `dist/_headers` from `createSecurityHeaders("production")` for static hosts that consume the `_headers` format (Cloudflare Pages, Netlify), then runs `scripts/verify-production-headers.ts`. The script rejects a missing or stale `dist/_headers` and HTML containing CSP-blocked inline scripts, styles, or event handlers, starts Vite preview, and asserts the full production header set on `/`, `/connect`, and every built script and stylesheet asset. `verify:headers` runs the same check against an existing `dist/`.
 
-The chosen production web host or CDN must emit the same headers from `createSecurityHeaders("production")` in front of `dist/`. Do not rely on an `index.html` meta tag: `frame-ancestors` only works as a real HTTP response header.
+The chosen production web host or CDN must emit the same headers from `createSecurityHeaders("production")` in front of `dist/`; a host that does not consume `_headers` must configure equivalent headers from that function. Do not rely on an `index.html` meta tag: `frame-ancestors` only works as a real HTTP response header. Production CSP keeps the broad `http://127.0.0.1:*` connect source because the Local connector `PORT` is configurable at runtime; narrow it once the connector port is fixed and known at web build time.
 
 ## Aliases
 

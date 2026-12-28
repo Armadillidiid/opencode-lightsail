@@ -14,6 +14,8 @@
   "author": "",
   "type": "module",
   "scripts": {
+    "web": "pnpm --filter @opencode-bazook/web",
+    "server": "pnpm --filter @opencode-bazook/server",
     "lint": "oxlint --type-aware",
     "lint:fix": "oxlint --type-aware --fix",
     "format": "oxfmt",

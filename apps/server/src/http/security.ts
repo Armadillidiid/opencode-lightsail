@@ -1,0 +1,117 @@
+import { Effect, Layer, Option } from "effect";
+import { ConnectorForbidden } from "@opencode-bazook/contracts";
+import {
+  Headers,
+  HttpEffect,
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+
+export const AllowedMethods = ["GET", "POST", "DELETE", "OPTIONS"] as const;
+
+export const AllowedHeaders = ["authorization", "content-type"] as const;
+
+export const CorsMaxAgeSeconds = 600;
+
+export const PrivateNetworkHeader = "access-control-allow-private-network";
+
+export const loopbackHostsForPort = (port: number): ReadonlyArray<string> => [
+  `127.0.0.1:${port}`,
+  `localhost:${port}`,
+  `[::1]:${port}`,
+];
+
+export interface ConnectorSecurityPolicy {
+  readonly allowedHosts: ReadonlyArray<string>;
+  readonly allowedOrigins: ReadonlyArray<string>;
+}
+
+export const makeConnectorSecurityPolicy = (options: {
+  readonly port: number;
+  readonly allowedOrigins: ReadonlyArray<string>;
+}): ConnectorSecurityPolicy => ({
+  allowedHosts: loopbackHostsForPort(options.port),
+  allowedOrigins: [...new Set(options.allowedOrigins)],
+});
+
+const forbidden = (
+  message: string,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+  HttpServerResponse.schemaJson(ConnectorForbidden)(
+    new ConnectorForbidden({ message }),
+    { status: 403 },
+  ).pipe(Effect.orDie);
+
+const header = (
+  request: HttpServerRequest.HttpServerRequest,
+  name: string,
+): string | undefined =>
+  Option.getOrUndefined(Headers.get(request.headers, name));
+
+const isPrivateNetworkRequest = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean =>
+  header(request, "access-control-request-private-network")
+    ?.trim()
+    .toLowerCase() === "true";
+
+export const createSecurityMiddleware =
+  (policy: ConnectorSecurityPolicy) =>
+  <E, R>(
+    httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ): Effect.Effect<
+    HttpServerResponse.HttpServerResponse,
+    E,
+    R | HttpServerRequest.HttpServerRequest
+  > => {
+    const allowedHosts = new Set(
+      policy.allowedHosts.map((host) => host.toLowerCase()),
+    );
+    const allowedOrigins = new Set(policy.allowedOrigins);
+    const cors = HttpMiddleware.cors({
+      allowedOrigins: policy.allowedOrigins,
+      allowedMethods: [...AllowedMethods],
+      allowedHeaders: [...AllowedHeaders],
+      credentials: false,
+      maxAge: CorsMaxAgeSeconds,
+    });
+
+    return Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+
+      const host = header(request, "host");
+      if (host === undefined || !allowedHosts.has(host.trim().toLowerCase())) {
+        return yield* forbidden("Host not allowed");
+      }
+
+      const origin = header(request, "origin");
+      if (origin !== undefined && !allowedOrigins.has(origin)) {
+        return yield* forbidden("Origin not allowed");
+      }
+
+      if (origin === undefined) {
+        return yield* httpApp;
+      }
+
+      yield* HttpEffect.appendPreResponseHandler((request, response) =>
+        Effect.succeed(
+          isPrivateNetworkRequest(request)
+            ? HttpServerResponse.setHeader(
+                response,
+                PrivateNetworkHeader,
+                "true",
+              )
+            : response,
+        ),
+      );
+
+      return yield* cors(httpApp);
+    });
+  };
+
+export const makeConnectorSecurityLayer = (
+  policy: ConnectorSecurityPolicy,
+): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
+  HttpRouter.middleware(createSecurityMiddleware(policy), { global: true });

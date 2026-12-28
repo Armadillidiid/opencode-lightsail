@@ -1,0 +1,421 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { ConnectorToken } from "../src/auth/token.ts";
+import { DefaultPort, DevWebOrigins } from "../src/config.ts";
+import {
+  makeConnectorSecurityLayer,
+  makeConnectorSecurityPolicy,
+} from "../src/http/security.ts";
+import { ApiLive } from "../src/server.ts";
+
+const TestToken = "security-test-token";
+const HostedWebOrigin = "https://app.example.test";
+const AllowedOrigins = [HostedWebOrigin, ...DevWebOrigins];
+const Port = DefaultPort;
+const BaseUrl = `http://127.0.0.1:${Port}`;
+const DefaultHost = `127.0.0.1:${Port}`;
+
+const TestAppLayer = Layer.mergeAll(
+  ApiLive,
+  makeConnectorSecurityLayer(
+    makeConnectorSecurityPolicy({
+      port: Port,
+      allowedOrigins: AllowedOrigins,
+    }),
+  ),
+).pipe(
+  Layer.provide(ConnectorToken.layerOf(TestToken)),
+  Layer.provide(HttpServer.layerServices),
+);
+
+type Handler = (request: Request) => Promise<Response>;
+
+const withHandler = <A, E>(f: (handler: Handler) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(TestAppLayer, { disableLogger: true }),
+    ),
+    ({ handler }) => f(handler),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly headers?: Record<string, string>;
+  readonly host?: string | null;
+}
+
+const makeRequest = (path: string, options: RequestOptions = {}): Request => {
+  const headers: Record<string, string> = { ...options.headers };
+  const host = options.host === undefined ? DefaultHost : options.host;
+  if (host !== null) {
+    headers.host = host;
+  }
+  return new Request(`${BaseUrl}${path}`, {
+    method: options.method,
+    headers,
+  });
+};
+
+const send = (handler: Handler, request: Request) =>
+  Effect.tryPromise(() => handler(request));
+
+const expectForbidden = (
+  response: Response,
+  message: "Host not allowed" | "Origin not allowed",
+) =>
+  Effect.gen(function* () {
+    assert.strictEqual(response.status, 403);
+    assert.include(
+      response.headers.get("content-type") ?? "",
+      "application/json",
+    );
+    const body = yield* Effect.tryPromise(() => response.json());
+    assert.deepStrictEqual(body, {
+      _tag: "ConnectorForbidden",
+      message,
+    });
+    assert.isNull(response.headers.get("access-control-allow-origin"));
+    assert.isNull(response.headers.get("access-control-allow-private-network"));
+  });
+
+const expectUnauthorized = (response: Response) =>
+  Effect.gen(function* () {
+    assert.strictEqual(response.status, 401);
+    assert.include(
+      response.headers.get("content-type") ?? "",
+      "application/json",
+    );
+    const body = yield* Effect.tryPromise(() => response.json());
+    assert.deepStrictEqual(body, {
+      _tag: "ConnectorUnauthorized",
+      message: "Missing or invalid bearer token",
+    });
+  });
+
+describe("Connector security middleware", () => {
+  it.effect("allows health on every loopback Host", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        for (const host of [
+          `127.0.0.1:${Port}`,
+          `localhost:${Port}`,
+          `[::1]:${Port}`,
+        ]) {
+          const response = yield* send(
+            handler,
+            makeRequest("/health", { host }),
+          );
+          assert.strictEqual(response.status, 200);
+          const body = yield* Effect.tryPromise(() => response.json());
+          assert.deepStrictEqual(body, { status: "ok" });
+        }
+      }),
+    ),
+  );
+
+  it.effect("rejects missing and spoofed Host values with typed 403 JSON", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const missing = yield* send(
+          handler,
+          makeRequest("/health", { host: null }),
+        );
+        yield* expectForbidden(missing, "Host not allowed");
+
+        for (const host of [
+          `evil.example:${Port}`,
+          `127.0.0.1:${Port + 1}`,
+          `localhost:${Port + 1}`,
+        ]) {
+          const response = yield* send(
+            handler,
+            makeRequest("/connector", {
+              host,
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin: HostedWebOrigin,
+              },
+            }),
+          );
+          yield* expectForbidden(response, "Host not allowed");
+        }
+      }),
+    ),
+  );
+
+  it.effect(
+    "allows configured hosted and dev Origins with exact CORS headers",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          for (const origin of AllowedOrigins) {
+            const response = yield* send(
+              handler,
+              makeRequest("/connector", {
+                headers: {
+                  authorization: `Bearer ${TestToken}`,
+                  origin,
+                },
+              }),
+            );
+            assert.strictEqual(response.status, 200);
+            assert.strictEqual(
+              response.headers.get("access-control-allow-origin"),
+              origin,
+            );
+            assert.strictEqual(
+              response.headers.get("access-control-allow-origin") === "*",
+              false,
+            );
+            assert.strictEqual(response.headers.get("vary"), "Origin");
+            assert.isNull(
+              response.headers.get("access-control-allow-credentials"),
+            );
+            assert.isNull(
+              response.headers.get("access-control-allow-private-network"),
+            );
+            const body = yield* Effect.tryPromise(() => response.json());
+            assert.deepStrictEqual(body, {
+              name: "opencode-bazook",
+              version: "0.1.0",
+            });
+          }
+        }),
+      ),
+  );
+
+  it.effect("rejects present unknown Origins before auth", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        for (const origin of [
+          "https://evil.example",
+          "http://localhost:5173",
+          "http://127.0.0.1:5173",
+        ]) {
+          const protectedResponse = yield* send(
+            handler,
+            makeRequest("/connector", {
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin,
+              },
+            }),
+          );
+          yield* expectForbidden(protectedResponse, "Origin not allowed");
+
+          const healthResponse = yield* send(
+            handler,
+            makeRequest("/health", { headers: { origin } }),
+          );
+          yield* expectForbidden(healthResponse, "Origin not allowed");
+        }
+      }),
+    ),
+  );
+
+  it.effect(
+    "returns 204 preflight for allowed Origins with exact headers",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          const response = yield* send(
+            handler,
+            makeRequest("/connector", {
+              method: "OPTIONS",
+              headers: {
+                origin: HostedWebOrigin,
+                "access-control-request-method": "GET",
+                "access-control-request-headers": "authorization,content-type",
+              },
+            }),
+          );
+
+          assert.strictEqual(response.status, 204);
+          assert.strictEqual(
+            response.headers.get("access-control-allow-origin"),
+            HostedWebOrigin,
+          );
+          assert.strictEqual(response.headers.get("vary"), "Origin");
+          assert.strictEqual(
+            response.headers.get("access-control-allow-methods"),
+            "GET, POST, DELETE, OPTIONS",
+          );
+          assert.strictEqual(
+            response.headers.get("access-control-allow-headers"),
+            "authorization,content-type",
+          );
+          assert.strictEqual(
+            response.headers.get("access-control-max-age"),
+            "600",
+          );
+          assert.isNull(
+            response.headers.get("access-control-allow-credentials"),
+          );
+          assert.isNull(
+            response.headers.get("access-control-allow-private-network"),
+          );
+        }),
+      ),
+  );
+
+  it.effect("rejects disallowed preflight with 403 and no CORS headers", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const response = yield* send(
+          handler,
+          makeRequest("/connector", {
+            method: "OPTIONS",
+            headers: {
+              origin: "https://evil.example",
+              "access-control-request-method": "GET",
+              "access-control-request-headers": "authorization",
+              "access-control-request-private-network": "true",
+            },
+          }),
+        );
+
+        yield* expectForbidden(response, "Origin not allowed");
+        assert.isNull(response.headers.get("access-control-allow-methods"));
+        assert.isNull(response.headers.get("access-control-allow-headers"));
+        assert.isNull(response.headers.get("access-control-max-age"));
+        assert.isNull(response.headers.get("vary"));
+      }),
+    ),
+  );
+
+  it.effect("emits PNA header only for allowlisted-origin PNA requests", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const preflight = yield* send(
+          handler,
+          makeRequest("/connector", {
+            method: "OPTIONS",
+            headers: {
+              origin: HostedWebOrigin,
+              "access-control-request-method": "GET",
+              "access-control-request-headers": "authorization",
+              "access-control-request-private-network": "true",
+            },
+          }),
+        );
+        assert.strictEqual(preflight.status, 204);
+        assert.strictEqual(
+          preflight.headers.get("access-control-allow-origin"),
+          HostedWebOrigin,
+        );
+        assert.strictEqual(
+          preflight.headers.get("access-control-allow-private-network"),
+          "true",
+        );
+
+        const nonPnaPreflight = yield* send(
+          handler,
+          makeRequest("/connector", {
+            method: "OPTIONS",
+            headers: {
+              origin: HostedWebOrigin,
+              "access-control-request-method": "GET",
+            },
+          }),
+        );
+        assert.strictEqual(nonPnaPreflight.status, 204);
+        assert.isNull(
+          nonPnaPreflight.headers.get("access-control-allow-private-network"),
+        );
+
+        const pnaResponse = yield* send(
+          handler,
+          makeRequest("/health", {
+            headers: {
+              origin: HostedWebOrigin,
+              "access-control-request-private-network": "true",
+            },
+          }),
+        );
+        assert.strictEqual(pnaResponse.status, 200);
+        assert.strictEqual(
+          pnaResponse.headers.get("access-control-allow-private-network"),
+          "true",
+        );
+
+        const noOriginPna = yield* send(
+          handler,
+          makeRequest("/health", {
+            headers: {
+              "access-control-request-private-network": "true",
+            },
+          }),
+        );
+        assert.strictEqual(noOriginPna.status, 200);
+        assert.isNull(
+          noOriginPna.headers.get("access-control-allow-private-network"),
+        );
+      }),
+    ),
+  );
+
+  it.effect("allows valid-bearer requests without Origin", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const response = yield* send(
+          handler,
+          makeRequest("/connector", {
+            headers: { authorization: `Bearer ${TestToken}` },
+          }),
+        );
+        assert.strictEqual(response.status, 200);
+        assert.isNull(response.headers.get("access-control-allow-origin"));
+        const body = yield* Effect.tryPromise(() => response.json());
+        assert.deepStrictEqual(body, {
+          name: "opencode-bazook",
+          version: "0.1.0",
+        });
+      }),
+    ),
+  );
+
+  it.effect("keeps missing and wrong bearer unauthorized without Origin", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const missing = yield* send(handler, makeRequest("/connector"));
+        yield* expectUnauthorized(missing);
+
+        const wrong = yield* send(
+          handler,
+          makeRequest("/connector", {
+            headers: { authorization: "Bearer wrong-token" },
+          }),
+        );
+        yield* expectUnauthorized(wrong);
+
+        const malformed = yield* send(
+          handler,
+          makeRequest("/connector", {
+            headers: { authorization: "Basic abc" },
+          }),
+        );
+        yield* expectUnauthorized(malformed);
+      }),
+    ),
+  );
+
+  it.effect("keeps health public and returns only status ok", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        const response = yield* send(
+          handler,
+          makeRequest("/health", {
+            headers: {
+              authorization: `Bearer ${TestToken}`,
+            },
+          }),
+        );
+        assert.strictEqual(response.status, 200);
+        const body = yield* Effect.tryPromise(() => response.json());
+        assert.deepStrictEqual(body, { status: "ok" });
+      }),
+    ),
+  );
+});

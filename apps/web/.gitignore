@@ -1,0 +1,10 @@
+# Build output
+dist
+
+# Local env files
+.env
+.env.*
+*.local
+
+# TanStack cache
+.tanstack

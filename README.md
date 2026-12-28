@@ -31,8 +31,8 @@ apps/
   web/        @opencode-bazook/web (private app package)
   server/     @opencode-bazook/server (Local connector CLI, bin opencode-bazook-connector)
 packages/
-  contracts/       @opencode-bazook/contracts (shared Local connector contracts and schemas)
-  client-runtime/  @opencode-bazook/client-runtime (shared browser-side connector runtime)
+  contracts/       @opencode-bazook/contracts (private; shared Effect Schema/HttpApi contracts)
+  client-runtime/  @opencode-bazook/client-runtime (private; browser-safe Effect connector runtime)
   infra/           @opencode-bazook/infra (CDK app, deployment assets, offline render script)
 ```
 

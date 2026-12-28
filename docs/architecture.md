@@ -13,8 +13,8 @@ The repository is a pnpm workspace with the root package `opencode-bazook` as or
 - `apps/web` (`@opencode-bazook/web`): private web application workspace package.
 - `apps/server` (`@opencode-bazook/server`): Local connector CLI package, published with bin `opencode-bazook-connector` and built JavaScript in `dist`.
 - `packages/infra` (`@opencode-bazook/infra`): the CDK app (`packages/infra/bin/app.ts`), stack and config code (`packages/infra/lib/`), deployment assets (`packages/infra/assets/`), tests (`packages/infra/test/`), and offline render script (`packages/infra/scripts/render-tailscale-setup.ts`). Its scripts are `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`.
-- `packages/contracts` (`@opencode-bazook/contracts`): shared Local connector contracts, credential schemas, and fragment encoding/decoding helpers.
-- `packages/client-runtime` (`@opencode-bazook/client-runtime`): shared browser-side Local connector runtime and transport primitives used by `apps/web`.
+- `packages/contracts` (`@opencode-bazook/contracts`, private): shared Effect Schema and HttpApi contracts, credential schemas, and fragment encoding/decoding helpers.
+- `packages/client-runtime` (`@opencode-bazook/client-runtime`, private): shared browser-safe Effect Local connector runtime and transport primitives used by `apps/web`.
 
 Dependency direction: `packages/contracts` ← `packages/client-runtime` ← `apps/web`; `packages/contracts` → `apps/server` (bundled into the published artifact). `packages/contracts` imports only `effect` and local modules; `packages/client-runtime` imports only `effect`, `@opencode-bazook/contracts`, and local modules; `apps/web` never imports `apps/server`; and `apps/server` never imports `apps/web` or `packages/client-runtime`. `packages/contracts/test/import-boundaries.test.ts` enforces both the source imports and workspace package manifests.
 

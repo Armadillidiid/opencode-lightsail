@@ -1,10 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { createServer } from "node:net";
-import { DefaultPort, PortConfig, ServerLive } from "../src/server.ts";
+import {
+  configProviderFromEnv,
+  DefaultPort,
+  loadConnectorConfig,
+  PortConfig,
+} from "../src/config.ts";
+import { makeServerLiveForToken } from "../src/server.ts";
 
 const parsePort = (env: Record<string, string>) =>
-  PortConfig.parse(ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }));
+  PortConfig.parse(configProviderFromEnv(env));
 
 const getFreePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -73,18 +79,9 @@ describe("PortConfig", () => {
     }),
   );
 
-  it.effect("fails server startup for an invalid PORT", () =>
+  it.effect("fails config loading for an invalid PORT", () =>
     Effect.gen(function* () {
-      const error = yield* Layer.build(ServerLive).pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({
-              env: { PORT: "abc" },
-              preserveEmptyStrings: true,
-            }),
-          ),
-        ),
-        Effect.scoped,
+      const error = yield* loadConnectorConfig({ PORT: "abc" }).pipe(
         Effect.flip,
       );
 
@@ -93,32 +90,22 @@ describe("PortConfig", () => {
     }),
   );
 
-  it.effect("fails server startup for an empty PORT", () =>
+  it.effect("fails config loading for an empty PORT", () =>
     Effect.gen(function* () {
-      const error = yield* Layer.build(ServerLive).pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({
-              env: { PORT: "" },
-              preserveEmptyStrings: true,
-            }),
-          ),
-        ),
-        Effect.scoped,
-        Effect.flip,
-      );
+      const error = yield* loadConnectorConfig({ PORT: "" }).pipe(Effect.flip);
 
       assert.strictEqual(error._tag, "ConfigError");
       assert.include(error.message, "PORT");
     }),
   );
 
-  it.live("serves health on a valid PORT override", () =>
+  it.live("serves health on the port from resolved config", () =>
     Effect.gen(function* () {
       const port = yield* Effect.promise(getFreePort);
 
       yield* Effect.gen(function* () {
-        yield* Layer.build(ServerLive);
+        const config = yield* loadConnectorConfig({ PORT: String(port) });
+        yield* Layer.build(makeServerLiveForToken("port-test-token", config));
 
         const response = yield* Effect.tryPromise(() =>
           fetch(`http://127.0.0.1:${port}/health`, {
@@ -129,14 +116,7 @@ describe("PortConfig", () => {
 
         const body = yield* Effect.tryPromise(() => response.json());
         assert.deepStrictEqual(body, { status: "ok" });
-      }).pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({ env: { PORT: String(port) } }),
-          ),
-        ),
-        Effect.scoped,
-      );
+      }).pipe(Effect.scoped);
     }).pipe(Effect.retry({ times: 3 })),
   );
 });

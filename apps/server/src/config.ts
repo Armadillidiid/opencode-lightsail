@@ -1,25 +1,21 @@
+import {
+  ConnectorHost,
+  DefaultConnectorPort,
+  DefaultWebOrigin,
+  DevWebOrigins,
+} from "@opencode-bazook/contracts";
 import { Config, ConfigProvider, Context, Effect, Layer } from "effect";
 
+export { DefaultWebOrigin, DevWebOrigins };
+
 /** Loopback address the Local connector binds to. Never bind to a non-loopback interface. */
-export const Host = "127.0.0.1";
+export const Host = ConnectorHost;
 
 /** Default Local connector port when PORT is unset. */
-export const DefaultPort = 48456;
+export const DefaultPort = DefaultConnectorPort;
 
 /** Environment variable naming the hosted web origin (also used for the CLI connect URL). */
 export const WebOriginEnvName = "CONNECTOR_WEB_ORIGIN";
-
-/** Default hosted web origin for local development when CONNECTOR_WEB_ORIGIN is unset. */
-export const DefaultWebOrigin = "http://localhost:3000";
-
-/**
- * Explicit local development web origins. These are fixed, not inferred from
- * arbitrary localhost ports.
- */
-export const DevWebOrigins: ReadonlyArray<string> = [
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-];
 
 /** Normalize process.env for ConfigProvider.fromEnv while keeping empty strings. */
 export const toEnvRecord = (env: NodeJS.ProcessEnv): Record<string, string> => {
@@ -118,3 +114,24 @@ export const ConnectorConfigLive = Layer.effect(
     };
   }),
 );
+
+/** Build a ConfigProvider from an explicit env object, preserving empty strings. */
+export const configProviderFromEnv = (
+  env: NodeJS.ProcessEnv,
+): ReturnType<typeof ConfigProvider.fromEnv> =>
+  ConfigProvider.fromEnv({
+    env: toEnvRecord(env),
+    preserveEmptyStrings: true,
+  });
+
+/**
+ * Load and validate connector config once from an explicit environment.
+ * The resolved service is the single config input for the CLI and server.
+ */
+export const loadConnectorConfig = (env: NodeJS.ProcessEnv) =>
+  Effect.gen(function* () {
+    return yield* ConnectorConfig;
+  }).pipe(
+    Effect.provide(ConnectorConfigLive),
+    Effect.provide(ConfigProvider.layer(configProviderFromEnv(env))),
+  );

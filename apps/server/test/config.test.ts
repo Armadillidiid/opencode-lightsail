@@ -1,32 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { Effect } from "effect";
 import {
-  ConnectorConfig,
-  ConnectorConfigLive,
+  configProviderFromEnv,
   DefaultPort,
   DefaultWebOrigin,
+  loadConnectorConfig,
   normalizeOrigin,
   WebOriginConfig,
   WebOriginEnvName,
 } from "../src/config.ts";
-import { ServerLive } from "../src/server.ts";
 
 const parseWebOrigin = (env: Record<string, string>) =>
-  WebOriginConfig.parse(
-    ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }),
-  );
+  WebOriginConfig.parse(configProviderFromEnv(env));
 
-const loadConfig = (env: Record<string, string>) =>
-  Effect.gen(function* () {
-    return yield* ConnectorConfig;
-  }).pipe(
-    Effect.provide(ConnectorConfigLive),
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }),
-      ),
-    ),
-  );
+const loadConfig = (env: Record<string, string>) => loadConnectorConfig(env);
 
 describe("Connector config", () => {
   it.effect("normalizes exact absolute http(s) origins", () =>
@@ -134,23 +121,16 @@ describe("Connector config", () => {
     }),
   );
 
-  it.effect("fails server startup for an invalid CONNECTOR_WEB_ORIGIN", () =>
-    Effect.gen(function* () {
-      const error = yield* Layer.build(ServerLive).pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({
-              env: { [WebOriginEnvName]: "https://app.example.com/path" },
-              preserveEmptyStrings: true,
-            }),
-          ),
-        ),
-        Effect.scoped,
-        Effect.flip,
-      );
+  it.effect(
+    "fails connector config loading for an invalid CONNECTOR_WEB_ORIGIN",
+    () =>
+      Effect.gen(function* () {
+        const error = yield* loadConnectorConfig({
+          [WebOriginEnvName]: "https://app.example.com/path",
+        }).pipe(Effect.flip);
 
-      assert.strictEqual(error._tag, "ConfigError");
-      assert.include(error.message, WebOriginEnvName);
-    }),
+        assert.strictEqual(error._tag, "ConfigError");
+        assert.include(error.message, WebOriginEnvName);
+      }),
   );
 });

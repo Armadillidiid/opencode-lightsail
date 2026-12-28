@@ -1,14 +1,9 @@
-import { Redacted } from "effect";
 import { spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
-import { ConfigProvider, Effect, Layer, Logger } from "effect";
+import { encodeConnectorFragment } from "@opencode-bazook/contracts";
+import { Effect, Layer, Logger, Redacted } from "effect";
 import { NodeRuntime } from "@effect/platform-node";
-import {
-  ConnectorConfig,
-  ConnectorConfigLive,
-  type ConnectorConfigService,
-  toEnvRecord,
-} from "./config.ts";
+import { type ConnectorConfigService, loadConnectorConfig } from "./config.ts";
 import {
   consentWarning,
   isInteractiveTerminal,
@@ -18,7 +13,10 @@ import {
   showConsentDeclined,
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
-import { makeServerRuntimeLive } from "./server.ts";
+import { makeServerLiveForToken } from "./server.ts";
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 export interface CliOptions {
   readonly yes: boolean;
@@ -68,10 +66,10 @@ export const buildHandoffUrl = (
   port: number,
 ): string => {
   const url = new URL("/connect", webOrigin);
-  const params = new URLSearchParams();
-  params.set("token", token);
-  params.set("port", String(port));
-  url.hash = params.toString();
+  url.hash = encodeConnectorFragment({
+    token: Redacted.make(token),
+    port,
+  });
   return url.toString();
 };
 
@@ -105,25 +103,9 @@ export const openInBrowser = (url: string): Promise<void> =>
     });
   });
 
-const loadConnectorConfig = (env: NodeJS.ProcessEnv) =>
-  Effect.gen(function* () {
-    return yield* ConnectorConfig;
-  }).pipe(
-    Effect.provide(ConnectorConfigLive),
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromEnv({
-          env: toEnvRecord(env),
-          preserveEmptyStrings: true,
-        }),
-      ),
-    ),
-  );
-
 export interface StartServerOptions {
   readonly token: Redacted.Redacted<string>;
   readonly config: ConnectorConfigService;
-  readonly env: NodeJS.ProcessEnv;
 }
 
 export interface ConfirmConsentOptions {
@@ -145,18 +127,51 @@ export interface CliDeps {
   readonly interactive?: boolean;
   readonly confirm?: ConfirmConsent;
   readonly openUrl?: (url: string) => void | Promise<void>;
-  readonly startServer?: (options: StartServerOptions) => void | Promise<void>;
+  readonly startServer?: (options: StartServerOptions) => Promise<void>;
   readonly generateToken?: () => Redacted.Redacted<string>;
 }
 
-const defaultStartServer = ({ token, env }: StartServerOptions): void => {
-  Layer.launch(makeServerRuntimeLive(token, env)).pipe(
-    // Effect's server runtime logs "Listening on ..." by default. Route all
-    // runtime logs to stderr so stdout remains only the two handoff lines.
-    Effect.provideService(Logger.LogToStderr, true),
-    NodeRuntime.runMain,
-  );
-};
+const defaultStartServer = ({
+  token,
+  config,
+}: StartServerOptions): Promise<void> =>
+  new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (startupError?: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (startupError === undefined) {
+        resolve();
+      } else {
+        reject(startupError);
+      }
+    };
+
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(makeServerLiveForToken(token, config));
+        yield* Effect.sync(() => settle());
+        yield* Effect.never;
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() =>
+          settle(
+            error.cause instanceof Error
+              ? error.cause
+              : new Error(errorMessage(error.cause ?? error)),
+          ),
+        ),
+      ),
+      // Effect's server runtime logs "Listening on ..." by default. Route all
+      // runtime logs to stderr so stdout remains only the two handoff lines.
+      Effect.provideService(Logger.LogToStderr, true),
+    );
+
+    NodeRuntime.runMain(program);
+  });
 
 export const runCli = async (
   argv: readonly string[],
@@ -184,7 +199,7 @@ export const runCli = async (
       Effect.catch((error) =>
         Effect.succeed({
           ok: false as const,
-          message: error instanceof Error ? error.message : String(error),
+          message: errorMessage(error),
         }),
       ),
     ),
@@ -216,12 +231,22 @@ export const runCli = async (
   }
 
   const token = makeToken();
-  const tokenValue = Redacted.value(token);
-  stdout.write(formatHandoffOutput(config.webOrigin, tokenValue, config.port));
 
   if (interactive) {
     showClackStarting(stderr, config.host, config.port);
   }
+
+  try {
+    await startServer({ token, config });
+  } catch (error) {
+    stderr.write(
+      "Failed to start Local connector: " + errorMessage(error) + "\n",
+    );
+    return 1;
+  }
+
+  const tokenValue = Redacted.value(token);
+  stdout.write(formatHandoffOutput(config.webOrigin, tokenValue, config.port));
 
   if (parsed.options.open) {
     try {
@@ -231,12 +256,11 @@ export const runCli = async (
         "Warning: failed to open the browser at " +
           config.webOrigin +
           ": " +
-          (error instanceof Error ? error.message : String(error)) +
+          errorMessage(error) +
           "\n",
       );
     }
   }
 
-  await startServer({ token, config, env });
   return 0;
 };

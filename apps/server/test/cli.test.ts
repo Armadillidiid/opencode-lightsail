@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CANCEL_SYMBOL } from "@clack/prompts";
-import { Redacted } from "effect";
+import { decodeConnectorFragment } from "@opencode-bazook/contracts";
+import { Redacted, Result } from "effect";
 import { PassThrough, Writable } from "node:stream";
 import {
   clackIntroTitle,
@@ -149,17 +150,21 @@ describe("Consent prompt", () => {
 
 describe("Handoff formatting", () => {
   it("puts token and port in the fragment with no query string", () => {
+    const handoffToken = "aZ09_-".repeat(8);
     const handoff = new URL(
-      buildHandoffUrl("https://app.example.com", "a+b/c=", 48456),
+      buildHandoffUrl("https://app.example.com", handoffToken, 48456),
     );
     assert.strictEqual(handoff.origin, "https://app.example.com");
     assert.strictEqual(handoff.pathname, "/connect");
     assert.strictEqual(handoff.search, "");
     assert.strictEqual(handoff.searchParams.get("token"), null);
     assert.strictEqual(handoff.hash.startsWith("#token="), true);
-    const fragment = new URLSearchParams(handoff.hash.slice(1));
-    assert.strictEqual(fragment.get("token"), "a+b/c=");
-    assert.strictEqual(fragment.get("port"), "48456");
+    const decoded = decodeConnectorFragment(handoff.hash);
+    assert.isTrue(Result.isSuccess(decoded));
+    if (Result.isSuccess(decoded)) {
+      assert.strictEqual(Redacted.value(decoded.success.token), handoffToken);
+      assert.strictEqual(decoded.success.port, 48456);
+    }
     assert.isFalse(handoff.toString().includes("?"));
   });
 });
@@ -189,11 +194,63 @@ describe("runCli", () => {
     assert.strictEqual(handoff.origin, "https://app.example.com");
     assert.strictEqual(handoff.pathname, "/connect");
     assert.strictEqual(handoff.search, "");
-    const fragment = new URLSearchParams(handoff.hash.slice(1));
-    assert.strictEqual(fragment.get("token"), testToken);
-    assert.strictEqual(fragment.get("port"), "51000");
+    const decoded = decodeConnectorFragment(handoff.hash);
+    assert.isTrue(Result.isSuccess(decoded));
+    if (Result.isSuccess(decoded)) {
+      assert.strictEqual(Redacted.value(decoded.success.token), testToken);
+      assert.strictEqual(decoded.success.port, 51000);
+    }
     assert.notInclude(harness.stderr.text(), testToken);
     assert.strictEqual(Redacted.value(harness.started[0].token), testToken);
+    assert.strictEqual(harness.started[0].config.port, 51000);
+    assert.strictEqual(
+      harness.started[0].config.webOrigin,
+      "https://app.example.com",
+    );
+  });
+
+  it("emits the handoff only after the server is ready", async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release = () => {};
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const harness = makeDeps({
+      startServer: async () => {
+        markStarted();
+        await ready;
+      },
+    });
+
+    const running = runCli(["--yes"], harness.deps);
+    await started;
+    assert.strictEqual(harness.stdout.text(), "");
+    release();
+
+    assert.strictEqual(await running, 0);
+    assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("fails without handoff or browser open when server startup fails", async () => {
+    const harness = makeDeps({
+      startServer: async () => {
+        throw new Error("address already in use");
+      },
+    });
+
+    const exitCode = await runCli(["--yes", "--open"], harness.deps);
+
+    assert.strictEqual(exitCode, 1);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.deepStrictEqual(harness.opened, []);
+    assert.include(
+      harness.stderr.text(),
+      "Failed to start Local connector: address already in use",
+    );
+    assert.notInclude(harness.stderr.text(), testToken);
   });
 
   it("declines cleanly without token generation, listener, or stdout", async () => {

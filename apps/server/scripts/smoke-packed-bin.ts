@@ -155,7 +155,7 @@ const verifyHandoff = async (binPath: string): Promise<void> => {
           break;
         }
       } catch {
-        // Listener may still be binding right after the handoff is printed.
+        // Retry briefly in case the first fetch races listener scheduling.
       }
       await delay(100);
     }

@@ -8,6 +8,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import { createErrorResponseLogger } from "./logging.ts";
 
 export const AllowedMethods = ["GET", "POST", "DELETE", "OPTIONS"] as const;
 
@@ -114,4 +115,9 @@ export const createSecurityMiddleware =
 export const makeConnectorSecurityLayer = (
   policy: ConnectorSecurityPolicy,
 ): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
-  HttpRouter.middleware(createSecurityMiddleware(policy), { global: true });
+  HttpRouter.middleware(
+    <E, R>(
+      httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+    ) => createErrorResponseLogger(createSecurityMiddleware(policy)(httpApp)),
+    { global: true },
+  );

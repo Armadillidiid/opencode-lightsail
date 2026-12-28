@@ -1,9 +1,8 @@
 import { z } from "zod";
 import {
   BUCKET_NAME_PATTERN,
+  defaultSecretsParameterName,
   defaultTailscaleAuthKeyParameterName,
-  tailscaleAuthKeyObject,
-  tailscaleSetupScriptObject,
 } from "./constants.ts";
 import { PROJECT, deploymentEnvironmentSchema } from "./environment.ts";
 import { configFields } from "./fields.ts";
@@ -18,31 +17,27 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  * in 1..MAX_BACKUP_RETENTION_DAYS. Invalid values throw context-keyed errors
  * through loadConfig.
  *
- * Exposure defaults to caddy; tailscale resolves to an object with hostname,
- * access (serve/funnel), httpsPort (443/8443/10000), authKeyParameterName,
- * and per-instance authKeyObject and setupScriptObject. Tailscale requires
- * tailscaleHostname, and rejects route53 DNS and tlsMode=http. Under caddy,
- * valid tailscale fields are accepted and ignored while tailscaleAccess=funnel
- * is rejected; resolved tailscale is explicitly undefined. The auth key
- * parameter name is public config only; the Parameter Store value is never
+ * Exposure defaults to caddy. Tailscale exposure resolves to hostname, access
+ * (serve/funnel), httpsPort (443/8443/10000), and authKeyParameterName. Tailscale
+ * requires tailscaleHostname and rejects route53 DNS and tlsMode=http. Under
+ * caddy, valid tailscale fields are accepted and ignored while funnel access
+ * under caddy is rejected; resolved tailscale is explicitly undefined. The auth
+ * key parameter name is public config only; the Parameter Store value is never
  * read at synthesis time.
  *
  * Derivation: account and region come from the parsed CDK environment.
- * availabilityZone defaults to `<region>a` and is validated against the
- * resolved region. dns normalizes to { mode: "manual" } outside route53 mode
+ * instanceType defaults to t3.medium; subnetId is an optional explicit existing
+ * subnet selection. dns normalizes to { mode: "manual" } outside route53 mode
  * even when DNS context is supplied (it is still validated); route53 requires
  * hostedZoneId. recordName defaults to hostname and is validated in every mode.
  * bucketName defaults to `${PROJECT}-${account}`, independent of the disposable
  * runtime instanceName, and the resolved name is validated even when derived.
- * The bucket is provisioned outside this stack and survives stack replacement.
+ * secretsParameterName defaults to `/opencode-bazook/<instanceName>/secrets.env`.
  */
 const deriveBucketName = (
   account: string,
   override: string | undefined,
 ): string => override ?? `${PROJECT}-${account}`;
-
-const availabilityZonePattern = (region: string): RegExp =>
-  new RegExp(`^${region.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[a-z]$`);
 
 /** Validates CDK context and the deployment environment, then derives resolved config. */
 export const configSchema = z
@@ -58,18 +53,6 @@ export const configSchema = z
         code: "custom",
         path: ["hostedZoneId"],
         message: 'Context "hostedZoneId" is required when dnsMode is "route53"',
-      });
-    }
-
-    const availabilityZone =
-      value.availabilityZone ?? `${value.environment.region}a`;
-    if (
-      !availabilityZonePattern(value.environment.region).test(availabilityZone)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["availabilityZone"],
-        message: `Context "availabilityZone" must be an availability zone in ${value.environment.region}`,
       });
     }
 
@@ -137,24 +120,21 @@ export const configSchema = z
             authKeyParameterName:
               value.tailscaleAuthKeyParameterName ??
               defaultTailscaleAuthKeyParameterName(value.instanceName),
-            authKeyObject: tailscaleAuthKeyObject(value.instanceName),
-            setupScriptObject: tailscaleSetupScriptObject(value.instanceName),
           }
         : undefined;
 
     return {
       hostname: value.hostname,
       instanceName: value.instanceName,
-      bundleId: value.bundleId,
-      blueprintId: value.blueprintId,
-      availabilityZone:
-        value.availabilityZone ?? `${value.environment.region}a`,
+      instanceType: value.instanceType,
+      subnetId: value.subnetId,
       opencodeVersion: value.opencodeVersion,
       region: value.environment.region,
       dns,
       tlsMode: value.tlsMode,
       recordName: value.recordName ?? value.hostname,
       bucketName: deriveBucketName(value.environment.account, value.bucketName),
+      secretsParameterName: defaultSecretsParameterName(value.instanceName),
       backupRetentionDays: value.backupRetentionDays,
       exposure: value.exposure,
       tailscale,

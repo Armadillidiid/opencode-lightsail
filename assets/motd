@@ -23,10 +23,19 @@ HOSTNAME_VALUE="__HOSTNAME__"
 
 source "__OPENCODE_COMMON_SCRIPT__" 2>/dev/null || true
 
+imdsv2_get() {
+  local path="$1"
+  local token=""
+  token="$(curl -fsS --max-time 1 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)"
+  if [ -n "${token}" ]; then
+    curl -fsS --max-time 1 -H "X-aws-ec2-metadata-token: ${token}" "http://169.254.169.254/latest/meta-data/${path}" 2>/dev/null
+  fi
+}
+
 opencode_url() {
   if [ "${TLS_MODE}" = "http" ]; then
     local public_ip=""
-    public_ip="$(curl -fsS --max-time 1 http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)"
+    public_ip="$(imdsv2_get public-ipv4 || true)"
     if [ -n "${public_ip}" ]; then
       printf 'http://%s' "${public_ip}"
     else

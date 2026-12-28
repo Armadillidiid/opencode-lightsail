@@ -1,8 +1,14 @@
 {
-  "name": "opencode-lightsail",
+  "name": "opencode-bazook",
   "version": "0.1.0",
-  "description": "OpenCode on AWS Lightsail instance, deployed via AWS CDK",
-  "keywords": [],
+  "description": "OpenCode on AWS EC2 in an existing VPC, deployed via AWS CDK",
+  "keywords": [
+    "aws",
+    "cdk",
+    "ec2",
+    "opencode",
+    "opencode-bazook"
+  ],
   "license": "MIT",
   "author": "",
   "type": "module",
@@ -21,7 +27,7 @@
     "destroy": "cdk destroy"
   },
   "dependencies": {
-    "@aws-sdk/client-lightsail": "^3.1197.0",
+    "@aws-sdk/client-ec2": "^3.1197.0",
     "@aws-sdk/client-s3": "^3.1197.0",
     "@aws-sdk/client-ssm": "^3.1197.0",
     "aws-cdk-lib": "2.279.0",

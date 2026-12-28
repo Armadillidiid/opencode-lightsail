@@ -20,7 +20,7 @@ import {
   TAILSCALE_FIXTURE,
 } from "../helpers.ts";
 
-const MOTD_TARGET = "/etc/update-motd.d/99-opencode-lightsail";
+const MOTD_TARGET = "/etc/update-motd.d/99-opencode-bazook";
 
 describe("motd", () => {
   const script = renderFixture();
@@ -63,16 +63,19 @@ describe("motd", () => {
       MOTD_TARGET,
     );
     expect(httpMotd).toContain('TLS_MODE="http"');
+    expect(httpMotd).toContain("http://169.254.169.254/latest/api/token");
     expect(httpMotd).toContain(
-      "http://169.254.169.254/latest/meta-data/public-ipv4",
+      "http://169.254.169.254/latest/meta-data/${path}",
     );
+    expect(httpMotd).toContain("imdsv2_get public-ipv4");
+    expect(httpMotd).toContain("X-aws-ec2-metadata-token");
     expect(httpMotd).toContain("http://%s");
     expect(httpMotd).toContain("printf 'http://%s' \"${HOSTNAME_VALUE}\"");
   });
 
   it("does not expand an asset into duplicated bootstrap content", () => {
     expect(
-      script.match(/cat > \/etc\/update-motd\.d\/99-opencode-lightsail/g),
+      script.match(/cat > \/etc\/update-motd\.d\/99-opencode-bazook/g),
     ).toHaveLength(1);
     expect(script.match(/MOTD%s  %sOpenCode %s%s/g)).toHaveLength(1);
   });
@@ -210,6 +213,14 @@ describe("tailscale motd", () => {
     expect(motd).toContain('URL+=":${PORT}"');
     expect(motd).toContain("OPENCODE_PASSWORD='<server-password>'");
     expect(motd).toContain("opencode pair --url");
+    expect(motd).toContain(
+      'AUTH_PARAM="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+    );
+    expect(motd).toContain('TAG="tag:opencode-bazook"');
+    expect(motd).not.toContain("AUTH_OBJ");
+    expect(motd).not.toContain("SETUP_OBJ");
+    expect(motd).not.toContain("s3://");
+    expect(motd).not.toContain("aws s3");
   });
 
   it("uses the original colorful MOTD palette, banner, and headings", () => {
@@ -245,14 +256,17 @@ describe("tailscale motd", () => {
     expect(motd).not.toContain("Caddyfile");
   });
 
-  it("prints auth-key upload and apply instructions without a dead URL when unconfigured", () => {
+  it("prints auth-key parameter and apply instructions without a dead URL when unconfigured", () => {
     const result = runTailscaleMotd({ state: "" });
     expect(result.stdout).toContain("Tailscale Serve not configured");
     expect(result.stdout).not.toContain("render setup:");
     expect(result.stdout).not.toContain("tailscale-setup.rendered.sh");
     expect(result.stdout).toContain(
-      "aws s3 cp tailscale-auth.key s3://opencode-lightsail-123456789012/tailscale/opencode-lightsail/auth-key --region eu-west-2",
+      "aws ssm put-parameter --overwrite --name /opencode-bazook/opencode-bazook/tailscale-auth-key --type SecureString --value file://tailscale-auth.key --region eu-west-2",
     );
+    expect(result.stdout).toContain("Tailscale node tag: tag:opencode-bazook");
+    expect(result.stdout).not.toContain("s3://");
+    expect(result.stdout).not.toContain("aws s3");
     expect(result.stdout).toContain(
       "sudo /opt/opencode/bin/tailscale-setup.sh apply",
     );

@@ -10,7 +10,7 @@ Missing or unreadable parameters fail deployment fast with an actionable message
 
 ## Status
 
-accepted
+Superseded by [ADR 0002: OpenCodeBazook on EC2](0002-opencode-bazook-on-ec2.md).
 
 ## Considered options
 

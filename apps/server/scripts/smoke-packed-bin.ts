@@ -224,10 +224,10 @@ try {
   );
   const files = readArrayField(packed, "files");
   assert.ok(files !== undefined && files.includes("dist"));
-  const exportsField = readRecordField(packed, "exports");
   assert.equal(
-    exportsField === undefined ? undefined : readStringField(exportsField, "."),
-    "./dist/index.mjs",
+    readRecordField(packed, "exports"),
+    undefined,
+    "bin-only package must not declare an exports API surface",
   );
   const engines = readRecordField(packed, "engines");
   assert.equal(

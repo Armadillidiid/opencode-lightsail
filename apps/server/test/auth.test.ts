@@ -156,7 +156,8 @@ layer(
           const unauthorizedBody = yield* Effect.tryPromise(() =>
             unauthorized.text(),
           );
-          assert.deepStrictEqual(JSON.parse(unauthorizedBody) as unknown, {
+          const unauthorizedJson: unknown = JSON.parse(unauthorizedBody);
+          assert.deepStrictEqual(unauthorizedJson, {
             _tag: "ConnectorUnauthorized",
             message: unauthorizedMessage,
             reason: "invalid_credential",

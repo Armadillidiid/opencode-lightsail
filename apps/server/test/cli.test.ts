@@ -1,9 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
+import { CANCEL_SYMBOL } from "@clack/prompts";
 import { Redacted } from "effect";
 import { PassThrough, Writable } from "node:stream";
 import {
+  clackIntroTitle,
   consentWarning,
   isAffirmativeAnswer,
+  promptClackConfirm,
   promptConfirm,
 } from "../src/auth/consent.ts";
 import {
@@ -63,6 +66,12 @@ const makeDeps = (overrides: Partial<CliDeps> = {}) => {
     tokenCalls: () => tokenCalls,
   };
 };
+
+const makeInteractiveClackDeps = (outcome: boolean | symbol) =>
+  makeDeps({
+    interactive: true,
+    confirm: (options) => promptClackConfirm(options, async () => outcome),
+  });
 
 const askPrompt = async (answer: string | undefined): Promise<boolean> => {
   const input = new PassThrough();
@@ -210,6 +219,121 @@ describe("runCli", () => {
     assert.strictEqual(exitCode, 0);
     assert.strictEqual(harness.started.length, 0);
     assert.strictEqual(harness.stdout.text(), "");
+  });
+
+  it("renders clack intro/warning and accepts interactive clack confirm", async () => {
+    let seenInitialValue: boolean | undefined;
+    let seenOutput: Writable | undefined;
+    const harness = makeDeps({
+      interactive: true,
+      confirm: (options) =>
+        promptClackConfirm(options, async (prompt) => {
+          seenInitialValue = prompt.initialValue;
+          seenOutput = prompt.output;
+          return true;
+        }),
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(seenInitialValue, false);
+    assert.strictEqual(seenOutput, harness.stderr.stream);
+    assert.strictEqual(harness.started.length, 1);
+    assert.strictEqual(harness.tokenCalls(), 1);
+    assert.include(harness.stderr.text(), clackIntroTitle);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.include(harness.stderr.text(), "Starting the Local connector");
+    assert.notInclude(harness.stderr.text(), testToken);
+    const lines = harness.stdout.text().trim().split("\n");
+    assert.strictEqual(lines.length, 2);
+    assert.strictEqual(lines[0].startsWith("Connect URL: "), true);
+    assert.strictEqual(lines[1], "Manual token: " + testToken);
+  });
+
+  it("declines interactive clack confirm without token, listener, or stdout", async () => {
+    const harness = makeInteractiveClackDeps(false);
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("treats interactive clack cancel as refusal", async () => {
+    const harness = makeInteractiveClackDeps(CANCEL_SYMBOL);
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
+  });
+
+  it("--yes skips the interactive clack prompt but still warns on stderr", async () => {
+    const harness = makeDeps({
+      interactive: true,
+      confirm: async () => {
+        throw new Error("confirm must not be called with --yes");
+      },
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.include(harness.stderr.text(), clackIntroTitle);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.notInclude(harness.stderr.text(), testToken);
+    assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("accepts an explicit yes line from non-TTY piped stdin", async () => {
+    const input = new PassThrough();
+    input.end("yes\n");
+    const harness = makeDeps({
+      stdin: input,
+      confirm: undefined,
+      interactive: false,
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 1);
+    assert.strictEqual(harness.tokenCalls(), 1);
+    assert.include(harness.stderr.text(), "WARNING");
+    assert.notInclude(harness.stderr.text(), clackIntroTitle);
+    assert.notInclude(harness.stderr.text(), testToken);
+    const lines = harness.stdout.text().trim().split("\n");
+    assert.strictEqual(lines.length, 2);
+    assert.strictEqual(lines[1], "Manual token: " + testToken);
+  });
+
+  it("declines a no line from non-TTY piped stdin without side effects", async () => {
+    const input = new PassThrough();
+    input.end("no\n");
+    const harness = makeDeps({
+      stdin: input,
+      confirm: undefined,
+      interactive: false,
+    });
+
+    const exitCode = await runCli([], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started.length, 0);
+    assert.strictEqual(harness.tokenCalls(), 0);
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.include(harness.stderr.text(), "not started");
+    assert.notInclude(harness.stderr.text(), testToken);
   });
 
   it("--yes bypasses the prompt explicitly", async () => {

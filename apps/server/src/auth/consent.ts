@@ -1,4 +1,6 @@
+import * as p from "@clack/prompts";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 
 /**
  * Warning shown before starting the Local connector. Printed to stderr so
@@ -20,14 +22,15 @@ export const isAffirmativeAnswer = (answer: string): boolean =>
   /^(?:y|yes)$/i.test(answer.trim());
 
 export interface PromptConfirmOptions {
-  readonly input: NodeJS.ReadableStream;
-  readonly output: NodeJS.WritableStream;
+  readonly input: Readable;
+  readonly output: Writable;
   readonly prompt?: string;
 }
 
 /**
- * Ask for explicit consent on a terminal or stream. Anything other than an
- * explicit yes (including an empty answer, EOF, or closed input) declines.
+ * Ask for explicit consent on a non-interactive stream (pipe, redirect, or
+ * non-TTY). Anything other than an explicit yes line declines, including an
+ * empty answer, EOF, or closed input.
  */
 export const promptConfirm = ({
   input,
@@ -54,3 +57,109 @@ export const promptConfirm = ({
     });
     rl.question(prompt, (answer) => finish(isAffirmativeAnswer(answer)));
   });
+
+export const clackIntroTitle = "OpenCode Bazook Local connector";
+export const clackConfirmMessage = "Start the Local connector?";
+export const consentDeclinedMessage =
+  "Consent not granted; Local connector was not started. No token was generated.";
+
+export const isInteractiveTerminal = (
+  input: Readable,
+  output: Writable,
+): boolean =>
+  "isTTY" in input &&
+  input.isTTY === true &&
+  "isTTY" in output &&
+  output.isTTY === true;
+
+/**
+ * Render the clack intro and security warning to stderr. Never pass stdout:
+ * stdout is reserved for the exact two-line handoff with the token.
+ */
+export const showClackConsentIntro = (
+  output: Writable,
+  webOrigin: string,
+): void => {
+  p.intro(clackIntroTitle, { output });
+  p.log.warn(consentWarning(webOrigin).trimEnd(), { output });
+};
+
+export type ClackConfirmPrompt = (options: {
+  readonly message: string;
+  readonly initialValue: boolean;
+  readonly input: Readable;
+  readonly output: Writable;
+}) => Promise<boolean | symbol>;
+
+const defaultClackConfirm: ClackConfirmPrompt = (options) =>
+  p.confirm({
+    message: options.message,
+    initialValue: options.initialValue,
+    input: options.input,
+    output: options.output,
+  });
+
+export interface ClackConfirmOptions {
+  readonly input: Readable;
+  readonly output: Writable;
+  readonly message?: string;
+}
+
+/**
+ * Interactive clack confirmation that defaults to No. Clack cancellation
+ * (Escape/Ctrl+C) and an explicit decline both resolve to false.
+ */
+export const promptClackConfirm = async (
+  { input, output, message = clackConfirmMessage }: ClackConfirmOptions,
+  confirmPrompt: ClackConfirmPrompt = defaultClackConfirm,
+): Promise<boolean> => {
+  const result = await confirmPrompt({
+    message,
+    initialValue: false,
+    input,
+    output,
+  });
+  return !p.isCancel(result) && result === true;
+};
+
+export interface ConsentPromptOptions {
+  readonly input: Readable;
+  readonly output: Writable;
+  readonly interactive?: boolean;
+}
+
+/**
+ * Pick the clack confirm for interactive terminals and the readline line
+ * prompt fallback for non-TTY/piped/EOF input. Never auto-accepts.
+ */
+export const promptConsent = ({
+  input,
+  output,
+  interactive = isInteractiveTerminal(input, output),
+}: ConsentPromptOptions): Promise<boolean> =>
+  interactive
+    ? promptClackConfirm({ input, output })
+    : promptConfirm({ input, output });
+
+export const showConsentDeclined = (
+  output: Writable,
+  interactive: boolean,
+): void => {
+  if (interactive) {
+    p.cancel(consentDeclinedMessage, { output });
+  } else {
+    output.write(consentDeclinedMessage + "\n");
+  }
+};
+
+/** Status line that does not claim the listener is bound or ready. */
+export const showClackStarting = (
+  output: Writable,
+  host: string,
+  port: number,
+): void => {
+  p.log.step(
+    "Starting the Local connector on " + host + ":" + String(port) + ".",
+    { output },
+  );
+};

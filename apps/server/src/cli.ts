@@ -1,6 +1,7 @@
 import { Redacted } from "effect";
 import { spawn } from "node:child_process";
-import { ConfigProvider, Effect, Layer } from "effect";
+import type { Readable, Writable } from "node:stream";
+import { ConfigProvider, Effect, Layer, Logger } from "effect";
 import { NodeRuntime } from "@effect/platform-node";
 import {
   ConnectorConfig,
@@ -8,7 +9,14 @@ import {
   type ConnectorConfigService,
   toEnvRecord,
 } from "./config.ts";
-import { consentWarning, promptConfirm } from "./auth/consent.ts";
+import {
+  consentWarning,
+  isInteractiveTerminal,
+  promptConsent,
+  showClackConsentIntro,
+  showClackStarting,
+  showConsentDeclined,
+} from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
 import { makeServerRuntimeLive } from "./server.ts";
 
@@ -22,7 +30,7 @@ export type ParsedCliArgs =
   | { readonly ok: false; readonly error: string };
 
 export const cliUsage =
-  "Usage: node src/main.ts [--yes] [--open]\n" +
+  "Usage: opencode-bazook-connector [--yes] [--open]\n" +
   "  --yes   Skip the interactive consent confirmation (explicit bypass only)\n" +
   "  --open  Open the bare hosted web origin in the default browser (never includes the token)\n";
 
@@ -118,17 +126,23 @@ export interface StartServerOptions {
   readonly env: NodeJS.ProcessEnv;
 }
 
-export type ConfirmConsent = (options: {
-  readonly input: NodeJS.ReadableStream;
-  readonly output: NodeJS.WritableStream;
+export interface ConfirmConsentOptions {
+  readonly input: Readable;
+  readonly output: Writable;
   readonly webOrigin: string;
-}) => Promise<boolean>;
+  readonly interactive: boolean;
+}
+
+export type ConfirmConsent = (
+  options: ConfirmConsentOptions,
+) => Promise<boolean>;
 
 export interface CliDeps {
-  readonly stdin?: NodeJS.ReadableStream;
-  readonly stdout?: NodeJS.WritableStream;
-  readonly stderr?: NodeJS.WritableStream;
+  readonly stdin?: Readable;
+  readonly stdout?: Writable;
+  readonly stderr?: Writable;
   readonly env?: NodeJS.ProcessEnv;
+  readonly interactive?: boolean;
   readonly confirm?: ConfirmConsent;
   readonly openUrl?: (url: string) => void | Promise<void>;
   readonly startServer?: (options: StartServerOptions) => void | Promise<void>;
@@ -136,7 +150,12 @@ export interface CliDeps {
 }
 
 const defaultStartServer = ({ token, env }: StartServerOptions): void => {
-  Layer.launch(makeServerRuntimeLive(token, env)).pipe(NodeRuntime.runMain);
+  Layer.launch(makeServerRuntimeLive(token, env)).pipe(
+    // Effect's server runtime logs "Listening on ..." by default. Route all
+    // runtime logs to stderr so stdout remains only the two handoff lines.
+    Effect.provideService(Logger.LogToStderr, true),
+    NodeRuntime.runMain,
+  );
 };
 
 export const runCli = async (
@@ -147,7 +166,8 @@ export const runCli = async (
   const stderr = deps.stderr ?? process.stderr;
   const stdin = deps.stdin ?? process.stdin;
   const env = deps.env ?? process.env;
-  const confirm = deps.confirm ?? promptConfirm;
+  const interactive = deps.interactive ?? isInteractiveTerminal(stdin, stderr);
+  const confirm = deps.confirm ?? promptConsent;
   const openUrl = deps.openUrl ?? openInBrowser;
   const startServer = deps.startServer ?? defaultStartServer;
   const makeToken = deps.generateToken ?? generateToken;
@@ -177,17 +197,20 @@ export const runCli = async (
   }
   const config = configResult.config;
 
-  stderr.write(consentWarning(config.webOrigin));
+  if (interactive) {
+    showClackConsentIntro(stderr, config.webOrigin);
+  } else {
+    stderr.write(consentWarning(config.webOrigin));
+  }
   if (!parsed.options.yes) {
     const accepted = await confirm({
       input: stdin,
       output: stderr,
       webOrigin: config.webOrigin,
+      interactive,
     });
     if (!accepted) {
-      stderr.write(
-        "Consent not granted; Local connector was not started. No token was generated.\n",
-      );
+      showConsentDeclined(stderr, interactive);
       return 0;
     }
   }
@@ -195,6 +218,10 @@ export const runCli = async (
   const token = makeToken();
   const tokenValue = Redacted.value(token);
   stdout.write(formatHandoffOutput(config.webOrigin, tokenValue, config.port));
+
+  if (interactive) {
+    showClackStarting(stderr, config.host, config.port);
+  }
 
   if (parsed.options.open) {
     try {

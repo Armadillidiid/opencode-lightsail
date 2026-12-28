@@ -138,6 +138,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
         candidate = { origin: "stored", credentials: stored.value };
       }
     } else {
+      // An invalid handoff fragment is an explicit connect attempt; clear any
+      // previously stored session so the next reload cannot silently reconnect
+      // with stale credentials.
+      yield* connection.clear();
       notice = fragmentErrorNotice(fragment.failure.reason);
     }
 

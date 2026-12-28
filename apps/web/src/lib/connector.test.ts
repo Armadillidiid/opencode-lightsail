@@ -365,6 +365,50 @@ describe("web connector orchestration", () => {
       },
     ));
 
+  it.each([
+    ["malformed-fragment", "#port=48456"],
+    ["invalid-token-fragment", "#token=bad%20token&port=48456"],
+    ["invalid-port-fragment", "#token=" + tokenA + "&port=99999"],
+  ] as const)(
+    "clears a previously stored session when a fragment fails with %s",
+    (notice, hash) =>
+      withHarness(
+        {
+          hash,
+          stored: { token: tokenA, port: 1111 },
+          handler: () => descriptorResponse(),
+        },
+        async ({
+          atoms,
+          registry,
+          browser,
+          storage,
+          requests,
+          storedCredentials,
+        }) => {
+          const state = await waitForState(
+            registry,
+            atoms.stateAtom,
+            (next) => next.status === "disconnected",
+            () => {
+              registry.mount(atoms.initializeAtom);
+            },
+          );
+
+          expect(state).toEqual({
+            status: "disconnected",
+            notice,
+          });
+          expect(browser.replaceCalls).toEqual([
+            { data: { keep: true }, url: "/connect?keep=1" },
+          ]);
+          expect(requests).toHaveLength(0);
+          expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+          expect(storedCredentials()).toBeUndefined();
+        },
+      ),
+  );
+
   it("clears credentials and reports invalid-token on a 401 response", () =>
     withHarness(
       {

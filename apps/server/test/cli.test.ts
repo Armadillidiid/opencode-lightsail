@@ -126,22 +126,121 @@ describe("CLI argument parsing", () => {
   it("defaults to no bypass, no auto-open, and no info flags", () => {
     assert.deepStrictEqual(parseCliArgs([]), {
       ok: true,
-      options: { yes: false, open: false, help: false, version: false },
+      options: {
+        yes: false,
+        open: false,
+        help: false,
+        version: false,
+        port: undefined,
+      },
     });
   });
 
   it("parses --yes and --open in any order", () => {
     assert.deepStrictEqual(parseCliArgs(["--open", "--yes"]), {
       ok: true,
-      options: { yes: true, open: true, help: false, version: false },
+      options: {
+        yes: true,
+        open: true,
+        help: false,
+        version: false,
+        port: undefined,
+      },
     });
   });
 
   it("parses --help and --version", () => {
     assert.deepStrictEqual(parseCliArgs(["--version", "--help"]), {
       ok: true,
-      options: { yes: false, open: false, help: true, version: true },
+      options: {
+        yes: false,
+        open: false,
+        help: true,
+        version: true,
+        port: undefined,
+      },
     });
+  });
+
+  it("parses --port <n> and --port=<n>", () => {
+    assert.deepStrictEqual(parseCliArgs(["--port", "1234"]), {
+      ok: true,
+      options: {
+        yes: false,
+        open: false,
+        help: false,
+        version: false,
+        port: 1234,
+      },
+    });
+    assert.deepStrictEqual(parseCliArgs(["--port=1234"]), {
+      ok: true,
+      options: {
+        yes: false,
+        open: false,
+        help: false,
+        version: false,
+        port: 1234,
+      },
+    });
+    assert.deepStrictEqual(parseCliArgs(["--yes", "--port", "1"]), {
+      ok: true,
+      options: {
+        yes: true,
+        open: false,
+        help: false,
+        version: false,
+        port: 1,
+      },
+    });
+    assert.deepStrictEqual(parseCliArgs(["--port=65535", "--open"]), {
+      ok: true,
+      options: {
+        yes: false,
+        open: true,
+        help: false,
+        version: false,
+        port: 65535,
+      },
+    });
+  });
+
+  it("rejects missing, non-integer, out-of-range, and malformed port values", () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
+      [["--port"], "Missing value for --port"],
+      [["--port="], "Missing value for --port"],
+      [["--port", "--yes"], "Missing value for --port"],
+      [["--port", "0"], "Invalid --port value: 0"],
+      [["--port=0"], "Invalid --port value: 0"],
+      [["--port", "65536"], "Invalid --port value: 65536"],
+      [["--port=65536"], "Invalid --port value: 65536"],
+      [["--port", "abc"], "Invalid --port value: abc"],
+      [["--port=abc"], "Invalid --port value: abc"],
+      [["--port", "12.5"], "Invalid --port value: 12.5"],
+      [["--port", "1234x"], "Invalid --port value: 1234x"],
+      [["--port", "-1"], "Invalid --port value: -1"],
+    ];
+    for (const [argv, expected] of cases) {
+      const parsed = parseCliArgs(argv);
+      assert.strictEqual(parsed.ok, false, JSON.stringify(argv));
+      if (!parsed.ok) {
+        assert.include(parsed.error, expected);
+        assert.include(parsed.error, "Usage:");
+      }
+    }
+  });
+
+  it("rejects malformed and unknown port forms", () => {
+    const parsed = parseCliArgs(["--port1234"]);
+    assert.strictEqual(parsed.ok, false);
+    if (!parsed.ok) {
+      assert.include(parsed.error, "Unknown argument: --port1234");
+    }
+    const unknown = parseCliArgs(["--port=1234=5"]);
+    assert.strictEqual(unknown.ok, false);
+    if (!unknown.ok) {
+      assert.include(unknown.error, "Invalid --port value: 1234=5");
+    }
   });
 
   it("rejects unknown arguments clearly", () => {
@@ -155,6 +254,8 @@ describe("CLI argument parsing", () => {
 
   it("documents flags and configured origins in usage", () => {
     assert.include(cliUsage, "Usage: opencode-bazook-connector");
+    assert.include(cliUsage, "--port");
+    assert.include(cliUsage, "--port <n>");
     assert.include(cliUsage, "--yes");
     assert.include(cliUsage, "--open");
     assert.include(cliUsage, "--help");
@@ -596,14 +697,93 @@ describe("runCli", () => {
     );
   });
 
+  it("uses --port and --port=<n> over PORT for the listener and handoff", async () => {
+    for (const args of [
+      ["--yes", "--port", "1234"],
+      ["--yes", "--port=1234"],
+    ]) {
+      const harness = makeDeps();
+
+      const exitCode = await runCli(args, harness.deps);
+
+      assert.strictEqual(exitCode, 0);
+      assert.strictEqual(harness.started.length, 1);
+      assert.strictEqual(harness.started[0].config.port, 1234);
+      const lines = harness.stdout.text().trim().split("\n");
+      assert.strictEqual(lines.length, 2);
+      const handoff = new URL(lines[0].replace(/^Connect URL: /, ""));
+      const decoded = decodeConnectorFragment(handoff.hash);
+      assert.isTrue(Result.isSuccess(decoded));
+      if (Result.isSuccess(decoded)) {
+        assert.strictEqual(decoded.success.port, 1234);
+      }
+      assert.strictEqual(handoff.search, "");
+      assert.notInclude(harness.stderr.text(), testToken);
+    }
+  });
+
+  it("lets --port override an invalid PORT environment value", async () => {
+    const harness = makeDeps({
+      env: {
+        PORT: "abc",
+        CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+      },
+    });
+
+    const exitCode = await runCli(["--yes", "--port", "1234"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started[0].config.port, 1234);
+    const line = harness.stdout.text().trim().split("\n")[0];
+    const handoff = new URL(line.replace(/^Connect URL: /, ""));
+    const fragment = new URLSearchParams(handoff.hash.slice(1));
+    assert.strictEqual(fragment.get("port"), "1234");
+  });
+
+  it("defaults the port to 48456 when --port and PORT are absent", async () => {
+    const harness = makeDeps({
+      env: { CONNECTOR_WEB_ORIGIN: "https://app.example.com" },
+    });
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(harness.started[0].config.port, 48456);
+    const line = harness.stdout.text().trim().split("\n")[0];
+    const handoff = new URL(line.replace(/^Connect URL: /, ""));
+    const fragment = new URLSearchParams(handoff.hash.slice(1));
+    assert.strictEqual(fragment.get("port"), "48456");
+  });
+
+  it("rejects invalid --port with exit code 2 and no stdout or side effects", async () => {
+    for (const args of [
+      ["--yes", "--port"],
+      ["--yes", "--port=0"],
+      ["--yes", "--port", "65536"],
+      ["--yes", "--port", "abc"],
+      ["--yes", "--port="],
+    ]) {
+      const harness = makeDeps();
+
+      const exitCode = await runCli(args, harness.deps);
+
+      assert.strictEqual(exitCode, 2, JSON.stringify(args));
+      assert.strictEqual(harness.stdout.text(), "");
+      assert.strictEqual(harness.started.length, 0);
+      assert.strictEqual(harness.tokenCalls(), 0);
+      assert.include(harness.stderr.text(), "--port");
+      assert.include(harness.stderr.text(), "Usage:");
+    }
+  });
+
   it("fails fast on unknown arguments", async () => {
     const harness = makeDeps();
 
-    const exitCode = await runCli(["--port", "1234"], harness.deps);
+    const exitCode = await runCli(["--bogus", "1234"], harness.deps);
 
     assert.strictEqual(exitCode, 2);
     assert.strictEqual(harness.started.length, 0);
     assert.strictEqual(harness.stdout.text(), "");
-    assert.include(harness.stderr.text(), "Unknown argument: --port");
+    assert.include(harness.stderr.text(), "Unknown argument: --bogus");
   });
 });

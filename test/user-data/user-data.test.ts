@@ -121,7 +121,8 @@ describe("renderBootstrap", () => {
       "sed -n 's/^aws-cli\\/\\([0-9][0-9]*\\)\\..*/\\1/p' | head -n1",
     );
     expect(script).toContain('[ "$(aws_cli_major_version)" != "2" ]');
-    expect(script).toContain('"${awscli_tmp}/aws/install --update"');
+    expect(script).toContain('"${awscli_tmp}/aws/install" --update');
+    expect(script).not.toContain('"${awscli_tmp}/aws/install --update"');
     expect(script).toContain("AWS CLI v2 installation failed");
     expect(script).not.toMatch(/apt_get install[^\n]*\bawscli\b/);
   });
@@ -570,14 +571,41 @@ describe("renderUserDataStub", () => {
     expect(stub).not.toMatch(/__[A-Z_]+__/g);
   });
 
-  it("ensures SSM agent and AWS CLI availability before downloading", () => {
+  it("ensures SSM agent and installs AWS CLI v2 before downloading", () => {
     expect(stub).toContain("amazon-ssm-agent");
     expect(stub).toContain("apt-get install -y amazon-ssm-agent");
     expect(stub).toContain("systemctl enable --now amazon-ssm-agent.service");
-    expect(stub).toContain("apt-get install -y awscli");
-    expect(stub.indexOf("ensure_ssm_agent")).toBeLessThan(
-      stub.indexOf("aws s3 cp"),
+    expect(stub).not.toContain("apt-get install -y awscli");
+    expect(stub).not.toMatch(/apt-get install[^\n]*\bawscli\b/);
+    expect(stub).toContain("aws_cli_major_version()");
+    expect(stub).toContain(
+      "sed -n 's/^aws-cli\\/\\([0-9][0-9]*\\)\\..*/\\1/p' | head -n1",
     );
+    expect(stub).toContain(
+      'if ! command -v aws >/dev/null 2>&1 || [ "$(aws_cli_major_version)" != "2" ]; then',
+    );
+    expect(stub).toContain("apt-get install -y ca-certificates curl unzip");
+    expect(stub).toContain(
+      "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip",
+    );
+    expect(stub).toContain("unzip -q");
+    expect(stub).toContain('"${awscli_tmp}/aws/install" --update');
+    expect(stub).not.toContain('"${awscli_tmp}/aws/install --update"');
+    expect(stub).toContain('rm -rf "${awscli_tmp}"');
+    expect(stub).toContain("AWS CLI v2 installation failed");
+    const prereqInstall = stub.indexOf(
+      "apt-get install -y ca-certificates curl unzip",
+    );
+    const download = stub.indexOf(
+      "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip",
+    );
+    const install = stub.indexOf('"${awscli_tmp}/aws/install" --update');
+    const assetCopy = stub.indexOf("aws s3 cp");
+    expect(prereqInstall).toBeGreaterThanOrEqual(0);
+    expect(prereqInstall).toBeLessThan(download);
+    expect(download).toBeLessThan(install);
+    expect(install).toBeLessThan(assetCopy);
+    expect(stub.indexOf("ensure_ssm_agent")).toBeLessThan(assetCopy);
   });
 
   it("supports an optional expected SHA-256", () => {

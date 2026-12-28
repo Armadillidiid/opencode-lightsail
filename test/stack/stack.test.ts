@@ -307,7 +307,13 @@ describe("OpenCodeBazookStack", () => {
       .digest("hex");
     expect(stub).toContain(`BOOTSTRAP_SHA256="${expectedSha}"`);
     expect(stub).toContain("amazon-ssm-agent");
-    expect(stub).toContain("apt-get install -y awscli");
+    expect(stub).not.toMatch(/apt-get install[^\n]*\bawscli\b/);
+    expect(stub).toContain("apt-get install -y ca-certificates curl unzip");
+    expect(stub).toContain(
+      "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip",
+    );
+    expect(stub).toContain('"${awscli_tmp}/aws/install" --update');
+    expect(stub).not.toContain('"${awscli_tmp}/aws/install --update"');
     expect(stub).toContain("aws s3 cp");
     expect(stub).toContain("sha256sum");
     expect(stub).toContain("exec /bin/bash");

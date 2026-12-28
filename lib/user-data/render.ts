@@ -108,10 +108,24 @@ ensure_ssm_agent() {
 }
 ensure_ssm_agent
 
-echo "[user-data] ensuring AWS CLI for bootstrap asset download"
-if ! command -v aws >/dev/null 2>&1; then
+echo "[user-data] ensuring AWS CLI v2 for bootstrap asset download"
+aws_cli_major_version() {
+  aws --version 2>&1 | sed -n 's/^aws-cli\\/\\([0-9][0-9]*\\)\\..*/\\1/p' | head -n1
+}
+if ! command -v aws >/dev/null 2>&1 || [ "$(aws_cli_major_version)" != "2" ]; then
   apt-get update -y
-  apt-get install -y awscli
+  apt-get install -y ca-certificates curl unzip
+  awscli_tmp="$(mktemp -d)"
+  trap 'rm -rf "\${awscli_tmp}"' EXIT
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "\${awscli_tmp}/awscliv2.zip"
+  unzip -q "\${awscli_tmp}/awscliv2.zip" -d "\${awscli_tmp}"
+  "\${awscli_tmp}/aws/install" --update
+  rm -rf "\${awscli_tmp}"
+  trap - EXIT
+fi
+if [ "$(aws_cli_major_version)" != "2" ]; then
+  echo "[user-data] ERROR: AWS CLI v2 installation failed" >&2
+  exit 1
 fi
 
 BOOTSTRAP_PATH="__BOOTSTRAP_PATH__"
@@ -139,7 +153,7 @@ exec /bin/bash "\${BOOTSTRAP_PATH}"
 `;
 
 /**
- * Renders the tiny EC2 UserData stub that ensures SSM agent and AWS CLI
+ * Renders the tiny EC2 UserData stub that ensures SSM agent and AWS CLI v2
  * availability, downloads the rendered bootstrap CDK asset using the instance
  * role, verifies its SHA-256 when provided, and executes it. Contains only
  * public asset coordinates and config; no secrets.

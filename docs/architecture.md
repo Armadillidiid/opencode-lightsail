@@ -128,7 +128,7 @@ The rendered script is written to a fresh temporary directory by `stageBootstrap
 
 1. Redirect stdout/stderr through `tee -a /var/log/opencode-user-data.log` and log the start time and hostname.
 2. Ensure `amazon-ssm-agent.service` is active; if missing, install via apt (falling back to snap) and enable/start it. This runs before bootstrap so SSM Session Manager can recover a failed bootstrap.
-3. Ensure an `aws` CLI exists; if not, install apt `awscli` for the asset download. Bootstrap later installs or upgrades to AWS CLI v2.
+3. Ensure an AWS CLI v2 exists; if absent or not v2, install `ca-certificates`, `curl`, and `unzip`, then run the official AWS CLI v2 installer for the asset download, cleaning up its temporary directory.
 4. Download `s3://<assetBucket>/<assetKey>` with `aws s3 cp --only-show-errors --region` into `/usr/local/sbin/opencode-bootstrap.sh`.
 5. Verify the embedded SHA-256 with `sha256sum` when non-empty.
 6. `chmod 0700` the script and `exec /bin/bash` it.
@@ -229,7 +229,7 @@ The EC2 Instance launches from the Canonical Ubuntu 24.04 amd64 AMI. Cloud-init 
 1. Configures a persistent 2 GiB `/swapfile`, using `fallocate` with a `dd` fallback, `swapon`, and `/etc/fstab`.
 2. Installs baseline packages (`ca-certificates`, `curl`, `unzip`, `openssl`, `git`, `build-essential`, `python3`, `jq`, `ripgrep`, `libstdc++6`, `libgcc-s1`, `sqlite3`, `cron`), ensures the SSM agent, and adds official repositories for Caddy, Docker Engine with Compose plugin, and GitHub CLI. It enables Docker and adds `ubuntu` to the `docker` group.
 3. Installs Caddy and stops it until its configured site is ready.
-4. Installs AWS CLI v2 if `aws` is missing or not major version 2, using the official installer. This upgrades a stub-installed apt v1 CLI.
+4. Installs AWS CLI v2 if `aws` is missing or not major version 2, using the official installer. This is a safety net because the user-data stub already installs AWS CLI v2.
 5. Installs Node.js 24 from NodeSource and pnpm 11.24.0 globally when missing or at another version.
 6. Creates `/opt/opencode`, `/opt/opencode/bin`, root-owned `/opt/opencode/backups` mode `0700`, root-owned `/var/log/opencode-backup.log` mode `0640`, and `/home/ubuntu/workspace` owned by `ubuntu:ubuntu`. It adds `~/.opencode/bin` to `ubuntu`'s `.profile` and `.bashrc`.
 7. Installs OpenCode at `opencodeVersion` as `ubuntu` from `https://opencode.ai/v2/install` with `--version <version> --no-modify-path`; verifies `/home/ubuntu/.opencode/bin/opencode` and its version.

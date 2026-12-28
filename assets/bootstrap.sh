@@ -116,7 +116,7 @@ if ! command -v aws >/dev/null 2>&1 || [ "$(aws_cli_major_version)" != "2" ]; th
   awscli_tmp="$(mktemp -d)"
   curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "${awscli_tmp}/awscliv2.zip"
   unzip -q "${awscli_tmp}/awscliv2.zip" -d "${awscli_tmp}"
-  "${awscli_tmp}/aws/install --update"
+  "${awscli_tmp}/aws/install" --update
   rm -rf "${awscli_tmp}"
 fi
 if [ "$(aws_cli_major_version)" != "2" ]; then

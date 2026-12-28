@@ -16,6 +16,8 @@ const baseUrl = "http://127.0.0.1:48456";
 interface RecordedRequest {
   readonly url: string;
   readonly authorization: string | null;
+  readonly b3: string | null;
+  readonly traceparent: string | null;
   readonly credentials: RequestInit["credentials"];
 }
 
@@ -60,6 +62,8 @@ const makeFetch = (
             ? input.toString()
             : input.url,
       authorization: headers.get("authorization"),
+      b3: headers.get("b3"),
+      traceparent: headers.get("traceparent"),
       credentials: init?.credentials,
     };
     requests.push(request);
@@ -108,6 +112,28 @@ it.effect(
     );
   },
 );
+
+it.effect("omits Effect trace headers from connector requests", () => {
+  const mock = makeFetch(() =>
+    jsonResponse({ name: "opencode-bazook", version: "0.1.0" }),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    yield* service.describe();
+
+    assert.strictEqual(mock.requests.length, 1);
+    assert.isNull(mock.requests[0]?.b3 ?? null);
+    assert.isNull(mock.requests[0]?.traceparent ?? null);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
 
 it.effect("keeps health public without authorization", () => {
   const mock = makeFetch(() => jsonResponse({ status: "ok" }));

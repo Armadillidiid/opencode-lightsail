@@ -193,6 +193,10 @@ export const layerConnectorHttp = (
 
       const run = <A, E>(effect: Effect.Effect<A, E>) =>
         effect.pipe(
+          // Effect's FetchHttpClient propagates trace context in `b3` and
+          // `traceparent` headers by default, which triggers a browser CORS
+          // preflight for headers the connector intentionally does not allow.
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () => Effect.fail(timeoutError()),

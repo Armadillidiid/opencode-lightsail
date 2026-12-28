@@ -1,22 +1,26 @@
-# OpenCode on AWS Lightsail
+# Bazook: OpenCode on AWS EC2
 
-This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one AWS Lightsail instance. Browser and terminal clients connect over HTTPS. Sessions, tools, and shell commands keep running on the instance.
+This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one Amazon EC2 instance in an existing public subnet. Browser and terminal clients connect over HTTPS through Caddy or Tailscale Serve/Funnel. Sessions, tools, and shell commands keep running on the instance.
+
+The stack uses a Bazook identity: project `bazook`, stack `Bazook`, default instance name `bazook`, default backup bucket `bazook-<account>`, and Parameter Store paths under `/bazook/<instanceName>/`.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  B["Browser / Local TUI"] -->|"HTTPS + WebSocket"| E["Caddy (default) or Tailscale Serve / Funnel"]
-  subgraph LS["Lightsail instance"]
-    E --> OC["OpenCode server"]
+  C["Browser / Local TUI"] -->|"HTTPS + WebSocket"| E["Caddy (default) or Tailscale Serve / Funnel"]
+  subgraph EC2["EC2 instance in existing public subnet"]
+    E --> OC["OpenCode server 127.0.0.1:49374"]
     OC --> DB[("SQLite")]
     OC --> BK["backups/"]
   end
-  BK -->|"cron sync"| S3[("Lightsail bucket")]
-  SNAP["Daily snapshot"] -.-> DB
+  BK -->|"cron sync 04:30 UTC"| S3[("S3 backup bucket (retained)")]
+  DLM["DLM snapshots 03:00 UTC"] -.->|"root EBS volume"| DB
+  SSM["SSM SecureString secrets.env"] -->|"opencode-secrets.service"| OC
+  TS["SSM SecureString tailscale-auth-key"] -.->|"direct read on apply"| E
 ```
 
-OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. See [Architecture](docs/architecture.md) for the stack layout and trust boundaries.
+OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. The stack resolves an existing public IPv4 subnet and creates no VPC, subnet, internet gateway, or NAT resources. It emits an Elastic IP, an encrypted 80 GiB gp3 root volume, a private retained S3 backup bucket, a DLM daily snapshot policy, SSH key pair, SSM Session Manager access, and SSM Parameter Store secrets. See [Architecture](docs/architecture.md) for the stack layout, IAM permissions, first-boot order, and trust boundaries.
 
 ## Exposure modes
 
@@ -26,28 +30,31 @@ Use **Tailscale Funnel** only when you need public access. It exposes fewer host
 
 **Caddy** is the default when you omit `exposure`. It is a supported fallback that serves public HTTPS on ports 80 and 443.
 
-| Mode                                           | Entry point              | Inbound TCP |
-| ---------------------------------------------- | ------------------------ | ----------- |
-| `exposure=tailscale`, `tailscaleAccess=serve`  | Tailscale Serve, tailnet | 22 only     |
-| `exposure=tailscale`, `tailscaleAccess=funnel` | Tailscale Funnel, public | 22 only     |
-| `exposure=caddy`, default                     | Caddy, public            | 22, 80, 443 |
+| Mode                                           | Entry point              | Inbound security-group TCP |
+| ---------------------------------------------- | ------------------------ | -------------------------- |
+| `exposure=tailscale`, `tailscaleAccess=serve`  | Tailscale Serve, tailnet | 22 only                    |
+| `exposure=tailscale`, `tailscaleAccess=funnel` | Tailscale Funnel, public | 22 only                    |
+| `exposure=caddy`, default                      | Caddy, public            | 22, 80, 443                |
+
+All modes open SSH 22 to IPv4 and allow IPv4 egress. IPv6 is not configured.
 
 ## Requirements
 
-- Node.js 24, pnpm 11, AWS CLI v2, and credentials for the target account.
+- Node.js 24, pnpm 11, AWS CLI v2, and credentials for the target account with EC2 network lookup permissions at synthesis time.
 - AWS CDK bootstrapped in the target account and region. `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION` select them. The region defaults to `eu-west-2`. See [before you deploy](docs/runbook.md#before-you-deploy).
+- An existing VPC subnet with an active IPv4 `0.0.0.0/0` route to an internet gateway. The subnet Availability Zone must offer the chosen `instanceType` (default `t3.medium`), and VPC Block Public Access must not block it. The stack does not create VPC resources. Without explicit `subnetId`, it uses the region default VPC, or the region's only VPC. See [existing network requirements](docs/runbook.md#existing-network-requirements).
 - A DNS zone for `hostname` in Caddy mode, or the Tailscale prerequisites below.
 
 ## Deploy Tailscale Serve
 
-In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:opencode-lightsail` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
+In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:bazook` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
 
-Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/opencode-lightsail/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
+Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/bazook/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
 
 ```bash
 chmod 0600 tailscale-auth.key
 aws ssm put-parameter \
-  --name /opencode-lightsail/<InstanceName>/tailscale-auth-key \
+  --name /bazook/<InstanceName>/tailscale-auth-key \
   --type SecureString --value file://tailscale-auth.key --region <region>
 
 pnpm install
@@ -57,13 +64,11 @@ pnpm deploy --profile <profile> \
 
 `tailscaleHostname` is a lowercase MagicDNS FQDN such as `box.tail1234.ts.net`. `tailscaleAccess` defaults to `serve`. Tailscale mode rejects `dnsMode=route53` and `tlsMode=http`.
 
-During deployment, a Tailscale-only trigger reads the SecureString and uploads the auth key and the rendered setup script to the private bucket. Bootstrap then runs the loader's `apply`. Fresh deployments need no manual S3 upload or SSH `apply`.
+First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CDK bootstrap asset at `/opt/opencode/bin/tailscale-setup.sh` and runs `apply`. The script reads the SecureString directly from Parameter Store with the instance role, enrolls the node with `tag:bazook`, verifies identity and certificates, and registers Serve. There is no deployment trigger, Lambda, bucket object, or script loader. A missing or invalid auth key fails first boot rather than stack deployment; the MOTD prints `Tailscale Serve not configured` with recovery steps. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for policy examples, verification, rotation, and cleanup.
 
-The loader at `/opt/opencode/bin/tailscale-setup.sh` downloads the setup script, verifies its SHA-256, and runs it. The setup script removes the bucket auth-key object only after enrollment succeeds and the node passes its identity checks. If setup does not complete, the MOTD prints `Tailscale Serve not configured` with recovery steps. See [Tailscale exposure](docs/runbook.md#tailscale-exposure) for trigger behavior, policy examples, verification, rotation, and cleanup.
+To rotate the auth key, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` on the instance. A single-use key is consumed on enrollment, so store a fresh key before reauth or instance replacement.
 
-If you change only the SecureString value, the trigger does not rerun. Overwrite the bucket auth-key object manually, or change a trigger input such as `tailscaleAuthKeyParameterName`, then redeploy and run `apply --reauth`. See the runbook for the rotation steps.
-
-Changing `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, or other configuration that renders user data updates `UserData` and `Networking.Ports` in place. CloudFormation keeps the instance, static IP, root disk, Workspace, local backups, and Tailscale node state. CloudFormation does not rerun cloud-init or bootstrap. The running instance keeps its old loader, bootstrap, and firewall or service state until you sync the newly rendered files and run the loader, or replace the instance. A fresh or replaced instance runs the new bootstrap automatically. See [existing-instance updates](docs/runbook.md#update-an-existing-instance-after-a-config-change).
+Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), and Elastic IP survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
 
 The standalone render command is available for offline inspection. Deployment does not need it.
 
@@ -74,7 +79,7 @@ CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
   > tailscale-setup.rendered.sh
 ```
 
-The loader rejects a stale or wrong-context script when the hash does not match. Open `OpenCodeUrl` from a granted tailnet device. Only TCP 22 should be open.
+Open `OpenCodeUrl` from a granted tailnet device. Only TCP 22 should be open.
 
 ## Deploy Tailscale Funnel
 
@@ -86,7 +91,7 @@ pnpm deploy --profile <profile> \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
 
-Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in the deploy command. The deployment trigger uploads the auth key and the Funnel setup script. Fresh deployments need no manual upload or SSH `apply`.
+Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tailscaleHttpsPort=8443` in the deploy command. The auth key is read directly from Parameter Store on first boot.
 
 ## Deploy Caddy
 
@@ -100,12 +105,32 @@ Point DNS at `PublicIp` with an `A` record. For Cloudflare, use DNS only. Caddy 
 
 ## First login
 
+The stack creates an ED25519 key pair named `<InstanceName>-key`. EC2 stores the private key in the SSM SecureString parameter `/ec2/keypair/<key-pair-id>`. Retrieve it with:
+
 ```bash
-ssh -i ~/.ssh/LightsailDefaultKey-<region>.pem ubuntu@<PublicIp>
+KEY_ID=$(aws ec2 describe-key-pairs --key-names <InstanceName>-key \
+  --region <region> --query 'KeyPairs[0].KeyPairId' --output text)
+aws ssm get-parameter --name "/ec2/keypair/$KEY_ID" --with-decryption \
+  --region <region> --query Parameter.Value --output text > <InstanceName>-key.pem
+chmod 400 <InstanceName>-key.pem
+ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
+```
+
+SSH is open on TCP 22 in both modes. You can also use SSM Session Manager without SSH:
+
+```bash
+aws ssm start-session --target <InstanceId> --region <region>
+```
+
+Read the generated password from the Secrets parameter or on the instance:
+
+```bash
+aws ssm get-parameter --name /bazook/<InstanceName>/secrets.env \
+  --with-decryption --region <region> --query Parameter.Value --output text
 sudo cat /opt/opencode/secrets.env
 ```
 
-Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`. The MOTD shows the URL, status, workspace, and pairing commands. In Tailscale mode, it shows recovery steps until Serve or Funnel is configured and verified.
+Open `OpenCodeUrl` and sign in with `OPENCODE_PASSWORD`. The MOTD shows the URL, status, workspace, and pairing commands. In Tailscale mode, it shows recovery steps until Serve or Funnel is configured and verified. See [access and secrets](docs/runbook.md#access-and-secrets) for provider-key updates, password changes, and SSM operations.
 
 ## Connect clients
 
@@ -125,7 +150,7 @@ sudo /opt/opencode/bin/update.sh
 sudo /opt/opencode/bin/update.sh 2.6.4
 ```
 
-Without an argument, the script installs the latest release. The update restarts only `opencode.service`. Caddy or Tailscale keeps proxying the loopback server.
+Without an argument, the script installs the latest release. The update restarts only `opencode.service`. Caddy or Tailscale keeps proxying the loopback server. Changing `opencodeVersion` in CDK context changes the rendered bootstrap and replaces the instance on the next deploy.
 
 ## Teardown
 
@@ -133,27 +158,30 @@ Without an argument, the script installs the latest release. The update restarts
 pnpm destroy --profile <profile>
 ```
 
-The stack retains the private bucket, which keeps billing until you delete it. See [teardown and redeploy](docs/runbook.md#teardown-and-redeploy) for bucket deletion and Tailscale cleanup.
+The stack retains the private S3 backup bucket, which keeps billing until you delete it. DLM snapshots, SecureString parameters, and Tailscale devices are also outside the stack lifecycle. See [teardown and redeploy](docs/runbook.md#teardown-and-redeploy) for cleanup, snapshot retention, secret deletion, and bucket deletion.
 
 ## Configuration
 
-Override defaults with `-c key=value`. Common keys are `exposure`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, the optional `tailscaleAuthKeyParameterName`, and `hostname`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation.
+Override defaults with `-c key=value`. Common keys are `exposure`, `instanceType`, `subnetId`, `hostname`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, and the optional `tailscaleAuthKeyParameterName`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation. Removed legacy keys `bundleId`, `blueprintId`, and `availabilityZone` are ignored.
 
 ## Cost breakdown
 
-Tailscale is billed separately.
+Tailscale is billed separately. Costs vary by region and usage; check [EC2 pricing](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), and [S3 pricing](https://aws.amazon.com/s3/pricing/).
 
-| Resource           | Default configuration                                           | USD / month |
-| ------------------ | --------------------------------------------------------------- | ----------- |
-| Lightsail instance | `medium_3_0`: 2 vCPU, 4 GB RAM, 80 GB SSD, 4 TB transfer        | $24         |
-| Lightsail bucket   | `small_1_0`: 5 GB storage, 25 GB transfer, private and retained | $1          |
-| Static IP          | One IPv4                                                        | $0          |
-| AutoSnapshots      | Daily snapshot with a 7-day window                              | ~$0         |
-| **Total**          |                                                                 | **$25+**    |
+| Resource          | Default configuration                   | Billing notes                                          |
+| ----------------- | --------------------------------------- | ------------------------------------------------------ |
+| EC2 instance      | `t3.medium`: 2 vCPU, 4 GiB RAM          | On-demand instance hours; changes with `instanceType`  |
+| Root EBS volume   | 80 GiB encrypted gp3                    | Per GiB-month plus provisioned performance             |
+| Elastic IP        | One IPv4, associated                    | Public IPv4 address charges apply; released on destroy |
+| S3 backup bucket  | Private retained bucket, `backups/*`    | Storage, requests, and lifecycle pruning               |
+| DLM EBS snapshots | Daily, `backupRetentionDays` default 30 | Incremental snapshot storage                           |
+| Tailscale         | Serve or Funnel                         | Separate Tailscale plan billing                        |
 
-See [Lightsail pricing](https://aws.amazon.com/lightsail/pricing/).
+Elastic IPs are released on destroy; retained S3 buckets and DLM snapshots keep billing until cleaned up manually.
 
 ## Documentation
 
 - [Runbook](docs/runbook.md)
 - [Architecture](docs/architecture.md)
+- [Glossary](GLOSSARY.md)
+- [ADR 0002: Bazook on EC2](docs/adr/0002-bazook-on-ec2.md)

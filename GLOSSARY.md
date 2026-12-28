@@ -2,101 +2,95 @@
 
 ## Instance
 
-The single Lightsail server that hosts this deployment. There is one Instance per environment. Its public entry point depends on the Exposure mode. Caddy, the default, uses TCP 80 and 443. Tailscale Serve and Funnel open only SSH TCP 22.
+The single Amazon EC2 instance that hosts this deployment. There is one Instance per environment. It runs Ubuntu 24.04 amd64 selected through the regional Canonical public SSM parameter, uses an instance type defaulting to `t3.medium` (see `instanceType`), and is placed by [VPC and subnet selection](#vpc-and-subnet-selection) in an existing public IPv4 subnet. The stack creates no VPC, subnet, internet gateway, or NAT resources.
+
+The Instance has an Elastic IP associated with it, an IPv4-only security group, an instance role with `AmazonSSMManagedInstanceCore` and least-privilege access to the Backup bucket prefix, Secrets parameter, asset object, and (in Tailscale mode only) the Tailscale auth key parameter, IMDSv2 required, and a single fixed 80 GiB encrypted gp3 root EBS volume with delete-on-termination. There is no separate data volume. The root volume carries the `project=bazook` and `managed-by=cdk` tags targeted by the [Snapshot policy](#snapshot-policy).
+
+CloudFormation returns once the Instance is running; bootstrap is asynchronous. Instance `UserData` is a tiny stub referencing the [Bootstrap asset](#bootstrap-asset). Any change to that stub, the rendered bootstrap asset, installed files, or rendered configuration changes the asset URI and replaces the Instance. Changes to the AMI, key pair, placement, or instance name also replace it. Replacement loses the root EBS disk, Workspace, local backups, and Tailscale node state. The retained [Backup bucket](#backup-bucket), the [Secrets parameter](#secrets-parameter) for the same `instanceName`, and the stack-managed Elastic IP survive replacement. Run a final backup, take a snapshot, and clean up the old Tailscale device before a replacing deploy.
 
 ## Exposure mode
 
-The `exposure` CDK context setting. It is `caddy` by default, or `tailscale`. It selects the public entry point, firewall ports, installed assets, MOTD, DNS rules, TLS rules, and whether stack outputs use the configured `hostname` or a Tailscale MagicDNS name.
+The `exposure` CDK context setting. It is `caddy` by default, or `tailscale`. It selects the public entry point, security-group ingress ports, installed assets, MOTD, DNS rules, TLS rules, and whether stack outputs use the configured `hostname` or a Tailscale MagicDNS name.
 
-Changing `exposure` updates the Instance `UserData` and `Networking.Ports` in place. CloudFormation does not replace the Instance or rerun bootstrap on that update. The rendered files, loader hash expectations, firewall state, and service state stay as they were until an operator syncs the newly rendered files and runs the loader, or replaces the Instance.
+With `exposure=caddy`, the security group opens inbound TCP 22, 80, and 443 to IPv4. With `exposure=tailscale`, it opens inbound TCP 22 only; public TCP 80 and 443 join no rule. Both modes open SSH 22 to `0.0.0.0/0` and allow all IPv4 egress; IPv6 is not configured. The [Instance](#instance) `UserData`, rendered bootstrap asset, and installed files depend on the exposure mode, so changing `exposure` replaces the Instance. Route 53 records are created only for `exposure=caddy` with `dnsMode=route53`. `tlsMode=http` is accepted only under `caddy`, and `tailscaleAccess=funnel` is rejected under `caddy`.
 
 ## Tailnet
 
-A Tailscale private network and its tailnet policy. The policy covers MagicDNS, HTTPS Certificates, `tagOwners`, ACLs, grants, and node attributes. Devices join with tagged auth keys. In Tailscale Serve mode, tailnet grants and ACLs control which devices can reach `tag:opencode-lightsail`. Funnel is public and ignores tailnet grants.
+A Tailscale private network and its tailnet policy. The policy covers MagicDNS, HTTPS Certificates, `tagOwners`, ACLs, grants, and node attributes. Devices join with tagged auth keys. The Bazook node tag is `tag:bazook`. In Tailscale Serve mode, tailnet grants and ACLs control which devices can reach `tag:bazook`. Funnel is public and ignores tailnet grants.
 
 ## Tailscale Serve
 
-The tailnet-only HTTPS proxy from Tailscale, used when `tailscaleAccess=serve`. This is the default under `exposure=tailscale`. The setup script registers `tailscale serve --https=<port> http://127.0.0.1:49374`. Serve requires MagicDNS, HTTPS Certificates, and the `tag:opencode-lightsail` tag.
+The tailnet-only HTTPS proxy from Tailscale, used when `tailscaleAccess=serve`. This is the default under `exposure=tailscale`. The setup script registers `tailscale serve --https=<port> http://127.0.0.1:49374`. Serve requires MagicDNS, HTTPS Certificates, and the `tag:bazook` tag.
 
 Only granted tailnet devices can reach the endpoint, and OpenCode authentication is still required. Serve does not pass Tailscale identity into OpenCode.
 
 ## Tailscale Funnel
 
-The public HTTPS exposure from Tailscale, used when `tailscaleAccess=funnel`. It registers the same loopback OpenCode target with `tailscale funnel --https=<port>`. Anyone with the URL can reach it through Tailscale public ingress over the Instance outbound Tailscale connection. Inbound Lightsail TCP remains 22 only.
+The public HTTPS exposure from Tailscale, used when `tailscaleAccess=funnel`. It registers the same loopback OpenCode target with `tailscale funnel --https=<port>`. Anyone with the URL can reach it through Tailscale public ingress over the Instance outbound Tailscale connection. The [Instance](#instance) security group still opens inbound TCP 22 only.
 
 Funnel requires MagicDNS, HTTPS Certificates, admin or network policy enablement, and the `funnel` node attribute. OpenCode authentication is the only protection. Tailscale advises against Funnel for sensitive data.
 
 ## Tailscale auth key parameter
 
-The operator-created Tailscale auth key. The key is tagged `tag:opencode-lightsail`, preauthorized, and non-ephemeral. Prefer a single-use key with a short expiry. Store the key in an operator-managed Parameter Store SecureString in the deployment account and region.
+The operator-managed Parameter Store SecureString holding the Tailscale auth key. The key is tagged `tag:bazook`, preauthorized, and non-ephemeral. Prefer a single-use key with a short expiry. The parameter name is public configuration. The default is `/bazook/<InstanceName>/tailscale-auth-key`, overridden with the optional `tailscaleAuthKeyParameterName` CDK context key, validated as a Parameter Store name or path. The secret value is never accepted through CDK context, the template, user data, bootstrap asset, environment, outputs, MOTD, or logs.
 
-The parameter name is public configuration. The default is `/opencode-lightsail/<InstanceName>/tailscale-auth-key`. Override it with the optional `tailscaleAuthKeyParameterName` CDK context key, which is validated as a Parameter Store name or path.
+The Instance role has `ssm:GetParameter` on the exact parameter ARN only when `exposure=tailscale`. The rendered `tailscale-setup.sh` reads the parameter directly with decryption when it needs to enroll: on first boot when `BackendState` is not `Running`, or when invoked with `apply --reauth`. A `Running` node without `--reauth` skips the parameter and fetches no key. The script stages the key in a root-only temporary directory under `/run/opencode-tailscale.*`, checks for missing, empty, non-SecureString, access-denied, and KMS failures with actionable messages, strips CR/LF, passes the key to `tailscale up --auth-key=file:<path>`, and shreds temporary files on exit. It never logs the key and never writes, updates, or deletes the Parameter Store value. There is no auth-key bucket object, no Tailscale setup script object, no deployment trigger, no Lambda, and no custom resource.
 
-The secret value is never accepted through CDK context, the template, user data, environment, or the handler asset and config. It is never logged. The Tailscale deployment trigger reads the parameter with decryption during deployment. Changing only the parameter value does not change the synthesized trigger fingerprint, so the trigger does not rerun.
-
-## Auth key object
-
-The temporary Tailscale auth key copy in the private Backup bucket. The object key is `tailscale/<InstanceName>/auth-key`, or `s3://<BucketName>/tailscale/<InstanceName>/auth-key` in full.
-
-The Tailscale deployment trigger uploads it from the Tailscale auth key parameter during deployment, before the Tailscale setup script object. If the SecureString is missing or unreadable, deployment fails with an actionable message naming the parameter.
-
-The downloaded `tailscale-setup.sh` reads the object only when enrollment or `--reauth` is needed. It writes to root-only temporary files and shreds them on exit. The key never enters CDK context, the template, user data, outputs, MOTD, `secrets.env`, or backups.
-
-`tailscale-setup.sh` removes the bucket object only after enrollment succeeds and the node is verified Running with the expected identity, tag, hostname, and DNS. It leaves the object in place on failure. It never touches Parameter Store and never deletes the setup script object. Deleting the object does not deauthorize the enrolled device.
-
-Rotate the key with `apply --reauth` and revoke the old key in the Tailscale admin console. Fresh deployments need no manual bucket upload.
-
-## Tailscale setup script object
-
-The full rendered `tailscale-setup.sh` in the private Backup bucket. The object key is `tailscale/<InstanceName>/tailscale-setup.sh`, or `s3://<BucketName>/tailscale/<InstanceName>/tailscale-setup.sh` in full.
-
-The stack renders the script at synthesis time. After the private Backup bucket exists, the Tailscale deployment trigger reads the auth-key parameter, creates an ephemeral Lightsail bucket access key with explicit S3 credentials, uploads the auth key object first, then uploads the exact setup script object. It always deletes the ephemeral key in `finally`. Credential failure, upload failure, or post-upload cleanup failure fails the deployment. No `s3:PutObject` role permission, bucket policy, or logged secret is used.
-
-The trigger reruns when the handler, rendered script, public configuration, auth key parameter name, or rendered UserData changes. Changing only the Parameter Store value does not rerun it. The next actual trigger reads the latest value. The standalone `pnpm render:tailscale-setup` command remains available for offline inspection. Operators no longer render or upload this object manually.
-
-User data installs only a small root-owned loader at `/opt/opencode/bin/tailscale-setup.sh`. On every `apply`, `remove`, and `status` invocation, the loader downloads the object into a root-only temporary directory, verifies its SHA-256 against the deployment, passes arguments through, and deletes the temporary copy. The loader never caches the script. The script contains only public deployment configuration, with no secrets.
-
-The loader retries a missing object with HTTP 404 for about five minutes, with 20 attempts at 15-second intervals, while deployment primes it. It then fails with render and upload instructions. A stale or wrong-context object fails on hash mismatch. Neither the trigger nor the setup script deletes the setup script object.
-
-## Tailscale deployment trigger
-
-The Tailscale-only CDK trigger that runs after the Backup bucket exists. It contains a Lambda handler, an IAM role, and a CDK trigger custom resource. The Lambda and trigger timeouts are 120 seconds.
-
-The trigger reads the operator-managed SecureString auth key parameter with decryption first. A missing or unreadable parameter fails fast before the trigger creates any bucket credential. The trigger creates an ephemeral Lightsail bucket access key, uploads the Auth key object first with that key's explicit S3 credentials, uploads the rendered Tailscale setup script object second, and always attempts to delete the ephemeral key in `finally`.
-
-Both S3 uploads share bounded exponential backoff with small jitter and about 42 seconds of total retry budget. Retry covers new-key `InvalidAccessKeyId` propagation and safe transient network and 5xx errors. The trigger reuses the same key and fails immediately on non-retryable errors such as `AccessDenied`, `SignatureDoesNotMatch`, `NoSuchBucket`, and `PermanentRedirect`.
-
-Lightsail buckets do not support IAM-role or bucket-policy object writes. The role therefore has `ssm:GetParameter` only on the configured parameter ARN and `lightsail:CreateBucketAccessKey` and `lightsail:DeleteBucketAccessKey` only on the exact bucket ARN. CloudFormation resolves that ARN from `BucketArn`. It ends in a bucket UUID, not the bucket name. The role has no `s3:PutObject` permission and there is no bucket policy.
-
-If cleanup fails after a successful upload, deployment fails with a manual delete command because Lightsail buckets allow at most two access keys. If cleanup fails after an upload failure, the upload error is preserved and cleanup is logged. The trigger never logs or returns the secret access key. It logs only safe metadata such as the bucket name and access key ID.
-
-The trigger has no `kms:Decrypt` statement, and the stack creates no customer-managed KMS key resource. The default AWS-managed `aws/ssm` key handles SecureString decryption through `GetParameter` for IAM principals in the account.
-
-The packaged Node.js 26 Lambda asset contains only plain ESM JavaScript and JSON. It has generated `handler.mjs`, with types stripped at synthesis from the checked-in erasable TypeScript handler source, the checked-in ESM entry wrapper copied as `index.mjs`, and generated `config.json`. The asset has no `.ts` files. The wrapper reads sibling `config.json`, resolves the runtime `@aws-sdk/client-s3`, `@aws-sdk/client-ssm`, and `@aws-sdk/client-lightsail` modules from runtime `NODE_PATH` with `createRequire`, and imports `./handler.mjs`. `strip` mode fails synthesis fast on non-erasable TypeScript.
-
-The generated `config.json` holds a fingerprint of the rendered setup script, rendered user data, and resolved config, including the public parameter name. Handler, setup script, public config, parameter name, or rendered UserData changes produce a new asset hash and version and rerun the upload. Each run uploads the current Parameter Store value and matching script. Changing only the Parameter Store value does not rerun the trigger. Caddy deployments synthesize no trigger, Lambda, IAM role, SSM resource, KMS resource, or custom resource.
-
-On failure, the trigger fails the stack deployment with an actionable message. The message names the missing or unreadable parameter or the access key cleanup step. The trigger logs no key material or ephemeral secret access key. Fresh Tailscale deployments no longer need a manual bucket upload or SSH apply step.
+A missing or invalid parameter does not fail stack deployment because deployment does not read the secret. It fails first-boot `apply` instead; the MOTD shows recovery instructions and no OpenCode URL until setup succeeds. The default AWS-managed `aws/ssm` key handles decryption; the stack creates no customer-managed KMS key and no `kms:Decrypt` policy statement. To rotate, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth`. A single-use key is consumed on enrollment, so store a fresh key before a later `apply --reauth` or before replacing the Instance. Deleting the parameter or rotating the key does not deauthorize a running device; delete the device in the Tailscale admin console for that. No OAuth client enrollment, Headscale, or custom login server is supported.
 
 ## Serve ownership state
 
 The root-owned file `/opt/opencode/tailscale-serve.state`, with mode `0600`. It records the one Serve or Funnel handler owned by this deployment. The record holds version, hostname, hostport, port, access, and target `http://127.0.0.1:49374`.
 
-`apply` writes the file only after verification. `remove` deletes it after turning off only that owned handler. The scripts never use `serve reset`, `funnel reset`, or `--reset`.
+`apply` writes the file atomically only after live Serve or Funnel verification succeeds. `remove` deletes it after turning off only that owned handler and confirming the handler disappeared. The scripts never use `serve reset`, `funnel reset`, or `--reset`. Malformed, foreign, or mismatched state makes `apply` and `remove` refuse without mutation.
 
 ## Backup bucket
 
-A private Lightsail bucket in the `OpenCodeLightsail` stack. It stores `secrets.env`, database backups, and config archives. It also holds the deployment-uploaded Auth key object at `tailscale/<InstanceName>/auth-key`, which is removed after verified enrollment, and the deployment-uploaded Tailscale setup script object at `tailscale/<InstanceName>/tailscale-setup.sh`, which is never automatically deleted.
+A private, retained Amazon S3 bucket in the `Bazook` stack. Its default name is `bazook-<account>`, independent of `instanceName`, and can be overridden with `bucketName`. It stores only OpenCode backup artifacts under `backups/`: SQLite copies `opencode-db-<UTC stamp>.db` and non-secret config archives `opencode-config-<UTC stamp>.tar.gz`. It does not store `secrets.env` or any Tailscale object.
 
-The stack retains the bucket when the stack is deleted. Deploying with an existing bucket requires importing it into the stack. Replacing the Instance requires regranting bucket access manually.
+The bucket has Block Public Access fully enabled, SSE-S3 encryption, versioning off, enforced SSL, and `DeletionPolicy: Retain` with `UpdateReplacePolicy: Retain`. It is independent of the disposable Instance and survives stack deletion and replacement. The Instance role has `s3:ListBucket` with an `s3:prefix` condition for `backups/*` and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` only on `arn:aws:s3:::<BucketName>/backups/*`. Redeploying over a retained or pre-existing bucket requires importing it into the stack first. The Workspace is not backed up.
+
+## Secrets parameter
+
+The single operator-visible Parameter Store SecureString holding the per-instance env file, with default and derived name `/bazook/<InstanceName>/secrets.env`. The value is the full `secrets.env` text: `OPENCODE_PASSWORD=` plus optional provider credentials such as API keys. No secret value is accepted through CDK context, the template, user data, the bootstrap asset, or the Backup bucket. The stack creates no SSM parameter resource and no customer-managed KMS key; SecureString encryption uses the default AWS-managed `aws/ssm` key.
+
+The Instance role has `ssm:GetParameter` and `ssm:PutParameter` on the exact parameter ARN. `opencode-secrets.service` runs `fetch-secrets.sh` as root. On first boot, if the parameter is missing (`ParameterNotFound`), the script generates `OPENCODE_PASSWORD=$(openssl rand -hex 32)`, writes a root-only mode `0600` file, and calls `aws ssm put-parameter --type SecureString` without overwrite. If the parameter already exists, including after a concurrent create race, it reads it with decryption and writes the value to root-only `/opt/opencode/secrets.env` mode `0600`. Access-denied errors retry for up to 40 attempts at 15-second intervals while IAM propagates. Values are never logged.
+
+Reboots and replacement Instances with the same `instanceName` reuse the same password and provider credentials. Changing `instanceName` derives a different parameter name and a fresh password. To add or change provider keys, update the SecureString with `aws ssm put-parameter --overwrite --type SecureString` and restart `opencode-secrets.service` to refresh `/opt/opencode/secrets.env`; restart `opencode.service` to load the updated environment. To preserve an existing password in a fresh deployment, create the parameter before first boot with the desired env file.
+
+## Bootstrap asset
+
+The CDK `s3_assets.Asset` that carries the full rendered bootstrap script. `renderBootstrap` selects `bootstrap.sh` (Caddy) or `bootstrap-tailscale.sh` (Tailscale), inlines `opencode-common.sh`, injects the exposure-filtered installed files as heredocs, substitutes public config and deployment tokens, and rejects unresolved tokens. The rendered script contains only public configuration and no secrets. It is staged in a temporary directory and uploaded to the CDK bootstrap asset bucket by CDK asset publishing, outside the Backup bucket.
+
+EC2 `UserData` is a tiny stub carrying only the asset bucket, key, optional SHA-256, region, and public hostname. The stub logs to `/var/log/opencode-user-data.log`, ensures the SSM agent is installed and enabled early, ensures an AWS CLI is available to download the asset, downloads it with the Instance role's scoped asset read grant, verifies SHA-256, writes `/usr/local/sbin/opencode-bootstrap.sh` mode `0700`, and executes it. The bootstrap logs to `/var/log/opencode-bootstrap.log`. In Tailscale mode the rendered full `tailscale-setup.sh` is installed by the bootstrap at `/opt/opencode/bin/tailscale-setup.sh` mode `0750`; it is not a loader and fetches no script object from a bucket. `pnpm render:tailscale-setup` remains available for offline inspection.
+
+Because the asset URI is in `UserData` and the Instance sets `userDataCausesReplacement: true`, any change to rendered config, installed assets, or bootstrap content produces a new asset URI and replaces the Instance. There is no in-place sync path and no loader hash mechanism. There is no WaitCondition or `cfn-signal`; deploy returns while bootstrap continues asynchronously. Inspect failures in `/var/log/opencode-user-data.log`, `/var/log/opencode-bootstrap.log`, the MOTD, or through SSM Session Manager.
+
+## SSH key pair
+
+The stack-created EC2 key pair named `<InstanceName>-key` with type ED25519 and format PEM. There are no SSH context keys and no imported key support. The template contains only the public key material. EC2 stores the private key material in the service-managed Parameter Store SecureString parameter at `/ec2/keypair/<key-pair-id>`, exposed by CDK as `keyPair.privateKey`. Retrieve the key pair ID from `aws ec2 describe-key-pairs --key-names <InstanceName>-key`, then read `/ec2/keypair/<key-pair-id>` with `aws ssm get-parameter --with-decryption`.
+
+The security group opens TCP 22 to IPv4 in both exposure modes; the key pair is required for SSH. The Instance also has `AmazonSSMManagedInstanceCore`, and the user-data stub ensures the SSM agent is enabled early, so SSM Session Manager is available without SSH or a bastion. IMDSv2 is required. The key pair is a stack resource; save the private key if you need SSH after destroying the stack.
+
+## Snapshot policy
+
+The DLM EBS snapshot lifecycle policy in the `Bazook` stack. It uses `EBS_SNAPSHOT_MANAGEMENT` targeting `VOLUME` resources tagged with `project=bazook` and `managed-by=cdk`, matching the root EBS volume tags propagated from the Instance. Its schedule runs daily at 03:00 UTC with `copyTags` and retains snapshots for `backupRetentionDays` days (1 to 3650, default 30). It uses a dedicated DLM service role trusted by `dlm.amazonaws.com` with least-privilege EC2 snapshot, tag, describe, and delete actions.
+
+The snapshot runs before the nightly S3 backup at 04:30 UTC. Both recovery layers are independent. DLM snapshots capture the whole root disk, including local backups and Tailscale node state; the S3 backup captures OpenCode SQLite state and non-secret config. Snapshots cost storage and are not exported. Destroying the stack removes the policy and stops new scheduled snapshots; existing snapshots are not deleted by stack destroy and need manual cleanup or another retention policy.
+
+## VPC and subnet selection
+
+The synth-time resolver that selects an existing network for the Instance without creating any VPC resources. It uses the AWS SDK EC2 client and requires AWS credentials at synthesis time. Selection order: explicit `subnetId` context, then the region default VPC, then the region's only VPC. Zero VPCs, multiple VPCs without a default when no `subnetId` is given, or no usable subnet fail with a clear error.
+
+A candidate subnet must exist, be available, have an active IPv4 `0.0.0.0/0` route to an internet gateway (`igw-`), not a NAT, transit gateway, or instance route; its Availability Zone must offer the configured `instanceType`; and VPC Block Public Access must not block it, requiring an active `allow-bidirectional` exclusion for the subnet or VPC when block mode is on. It returns the VPC ID, subnet ID, and Availability Zone for imported VPC attributes. Everything is IPv4-only; IPv6 is not configured.
 
 ## OpenCode server
 
-The long-running OpenCode process on the Instance. It owns sessions, configuration, provider credentials, and tool execution. It always binds to `127.0.0.1:49374`. Caddy or Tailscale Serve or Funnel reaches it over loopback.
+The long-running OpenCode process on the Instance. It owns sessions, configuration, provider credentials, and tool execution. It always binds to `127.0.0.1:49374`. Caddy or Tailscale Serve or Funnel reaches it over loopback. It runs as the `ubuntu` user under `opencode.service`, supervised by systemd, with provider credentials loaded from root-owned `/opt/opencode/secrets.env`.
 
 ## Workspace
 
-The persistent directory on the Instance where repositories are cloned and agents run. Its canonical backup is the upstream git remotes. The stack does not back up the Workspace.
+The persistent directory on the Instance where repositories are cloned and agents run: `/home/ubuntu/workspace`, owned by `ubuntu`. Its canonical backup is the upstream git remotes. The stack does not back up the Workspace, and it does not survive Instance replacement.
 
 ## Client
 
@@ -104,4 +98,4 @@ A local TUI or web browser connecting to the OpenCode server. Clients do not own
 
 ## Provider credential
 
-An API key or OAuth token used by the OpenCode server to call a model provider.
+An API key or OAuth token used by the OpenCode server to call a model provider. Env-style provider credentials belong in the [Secrets parameter](#secrets-parameter) and are written to root-only `/opt/opencode/secrets.env`. They never belong in CDK context, the template, user data, the bootstrap asset, the Backup bucket, or logs. OpenCode-managed provider credentials may also live in the OpenCode database and are treated as secrets in S3 backups.

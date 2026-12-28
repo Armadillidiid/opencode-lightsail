@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["**/*.test.ts"],
-    exclude: ["node_modules", "cdk.out"],
+    exclude: ["**/node_modules/**", "**/cdk.out/**"],
     testTimeout: 120_000,
   },
 });

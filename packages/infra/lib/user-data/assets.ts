@@ -9,6 +9,6 @@ const assetsDir = join(
   "assets",
 );
 
-/** Reads a static asset from repo assets/ relative to this module, never cwd. */
+/** Reads a static asset from package assets/ relative to this module, never cwd. */
 export const readAsset = (asset: string): string =>
   readFileSync(join(assetsDir, asset), "utf8");

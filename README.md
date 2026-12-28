@@ -22,6 +22,27 @@ flowchart LR
 
 OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. The stack resolves an existing public IPv4 subnet and creates no VPC, subnet, internet gateway, or NAT resources. It emits an Elastic IP, an encrypted 80 GiB gp3 root volume, a private retained S3 backup bucket, a DLM daily snapshot policy, SSH key pair, SSM Session Manager access, and SSM Parameter Store secrets. See [Architecture](docs/architecture.md) for the stack layout, IAM permissions, first-boot order, and trust boundaries.
 
+## Repository layout
+
+This repository is a pnpm workspace with the root package `opencode-bazook` as orchestrator. Workspace-wide commands run from the repo root (`pnpm install`, `pnpm lint`, `pnpm lint:fix`, `pnpm format`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`).
+
+```text
+apps/
+  web/        @opencode-bazook/web (private app package)
+  server/     @opencode-bazook/server (private app package)
+packages/
+  infra/      @opencode-bazook/infra (CDK app, deployment assets, offline render script)
+  */          reserved for future shared packages
+```
+
+Run CDK commands through the infrastructure package:
+
+```bash
+pnpm --filter @opencode-bazook/infra run <script>
+```
+
+The package scripts are `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`. CDK files such as `cdk.context.json` and `cdk.out` live under `packages/infra/`.
+
 ## Exposure modes
 
 **Tailscale Serve is the recommended mode.** It keeps OpenCode on your tailnet and opens no public port 80 or 443. Inbound TCP is SSH 22 only. Access requires a tailnet grant or ACL, plus OpenCode authentication.
@@ -58,7 +79,7 @@ aws ssm put-parameter \
   --type SecureString --value file://tailscale-auth.key --region <region>
 
 pnpm install
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net
 ```
 
@@ -74,7 +95,7 @@ The standalone render command is available for offline inspection. Deployment do
 
 ```bash
 CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
-  pnpm render:tailscale-setup \
+  pnpm --filter @opencode-bazook/infra run render:tailscale-setup \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   > tailscale-setup.rendered.sh
 ```
@@ -86,7 +107,7 @@ Open `OpenCodeUrl` from a granted tailnet device. Only TCP 22 should be open.
 **Funnel is public.** Anyone with the URL can reach OpenCode, and tailnet grants do not protect it. Funnel requires the `funnel` node attribute and admin enablement. It supports ports `443`, `8443`, and `10000`.
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
@@ -98,7 +119,7 @@ Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tai
 Omit `exposure` to use Caddy, the default.
 
 ```bash
-pnpm deploy --profile <profile> -c hostname=<your-domain>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c hostname=<your-domain>
 ```
 
 Point DNS at `PublicIp` with an `A` record. For Cloudflare, use DNS only. Caddy obtains HTTPS certificates after DNS resolves. Use `dnsMode=route53` with `hostedZoneId` to create the record in Route 53. Use `tlsMode=http` only for plain HTTP testing. See [DNS and TLS modes](docs/runbook.md#dns-and-tls-modes-caddy-exposure-only).
@@ -155,7 +176,7 @@ Without an argument, the script installs the latest release. The update restarts
 ## Teardown
 
 ```bash
-pnpm destroy --profile <profile>
+pnpm --filter @opencode-bazook/infra run destroy --profile <profile>
 ```
 
 The stack retains the private S3 backup bucket, which keeps billing until you delete it. DLM snapshots, SecureString parameters, and Tailscale devices are also outside the stack lifecycle. See [teardown and redeploy](docs/runbook.md#teardown-and-redeploy) for cleanup, snapshot retention, secret deletion, and bucket deletion.

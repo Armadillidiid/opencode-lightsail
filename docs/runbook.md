@@ -2,12 +2,18 @@
 
 Use this runbook to deploy, inspect, back up, restore, update, replace, and destroy a OpenCodeBazook deployment. Run commands on the instance through SSH or SSM Session Manager unless a step says otherwise. Replace placeholders such as `<PublicIp>`, `<InstanceName>`, `<BucketName>`, `<region>`, and `<profile>` with your actual values. The default region is `eu-west-2`.
 
+## Repository and command layout
+
+The repository root is a pnpm workspace orchestrator (`opencode-bazook`). Workspace-wide commands run from the root: `pnpm install`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`. The CDK app lives in `packages/infra` (`@opencode-bazook/infra`), with `apps/web` (`@opencode-bazook/web`) and `apps/server` (`@opencode-bazook/server`) as private packages and `packages/*` ready for future shared packages.
+
+Run CDK commands through the package filter: `pnpm --filter @opencode-bazook/infra run <script>` for `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live under `packages/infra/`.
+
 ## Before you deploy
 
 - Use Node.js 24 and pnpm 11.
 - Install AWS CLI v2 with credentials/profile access to the target account.
 - Set `CDK_DEFAULT_ACCOUNT` to the target account ID. `CDK_DEFAULT_REGION` is optional and defaults to `eu-west-2`.
-- Bootstrap CDK in that account and region: `pnpm cdk bootstrap aws://$CDK_DEFAULT_ACCOUNT/${CDK_DEFAULT_REGION:-eu-west-2}`.
+- Bootstrap CDK in that account and region: `pnpm --filter @opencode-bazook/infra run cdk bootstrap aws://$CDK_DEFAULT_ACCOUNT/${CDK_DEFAULT_REGION:-eu-west-2}`.
 - Have an existing VPC and public subnet that satisfy [existing network requirements](#existing-network-requirements). The stack creates no VPC resources.
 - Synthesize/deploy with credentials that can run the EC2 network resolver describes and read the Canonical Ubuntu AMI SSM parameter when it is not cached. The resolver runs in the synthesis process.
 - For the default `exposure=caddy` mode, prepare a DNS zone for `hostname`. Use any provider in manual mode or a Route 53 hosted zone ID for `dnsMode=route53`.
@@ -105,17 +111,17 @@ pnpm format:check
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm synth --profile <profile>
-pnpm diff --profile <profile>
-pnpm deploy --profile <profile>
+pnpm --filter @opencode-bazook/infra run synth --profile <profile>
+pnpm --filter @opencode-bazook/infra run diff --profile <profile>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile>
 ```
 
-`pnpm synth` and `pnpm diff` also perform the network resolver lookup and may fetch the Canonical AMI context value on first use. Deploy automatically synthesizes with the same config.
+`pnpm --filter @opencode-bazook/infra run synth` and `pnpm --filter @opencode-bazook/infra run diff` also perform the network resolver lookup and may fetch the Canonical AMI context value on first use. Deploy automatically synthesizes with the same config.
 
 Deploy with a hostname override, explicit subnet/type, and optional instance name:
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c hostname=<your-domain> \
   -c subnetId=subnet-0123456789abcdef0 \
   -c instanceType=t3.medium \
@@ -125,20 +131,20 @@ pnpm deploy --profile <profile> \
 Deploy without a domain over plain HTTP for temporary testing or trusted networks:
 
 ```bash
-pnpm deploy --profile <profile> -c tlsMode=http
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c tlsMode=http
 ```
 
 Deploy with Route 53 managing the A record in an existing hosted zone:
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c dnsMode=route53 -c hostedZoneId=Z1234567890ABC
 ```
 
 Override the Route 53 record name with a bare FQDN:
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c dnsMode=route53 -c hostedZoneId=Z1234567890ABC \
   -c hostname=opencode.example.com -c recordName=opencode.example.com
 ```
@@ -149,7 +155,7 @@ Deploy Tailscale Serve or Funnel as shown in [Tailscale exposure](#tailscale-exp
 
 ### AMI context cache refresh
 
-The stack uses `MachineImage.fromSsmParameter` for the Canonical Ubuntu 24.04 amd64 parameter with `cachedInContext: true`. The first synthesis without a cached value queries SSM and writes a context entry to `cdk.context.json` under a key like:
+The stack uses `MachineImage.fromSsmParameter` for the Canonical Ubuntu 24.04 amd64 parameter with `cachedInContext: true`. The first synthesis without a cached value queries SSM and writes a context entry to `packages/infra/cdk.context.json` under a key like:
 
 ```text
 ssm:account=<account>:parameterName=/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id:region=<region>
@@ -160,24 +166,24 @@ Until that entry exists, synthesis needs `ssm:GetParameter` permission on the pu
 To pick up a newer Canonical AMI:
 
 1. Snapshot and run a final S3 backup first. An AMI change replaces the EC2 instance and loses the root disk, Workspace, local backups, and Tailscale node state.
-2. Delete the `ssm:...parameterName=/aws/service/canonical/...` entry from `cdk.context.json` (or remove `cdk.context.json`), run `pnpm synth --profile <profile>` or `pnpm diff --profile <profile>` with SSM permissions to refresh it, then deploy.
+2. Delete the `ssm:...parameterName=/aws/service/canonical/...` entry from `packages/infra/cdk.context.json` (or remove `packages/infra/cdk.context.json`), run `pnpm --filter @opencode-bazook/infra run synth --profile <profile>` or `pnpm --filter @opencode-bazook/infra run diff --profile <profile>` with SSM permissions to refresh it, then deploy.
 3. Confirm `ImageId` changed before applying. Clean up the old Tailscale device and refresh a consumed single-use Tailscale auth key as needed in [Update, replace, and reinstall](#update-replace-and-reinstall).
 
 ### Existing backup bucket and import
 
-A fresh `pnpm deploy` creates the private retained S3 bucket in the single `OpenCodeBazook` stack with the configured `bucketName` (default `opencode-bazook-<account>`). The bucket uses Block Public Access all on, SSE-S3, versioning off, enforced SSL, and retain policies. The instance role is granted scoped access to `backups/*` by the stack's inline IAM policy; there is no bucket access propagation retry or manual grant step.
+A fresh `pnpm --filter @opencode-bazook/infra run deploy` creates the private retained S3 bucket in the single `OpenCodeBazook` stack with the configured `bucketName` (default `opencode-bazook-<account>`). The bucket uses Block Public Access all on, SSE-S3, versioning off, enforced SSL, and retain policies. The instance role is granted scoped access to `backups/*` by the stack's inline IAM policy; there is no bucket access propagation retry or manual grant step.
 
 If an S3 bucket with that name already exists from an earlier deployment or another owner and you want to keep its backups, import it into the new stack before deploying:
 
 ```bash
-pnpm cdk deploy --import-existing-resources --profile <profile>
+pnpm --filter @opencode-bazook/infra run cdk deploy --import-existing-resources --profile <profile>
 ```
 
-Use `pnpm cdk import --profile <profile>` instead only when the `OpenCodeBazook` stack already exists and you are adopting the bucket into it. The bucket name must match `bucketName`. Import does not validate property values; follow with a deploy and drift check:
+Use `pnpm --filter @opencode-bazook/infra run cdk import --profile <profile>` instead only when the `OpenCodeBazook` stack already exists and you are adopting the bucket into it. The bucket name must match `bucketName`. Import does not validate property values; follow with a deploy and drift check:
 
 ```bash
-pnpm deploy --profile <profile>
-pnpm diff --profile <profile>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile>
+pnpm --filter @opencode-bazook/infra run diff --profile <profile>
 aws s3api get-bucket-versioning --bucket <BucketName> --region <region>
 aws s3api get-bucket-encryption --bucket <BucketName> --region <region>
 aws s3api get-public-access-block --bucket <BucketName> --region <region>
@@ -369,14 +375,14 @@ Adjust the grant source, destination port, and `nodeAttrs` for your policy. The 
 Serve is the default Tailscale access mode and the non-public option. Deploy with:
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=box.tail1234.ts.net
 ```
 
 Explicit Funnel on a non-default port:
 
 ```bash
-pnpm deploy --profile <profile> \
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=box.tail1234.ts.net \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
@@ -385,11 +391,11 @@ Tailscale mode requires `dnsMode=manual` (default) and rejects `dnsMode=route53`
 
 There is no Tailscale deployment trigger, Lambda, custom resource, bucket auth-key object, bucket setup-script object, or loader. The full rendered `tailscale-setup.sh` is part of the CDK bootstrap asset and installed at `/opt/opencode/bin/tailscale-setup.sh` mode `0750` during first boot. `bootstrap-tailscale.sh` enables OpenCode and cron, then runs `tailscale-setup.sh apply`. The setup script reads the auth key directly from Parameter Store using the instance role's scoped `ssm:GetParameter` when enrollment or `--reauth` is needed.
 
-The standalone `pnpm render:tailscale-setup` command remains available for offline inspection of the rendered script (for example, to review config before deploy):
+The standalone `pnpm --filter @opencode-bazook/infra run render:tailscale-setup` command remains available for offline inspection of the rendered script (for example, to review config before deploy):
 
 ```bash
 CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
-  pnpm render:tailscale-setup \
+  pnpm --filter @opencode-bazook/infra run render:tailscale-setup \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   > tailscale-setup.rendered.sh
 ```
@@ -549,371 +555,3 @@ ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
 sudo systemctl status caddy --no-pager
 sudo journalctl -u caddy -b --no-pager
 ```
-
-`curl -I http://<Hostname>` should redirect to HTTPS; `curl -I https://<Hostname>` should return a valid certificate response. For `tlsMode=http`, use `http://<PublicIp>` instead. Live acceptance of HTTPS, web login, pairing, and TUI connections requires a deployed instance and DNS pointing at the Elastic IP. Local `pnpm test` and synthesis verify templates and configuration only.
-
-## Connect and inspect
-
-### Login MOTD
-
-An interactive SSH login prints the MOTD. With the default Caddy exposure, it shows the OpenCode URL, `OPENCODE_PASSWORD`, `opencode.service` and `caddy.service` status, workspace path, and pairing/TUI commands. With `exposure=tailscale`, it shows `opencode.service` and `tailscaled.service` status. Before Serve or Funnel is configured and verified, it prints `Tailscale Serve not configured` with recovery instructions instead of a dead URL, including the node tag, SecureString put-parameter example, and `tailscale-setup.sh apply` command. Once configured, it prints the exact Tailscale URL (including `:port` when not 443), pairing/TUI commands, and a Funnel public warning only while a live Funnel handler is active. Non-interactive commands such as `scp` and `ssh host command` still run the MOTD script as root; PAM does not display its text.
-
-### GitHub CLI, Docker, and Git identity
-
-Bootstrap installs GitHub CLI (`gh`) and Docker Engine with the Compose plugin. Docker runs as a system service and `ubuntu` is in the `docker` group. Open a fresh SSH session after group changes before running `docker` commands. Authenticate GitHub CLI as `ubuntu` when needed:
-
-```bash
-gh auth login
-gh auth setup-git
-```
-
-Bootstrap does not configure a Git commit identity. Set `ubuntu`'s name and email so commits match the linked GitHub account. Otherwise git derives an unattributed address such as `ubuntu@<hostname>`, which can block providers such as Vercel:
-
-```bash
-git config --global user.name "<your-name>"
-git config --global user.email "<github-email>"
-```
-
-### Check server health
-
-```bash
-sudo bash -c 'set -a; . /opt/opencode/secrets.env; set +a; curl -fsS -u "opencode:${OPENCODE_PASSWORD}" http://127.0.0.1:49374/api/info'
-```
-
-A healthy server returns HTTP 200 with JSON server info. Unauthenticated requests are rejected. The loopback check works in both Caddy and Tailscale exposure modes.
-
-### Sign in from a browser
-
-Open `OpenCodeUrl` or the URL printed by the MOTD. Sign in with `OPENCODE_PASSWORD` from the Secrets parameter or `sudo cat /opt/opencode/secrets.env` on the instance. In Caddy mode the URL is `https://<Hostname>`, or `http://<PublicIp>` with `tlsMode=http`. In Tailscale mode use `https://<tailscaleHostname>`, with `:<tailscaleHttpsPort>` when the port is not 443, only after Serve or Funnel is configured and verified. No pairing is required for password login.
-
-### Create a pairing link
-
-SSH to the instance as `ubuntu` (or use SSM) and run `opencode pair` against the configured URL:
-
-```bash
-opencode pair --url https://<Hostname>
-```
-
-For Tailscale, use the exact URL from the MOTD or `OpenCodeUrl`, for example `https://box.tail1234.ts.net` or `https://box.tail1234.ts.net:8443`, after Serve/Funnel registration. `opencode pair` uses the running managed service registration to mint a one-time link or QR code pointing at that URL. Links are single-use and expire after a few minutes. Open the link or scan the QR code to receive a signed-in session. Paired sessions persist across reconnects until you change the server password. Changing the password revokes all paired sessions. In Caddy mode the URL is served by Caddy once DNS points at the Elastic IP. In Tailscale mode it is served by Serve/Funnel after `apply`.
-
-### Connect from a local TUI
-
-Connect a local TUI directly to the HTTPS endpoint with the server password:
-
-```bash
-OPENCODE_PASSWORD='<password>' opencode --server https://<Hostname>
-```
-
-For Tailscale, use the exact URL from the MOTD or `OpenCodeUrl`. In Serve mode the device must be granted tailnet access; in Funnel mode the endpoint is publicly reachable. No pairing is needed for the TUI. Sessions, tools, and shell commands run on the instance. A local and remote version mismatch warns instead of disconnecting.
-
-If public HTTPS is unavailable, forward the OpenCode port over SSH and use `http://127.0.0.1:49374` as a fallback:
-
-```bash
-ssh -i <InstanceName>-key.pem -L 49374:127.0.0.1:49374 ubuntu@<PublicIp>
-OPENCODE_PASSWORD='<password>' opencode --server http://127.0.0.1:49374
-```
-
-### Inspect status, logs, and secrets
-
-Inspect the synthesized stack and diff locally:
-
-```bash
-pnpm synth --profile <profile>
-pnpm diff --profile <profile>
-```
-
-Check the instance state, Elastic IP, security group, and key pair:
-
-```bash
-aws ec2 describe-instances --region <region> \
-  --filters "Name=tag:Name,Values=<InstanceName>" \
-  --query 'Reservations[].Instances[].[InstanceId,State.Name,InstanceType,PublicIpAddress,PrivateIpAddress,AvailabilityZone]' --output table
-aws ec2 describe-addresses --region <region> \
-  --filters "Name=tag:Name,Values=<InstanceName>-ip" \
-  --query 'Addresses[].[PublicIp,AllocationId,AssociationId,InstanceId]' --output table
-aws ec2 describe-key-pairs --key-names <InstanceName>-key --region <region> \
-  --query 'KeyPairs[].[KeyName,KeyPairId,KeyType,KeyFingerprint]' --output table
-aws ec2 describe-security-groups --region <region> \
-  --filters "Name=tag:Name,Values=<InstanceName>-sg" \
-  --query 'SecurityGroups[].[GroupId,IpPermissions[].[IpProtocol,FromPort,ToPort,IpRanges[0].CidrIp]]' --output table
-```
-
-Connect over SSH or SSM as shown in [Access and secrets](#access-and-secrets). On the instance inspect bootstrap, services, logs, and state:
-
-```bash
-sudo tail -n 200 /var/log/opencode-user-data.log
-sudo tail -n 200 /var/log/opencode-bootstrap.log
-sudo systemctl status opencode-secrets.service opencode.service --no-pager
-sudo journalctl -u opencode-secrets.service -b --no-pager
-sudo journalctl -u opencode.service -b --no-pager
-sudo journalctl -u opencode.service -f
-# Caddy exposure:
-sudo systemctl status caddy --no-pager
-sudo journalctl -u caddy -b --no-pager
-# Tailscale exposure:
-sudo systemctl status tailscaled.service --no-pager
-sudo journalctl -u tailscaled.service -b --no-pager
-sudo /opt/opencode/bin/tailscale-setup.sh status
-sudo tailscale status --json | jq '{BackendState, DNSName: .Self.DNSName, Tags: .Self.Tags, CertDomains}'
-sudo tailscale serve status --json
-sudo cat /opt/opencode/tailscale-serve.state
-ls -l /opt/opencode/secrets.env /opt/opencode/tailscale-serve.state /home/ubuntu/.config/opencode/service.json
-```
-
-`/opt/opencode/secrets.env` is mode `0600` and contains `OPENCODE_PASSWORD` and any provider keys; its source of truth is the SSM SecureString `/opencode-bazook/<InstanceName>/secrets.env`. `/opt/opencode/tailscale-serve.state` exists only after a verified Tailscale Serve/Funnel apply, is root-owned mode `0600`, and records the owned handler metadata. In Tailscale mode `/opt/opencode/bin/tailscale-setup.sh` is the full installed setup script (mode `0750`), not a loader; there are no Tailscale objects in the Backup bucket. The Tailscale auth key lives only in its operator-managed SecureString (`/opencode-bazook/<InstanceName>/tailscale-auth-key` or the configured override) and is fetched directly by the setup script with decryption when needed. Never print, copy, or pass the key on a command line. Treat the auth key, Secrets parameter/env file, and database backups as secrets. You can inspect bucket backup contents:
-
-```bash
-aws s3 ls s3://<BucketName>/ --region <region>
-aws s3 ls s3://<BucketName>/backups/ --region <region>
-```
-
-There is no `secrets.env` object or Tailscale object in the Backup bucket.
-
-## Back up and restore
-
-### Backup schedule and behavior
-
-Two independent recovery layers exist:
-
-1. A DLM EBS snapshot of the root volume daily at 03:00 UTC, retained for `backupRetentionDays` days. DLM targets volumes tagged `project=opencode-bazook` and `managed-by=cdk` (the Instance propagates tags to its root volume).
-2. A nightly OpenCode state backup at 04:30 UTC, after the DLM snapshot, run as root by `/etc/cron.d/opencode-backup`.
-
-The backup script `/opt/opencode/bin/backup-sync.sh` does the following:
-
-- Creates `/opt/opencode/backups/opencode-db-<UTC stamp>.db` with `sqlite3 <db> ".backup ..."` for an online, SQLite-consistent copy. It writes to a temporary file, enforces mode `0600`, and renames the file into place. Temporary files are removed on error. A missing OpenCode database fails non-zero with a clear log entry.
-- Archives only non-secret config files from `/home/ubuntu/.config/opencode`: `opencode.json`, `opencode.jsonc`, and `config.json` when present. It writes `/opt/opencode/backups/opencode-config-<UTC stamp>.tar.gz` and explicitly excludes `service.json` and `cli.json`. It skips the archive when no config files exist.
-- Syncs `opencode-db-*.db` and `opencode-config-*.tar.gz` to `s3://<BucketName>/backups/` in the deployment region using the instance role permissions scoped to `backups/*`. The local backup directory is root-owned mode `0700`.
-- Verifies each freshly uploaded database and config artifact with `aws s3api head-object`. It compares `ContentLength` to the local file size before pruning. A sync or verification failure exits non-zero and prunes nothing.
-- After successful verification, prunes local artifacts and S3 bucket objects older than `backupRetentionDays`. It uses `aws s3api list-objects-v2` and `jq` and prunes only recognized backup artifact names. It never prunes the newest valid database and config set. It leaves unrelated objects untouched.
-- Logs every action to `/var/log/opencode-backup.log` and exits non-zero on SQLite, archive, list, prune, or sync failures.
-
-Run the job or a no-mutation dry run manually:
-
-```bash
-sudo /opt/opencode/bin/backup-sync.sh
-sudo DRY_RUN=1 /opt/opencode/bin/backup-sync.sh
-sudo DRY_RUN=1 RETENTION_DAYS=7 /opt/opencode/bin/backup-sync.sh
-```
-
-`DRY_RUN=1` creates no local artifacts or directories. It logs what it would create and sync, and calls `aws s3 sync --dryrun`. It deletes nothing locally or in the bucket. `RETENTION_DAYS` overrides the configured `backupRetentionDays` for one run. The configured value is rendered into the script at first boot; changing the context value changes the bootstrap asset and replaces the instance on the next deploy.
-
-### Backup inventory and secret handling
-
-- `/opencode-bazook/<InstanceName>/secrets.env` in SSM Parameter Store: generated server password and operator provider keys. It is the durable secret source across instance replacement with the same `instanceName`. It is not in the S3 bucket and not part of database/config backup artifacts.
-- `/opencode-bazook/<InstanceName>/tailscale-auth-key` (or override): operator-managed Tailscale auth key SecureString. It is not in the S3 bucket or backup artifacts. The script reads it directly on enrollment/reauth and never writes it back.
-- `s3://<BucketName>/backups/opencode-db-<UTC stamp>.db`: full OpenCode SQLite state. It contains sessions and possibly provider credentials or OAuth tokens configured through OpenCode. Treat every database backup as a secret.
-- `s3://<BucketName>/backups/opencode-config-<UTC stamp>.tar.gz`: non-secret configuration files only. `service.json` and `cli.json` are excluded.
-- The S3 bucket is private, SSE-S3, unversioned, TLS-enforced, retained across stack deletion, and stores only `backups/*`. Anyone with bucket access or instance access can read database backups. `secrets.env` and Tailscale keys are not stored there.
-- The Workspace is not backed up. Its canonical backup is upstream git.
-
-### Restore state from S3 backups
-
-Use this to restore OpenCode sessions and configuration into a fresh or replaced instance. The retained bucket keeps backend artifacts; the Secrets parameter provides the password. On a fresh deploy with a new instance name, either create the new parameter beforehand or update it and refresh OpenCode's managed service password as in [Change the server password](#change-the-server-password). Bootstrap recreates managed service config.
-
-1. Deploy or redeploy `OpenCodeBazook` with the same bucket configuration (import existing bucket if retained) and wait for bootstrap to finish. Verify OpenCode is healthy. For Tailscale, ensure the auth key SecureString is present and setup verified. See [Update, replace, and reinstall](#update-replace-and-reinstall) if replacing.
-2. Connect, stop OpenCode, and list available backups:
-
-   ```bash
-   sudo systemctl stop opencode.service
-   aws s3 ls s3://<BucketName>/backups/ --region <region>
-   ```
-
-3. Copy and install the chosen database backup, preserving ownership for `ubuntu`:
-
-   ```bash
-   sudo aws s3 cp s3://<BucketName>/backups/opencode-db-<STAMP>.db /tmp/opencode-restore.db --region <region>
-   sudo sqlite3 /tmp/opencode-restore.db 'PRAGMA integrity_check;'
-   sudo chown ubuntu:ubuntu /tmp/opencode-restore.db
-   sudo chmod 0600 /tmp/opencode-restore.db
-   sudo install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.local/share/opencode
-   sudo mv /home/ubuntu/.local/share/opencode/opencode.db /home/ubuntu/.local/share/opencode/opencode.db.pre-restore 2>/dev/null || true
-   sudo rm -f /home/ubuntu/.local/share/opencode/opencode.db-wal /home/ubuntu/.local/share/opencode/opencode.db-shm
-   sudo install -m 0600 -o ubuntu -g ubuntu /tmp/opencode-restore.db /home/ubuntu/.local/share/opencode/opencode.db
-   ```
-
-   `PRAGMA integrity_check;` must return `ok` before continuing. If not, stop and pick another backup.
-
-4. If a config archive is present, inspect it and extract only allowlisted non-secret config files: `opencode.json`, `opencode.jsonc`, and `config.json`. Leave `service.json` and `cli.json` untouched. Skip if no archive exists for the stamp:
-
-   ```bash
-   sudo aws s3 cp s3://<BucketName>/backups/opencode-config-<STAMP>.tar.gz /tmp/opencode-config.tar.gz --region <region>
-   sudo tar -tzf /tmp/opencode-config.tar.gz
-   sudo install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.config/opencode
-   sudo tar -xzf /tmp/opencode-config.tar.gz -C /home/ubuntu/.config/opencode
-   sudo chown -R ubuntu:ubuntu /home/ubuntu/.config/opencode
-   ```
-
-5. Remove temporary files, restart OpenCode, and verify health:
-
-   ```bash
-   sudo rm -f /tmp/opencode-restore.db /tmp/opencode-config.tar.gz
-   sudo systemctl start opencode.service
-   sudo systemctl status opencode.service --no-pager
-   sudo bash -c 'set -a; . /opt/opencode/secrets.env; set +a; for i in $(seq 1 60); do if curl -fsS -u "opencode:${OPENCODE_PASSWORD}" http://127.0.0.1:49374/api/info; then exit 0; fi; sleep 2; done; exit 1'
-   ```
-
-If the health check fails, inspect `sudo journalctl -u opencode.service -n 100 --no-pager`. Provider credentials stored inside the restored database may still require re-authentication if revoked downstream. Re-clone Workspace repositories from upstream git remotes.
-
-### Restore whole-instance data from an EBS snapshot
-
-DLM snapshots are EBS volume snapshots, not stack-integrated AMIs; CloudFormation does not restore an instance from them automatically. Data written after the snapshot time is lost. Use S3 backups for OpenCode database/config when possible; use a snapshot when you need workspace or local files from the disk.
-
-1. List candidate snapshots tagged for the deployment:
-
-   ```bash
-   aws ec2 describe-snapshots --owner-ids self --region <region> \
-     --filters Name=tag:project,Values=opencode-bazook Name=tag:managed-by,Values=cdk \
-     --query 'Snapshots[].[SnapshotId,StartTime,VolumeId,VolumeSize,Description]' --output table
-   ```
-
-2. Create a gp3 volume from the chosen snapshot in the same Availability Zone as the target instance:
-
-   ```bash
-   aws ec2 create-volume --region <region> \
-     --availability-zone <AvailabilityZone> --snapshot-id <SnapshotId> \
-     --volume-type gp3 --tag-specifications 'ResourceType=volume,Tags=[{Key=project,Value=opencode-bazook},{Key=managed-by,Value=cdk}]'
-   ```
-
-3. Attach the new volume to a running target/helper instance as a secondary device (for example `/dev/sdf`), identify the block device with `lsblk` (Nitro instances may expose it as `/dev/nvme1n1`), mount it read-only, and copy only the data you need, such as `/home/ubuntu/workspace`, `/home/ubuntu/.local/share/opencode/opencode.db`, or `/home/ubuntu/.config/opencode`. Do not run two OpenCode servers against the same database simultaneously. Respect ownership/modes (the OpenCode db path is `ubuntu:ubuntu` `0600`; `/opt/opencode/secrets.env` is root `0600`, but remember SSM is the source of truth for secrets). Detach and delete the temporary volume when done.
-
-4. If you need a wholesale root restore, you can stop the target instance, detach/replace its root volume with the snapshot-derived volume in the same AZ, and attach it at the instance's root device name (`/dev/sda1` on Ubuntu/this stack). This is a manual out-of-band operation; the stack's block device mapping and future replacement semantics remain unchanged. Because the restored disk includes `/var/lib/tailscale/tailscaled.state` and `/opt/opencode/tailscale-serve.state` from snapshot time, do not run the old and restored Tailscale identities concurrently. Delete/deauthorize the old device in the admin console; use a fresh tagged auth key and `apply --reauth` or wipe/re-enroll as needed. Verify `tailscale status --json`, state, and live handler before exposing traffic. The stack-managed Elastic IP remains the public address.
-
-5. After restoring, verify services and health with the commands in [Check server health](#check-server-health) and Caddy/Tailscale status. A snapshot taken before replacement may include the old key pair configuration; the stack-created SSH key pair must still match the new instance's `KeyName`.
-
-### Snapshot cleanup and retention
-
-Stack destroy deletes the DLM lifecycle policy and stops future scheduled snapshots, but it does not delete existing EBS snapshots. They remain billable until deleted. The DLM policy itself also manages retention for `backupRetentionDays` while active.
-
-List and delete snapshots manually only after confirming they are no longer needed:
-
-```bash
-aws ec2 describe-snapshots --owner-ids self --region <region> \
-  --filters Name=tag:project,Values=opencode-bazook Name=tag:managed-by,Values=cdk \
-  --query 'Snapshots[].[SnapshotId,StartTime,Description]' --output table
-
-aws ec2 delete-snapshot --snapshot-id <SnapshotId> --region <region>
-```
-
-Existing snapshots are not associated with the CloudFormation stack lifecycle. Verify DLM policy deletion vs existing snapshot behavior in the target account before decommissioning at scale.
-
-## Update OpenCode
-
-Run the on-instance update script as root. Without an argument, `opencode upgrade` installs the latest release. With an argument, the script installs that version:
-
-```bash
-sudo /opt/opencode/bin/update.sh
-sudo /opt/opencode/bin/update.sh 2.6.4
-```
-
-The script sources `/opt/opencode/bin/opencode-common.sh`, checks for root, reads `OPENCODE_PASSWORD` from `/opt/opencode/secrets.env`, and verifies the curl-layout binary at `/home/ubuntu/.opencode/bin/opencode`. It runs `opencode upgrade` as `ubuntu` with the correct `HOME` and `PATH` so the curl install method is detected. It verifies the resulting version, restarts `opencode.service`, polls the authenticated `/api/info` endpoint with timeout, and exits non-zero with unit status and journal hints on failure.
-
-Manual update in an interactive SSH session as `ubuntu`:
-
-```bash
-opencode upgrade
-sudo systemctl restart opencode.service
-sudo systemctl status opencode.service --no-pager
-sudo journalctl -u opencode.service -n 100 --no-pager
-```
-
-Then run the authenticated health check from [Check server health](#check-server-health). Changing `opencodeVersion` in CDK context changes the rendered bootstrap asset and replaces the instance on the next deploy; it is not an in-place update. Use `update.sh` or manual steps for an existing instance. `update.sh` is installed in both Caddy and Tailscale modes and does not manage Tailscale Serve, auth keys, or tailnet devices.
-
-## Teardown and redeploy
-
-Before destroying the stack, run a final backup on the instance if you want state newer than the last nightly backup:
-
-```bash
-sudo /opt/opencode/bin/backup-sync.sh
-```
-
-If you need the SSH key for an instance that will remain reachable, save the private key retrieved from `/ec2/keypair/<key-pair-id>` before destroy. The key pair is a stack resource.
-
-For `exposure=tailscale`, clean up Tailscale ownership and key material as applicable:
-
-```bash
-sudo /opt/opencode/bin/tailscale-setup.sh remove
-# Optional: fully log out the node, then delete the device in the Tailscale admin console
-sudo tailscale logout
-```
-
-`remove` deletes only the owned Serve/Funnel handler and state file. Never use `serve reset`, `funnel reset`, or `--reset`. Delete the old Tailscale device and revoke reusable keys in the Tailscale admin console. Delete local auth-key copies. Destroying the stack does not delete tailnet devices, revoke keys, or delete SecureString parameters.
-
-Destroy the stack:
-
-```bash
-pnpm destroy --profile <profile>
-```
-
-`pnpm destroy` removes the Instance, root EBS volume, security group, IAM role/policies/instance profile, EC2 key pair, EIP and EIP association, DLM lifecycle policy and role, and Route 53 A record when present. It releases the Elastic IP and removes the key pair; its EC2-managed private key SSM parameter at `/ec2/keypair/<key-pair-id>` is tied to the key pair, so verify cleanup in the live account. It retains the S3 backup bucket with all `backups/*` objects. It does not delete DLM snapshots, SecureString parameters under `/opencode-bazook/<InstanceName>/`, or Tailscale tailnet devices. The stack has no termination protection.
-
-Optional cleanup after destroy:
-
-```bash
-# SecureString parameters (deleting secrets loses the stored password/provider keys)
-aws ssm get-parameters-by-path --path /opencode-bazook --recursive --region <region> \
-  --query 'Parameters[].Name' --output table
-aws ssm delete-parameter --name /opencode-bazook/<InstanceName>/secrets.env --region <region>
-aws ssm delete-parameter --name /opencode-bazook/<InstanceName>/tailscale-auth-key --region <region>
-
-# DLM/manual snapshots (only after no longer needed)
-aws ec2 describe-snapshots --owner-ids self --region <region> \
-  --filters Name=tag:project,Values=opencode-bazook Name=tag:managed-by,Values=cdk \
-  --query 'Snapshots[].[SnapshotId,StartTime,Description]' --output table
-aws ec2 delete-snapshot --snapshot-id <SnapshotId> --region <region>
-
-# Retained S3 backup bucket: purge objects first, then delete bucket
-aws s3 ls s3://<BucketName>/ --region <region>
-aws s3 rm s3://<BucketName> --recursive --region <region>
-aws s3 rb s3://<BucketName> --region <region>
-```
-
-Only decommission the retained bucket after you no longer need backups. Deleting it permanently loses all database/config backups. A later fresh deploy with a newly created bucket generates a fresh Secrets parameter password.
-
-To redeploy with the same durable state:
-
-1. Import the retained S3 bucket into the new stack before creating the stack (or into an existing stack with `pnpm cdk import`). See [Existing backup bucket and import](#existing-backup-bucket-and-import):
-
-   ```bash
-   pnpm cdk deploy --import-existing-resources --profile <profile>
-   ```
-
-2. Follow with a deploy using the same bucket configuration and context values such as `-c hostname=...`. Then check drift:
-
-   ```bash
-   pnpm deploy --profile <profile>
-   pnpm diff --profile <profile>
-   ```
-
-   Import does not validate property values. Check drift and bucket settings after deploy. For Tailscale redeploy, include `-c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net -c dnsMode=manual` and optional `tailscaleAccess`, `tailscaleHttpsPort`, or `tailscaleAuthKeyParameterName`. Ensure the tagged auth key SecureString exists at the resolved path and is fresh if the old key was single-use/consumed. Delete any old Tailscale device in the admin console before redeploying to avoid duplicate MagicDNS names. The instance reads the key directly from SSM on first boot; no bucket object upload is required.
-
-3. Bootstrap reads the Secrets parameter (same `instanceName`) and reuses the same password and provider keys. If `instanceName` changed, pre-create the new parameter with the old env content or update password/provider keys after boot using [Access and secrets](#access-and-secrets).
-4. The new stack gets a new `PublicIp` Elastic IP. In Caddy manual DNS mode, update the A record to the new `PublicIp`. Caddy Route 53 mode updates the record automatically. Tailscale Serve and Funnel need no public DNS record; Funnel uses `*.ts.net` DNS.
-5. If you need OpenCode sessions or config, restore manually from the S3 bucket backups with [Restore state from S3 backups](#restore-state-from-s3-backups), then re-clone Workspace repositories from upstream git remotes.
-
-Redeploying without importing the retained S3 bucket first attempts to create a bucket with the same name and fails.
-
-## Manual migration from the old Lightsail deployment
-
-The OpenCodeBazook EC2 migration is a fresh deployment with manual data transfer; there is no in-stack Lightsail migration and the repository no longer contains the Lightsail stack/assets. The old `OpenCodeLightsail` deployment used stack/instance identity `OpenCodeLightsail`/`opencode-lightsail`, bucket `opencode-lightsail-<account>`, Parameter Store paths under `/opencode-lightsail/<InstanceName>/`, Tailscale node tag `tag:opencode-lightsail`, and MOTD `/etc/update-motd.d/99-opencode-lightsail`. Use the previous release/commit (or the AWS Lightsail/CloudFormation console) to inspect and destroy the old Lightsail stack after you copy everything you need.
-
-Checklist:
-
-- [ ] **Inventory the old deployment.** Record old `OpenCodeLightsail` stack/instance/bucket names, region, DNS/hostname, Tailscale hostname/tag, old InstanceName/context, and any manual resources (Route 53 record, old Lightsail default key pair, old Tailscale auth parameter `/opencode-lightsail/<InstanceName>/tailscale-auth-key`, old manual snapshots). Do not destroy the old stack until the new instance is verified.
-- [ ] **Final backup and copy OpenCode data off the old instance.** On the old Lightsail instance run `sudo /opt/opencode/bin/backup-sync.sh`. Copy the newest SQLite-consistent database backup (or create one from `/home/ubuntu/.local/share/opencode/opencode.db` with `sqlite3 ... ".backup ..."`) and non-secret config files (`opencode.json`, `opencode.jsonc`, `config.json` from `/home/ubuntu/.config/opencode`; exclude `service.json` and `cli.json`). Store copies locally or in the new S3 bucket later; the old Lightsail bucket is retained until you delete it.
-- [ ] **Transfer password and provider secrets.** Retrieve the old env content from the old Lightsail bucket `secrets.env` object or old `/opt/opencode/secrets.env` (treat it as secret). Create the new SSM SecureString `/opencode-bazook/<newInstanceName>/secrets.env` in the new account/region before deploying if you want to preserve the old password and provider keys; otherwise the new EC2 instance generates a fresh `OPENCODE_PASSWORD` on first boot and you can update provider keys later. Never put secrets in CDK context or user data. Update local copies/permissions and delete temporary secret files.
-- [ ] **Re-clone Workspace from git remotes.** The Workspace `/home/ubuntu/workspace` is not backed up by either stack. Push or otherwise save uncommitted/untracked work, then after the new instance is bootstrapped clone the repositories from their upstream git remotes into `/home/ubuntu/workspace` and check out the desired branches. Manually transfer any non-git local files from the snapshot/old instance if needed.
-- [ ] **Clean up old Tailscale device and keys.** If the old deployment used Tailscale, run the old `tailscale-setup.sh remove` if available, optionally `sudo tailscale logout`, then delete/deauthorize the old device in the Tailscale admin console and revoke old auth keys. Delete old Tailscale objects from the old Lightsail bucket (auth-key/setup-script objects) or delete the whole old bucket later; none are reused by the EC2 deployment. If the new OpenCodeBazook EC2 deployment uses Tailscale with the same `tailscaleHostname`, delete the old device before deploying to avoid duplicate MagicDNS names. Create a fresh tagged `tag:opencode-bazook` auth key and store it in `/opencode-bazook/<newInstanceName>/tailscale-auth-key` (or your configured parameter) before deploy. A single-use key is consumed on enrollment; store another fresh key if you will need reauth/replacement.
-- [ ] **Prepare new DNS and network.** Ensure an existing public IPv4 subnet exists (or pass `subnetId`), decide `instanceName`, `instanceType`, `bucketName`, `hostname`/`dnsMode` or Tailscale settings, and create the new Secrets parameter if preserving the password. Bootstrap CDK if needed.
-- [ ] **Deploy the new OpenCodeBazook EC2 stack.** Run `pnpm deploy --profile <profile>` with your context. Wait for deployment and first-boot bootstrap (do not race it because SSH is up; check `/var/log/opencode-bootstrap.log`). Retrieve the new stack-created key pair private key from `/ec2/keypair/<key-pair-id>` (not the old Lightsail default key). For Caddy manual DNS, update the A record to the new `PublicIp` Elastic IP; Route 53 mode creates/updates its record in the stack. For Tailscale, verify `tailscale-setup.sh status`, node tags, MagicDNS, and Serve/Funnel as in [Verify Tailscale Serve or Funnel](#verify-tailscale-serve-or-funnel).
-- [ ] **Restore data into the new instance.** Follow [Restore state from S3 backups](#restore-state-from-s3-backups) if you first upload backups to `s3://<newBucketName>/backups/`, or copy the chosen database/config directly to the new instance and restart OpenCode as in that procedure. Verify the new Secrets parameter supplies the expected `OPENCODE_PASSWORD`, run the authenticated health check, re-clone Workspace repos from git, and run a fresh `sudo /opt/opencode/bin/backup-sync.sh` to confirm writing to the new S3 bucket.
-- [ ] **Clean up the old Lightsail stack and retained resources.** After verifying data/access on the new EC2 deployment, destroy the old Lightsail stack using the previous release/commit or CloudFormation/Lightsail console. The old Lightsail bucket is retained by the old stack; delete its objects and the bucket manually once no longer needed (for example `aws lightsail delete-bucket --bucket-name <old-bucket> --force-delete --region <region>`), or via the Lightsail console. Remove old Lightsail instance/static IP/AutoSnapshots, old `OpenCodeLightsail` stack, old bucket `opencode-lightsail-<account>`, old Route 53 record if no longer used, old `/opencode-lightsail/<InstanceName>/tailscale-auth-key` parameter, old Tailscale `tag:opencode-lightsail` device and auth-key/setup-script objects, old Lambda/trigger resources (removed with old stack), old manual snapshots if unwanted, and any old SSH key/download. Delete old local secret copies. Do not delete a shared Tailscale auth parameter if the new deployment uses the same path and key plan.
-- [ ] **Post-cutover checks.** Confirm new instance is healthy and backed up, new DNS/Tailscale URL works, old Lightsail resources no longer incur charges, old Tailscale device is gone, and the new stack's S3 bucket, SSM parameters, DLM snapshots, and key pair behave as expected.
-
-## Cost levers
-
-- **Instance type.** `instanceType` defaults to `t3.medium`. Choose a size that fits builds; changing it alters EC2 cost and may interrupt/restart the instance. The root volume is fixed at 80 GiB gp3 encrypted; there is no context lever for volume size. EBS volume and snapshot storage scale with usage.
-- **Snapshots and backups.** `backupRetentionDays` defaults to 30 and controls both DLM snapshot retention and S3/local backup pruning. Lowering it reduces snapshot and S3 storage. Existing snapshots persist after policy deletion and must be cleaned up manually.
-- **S3 bucket.** The retained bucket is standard S3; storage and requests for `backups/*` cost money. Keep retention modest. Workspace repositories are not backed up here; upstream git is canonical.
-- **DNS mode.** `manual` creates no DNS resources in the stack. `route53` creates one A record in an existing hosted zone and is available only with `exposure=caddy`; standard Route 53 query/hosted-zone charges apply.
-- **Tailscale exposure.** Tailscale mode uses the same EC2 instance, Elastic IP, private S3 bucket, and DLM policy. It opens only TCP 22 inbound and creates no Route 53 record. It avoids Caddy's public 80/443 ingress. Tailscale account/plan costs and Funnel availability are outside the stack.
-- **Elastic IP and public IPv4.** The stack allocates/associates one Elastic IP and releases it on destroy. Public IPv4 address charges and data transfer depend on current AWS pricing and region. Retained S3 buckets, DLM snapshots, and retained SecureString parameters can keep billing or persist after `pnpm destroy` until cleaned up.

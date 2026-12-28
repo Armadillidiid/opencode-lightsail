@@ -1,0 +1,27 @@
+{
+  "name": "@opencode-bazook/infra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenCode on AWS EC2 in an existing VPC, deployed via AWS CDK",
+  "type": "module",
+  "scripts": {
+    "cdk": "cdk",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "deploy": "cdk deploy",
+    "destroy": "cdk destroy",
+    "render:tailscale-setup": "node scripts/render-tailscale-setup.ts",
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false"
+  },
+  "dependencies": {
+    "@aws-sdk/client-ec2": "catalog:",
+    "@aws-sdk/client-s3": "catalog:",
+    "@aws-sdk/client-ssm": "catalog:",
+    "aws-cdk-lib": "catalog:",
+    "constructs": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "aws-cdk": "catalog:"
+  }
+}

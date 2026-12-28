@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@base-ui/react": "catalog:",
+    "@effect/atom-react": "catalog:",
     "@fontsource-variable/geist": "catalog:",
+    "@opencode-bazook/client-runtime": "workspace:*",
     "@shadcn/react": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-devtools": "catalog:",
@@ -26,6 +28,7 @@
     "cmdk": "catalog:",
     "cn": "catalog:",
     "date-fns": "catalog:",
+    "effect": "catalog:",
     "embla-carousel-react": "catalog:",
     "input-otp": "catalog:",
     "lucide-react": "catalog:",

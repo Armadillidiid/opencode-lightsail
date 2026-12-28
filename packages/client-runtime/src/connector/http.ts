@@ -70,10 +70,13 @@ const timeoutError = (): ConnectorTimeout =>
   new ConnectorTimeout({ message: "Connector request timed out" });
 
 const classifyError = (error: unknown): ConnectorClientError => {
-  if (error instanceof ConnectorUnauthorized) {
-    return error;
-  }
-  if (error instanceof ConnectorForbidden) {
+  if (
+    error instanceof ConnectorUnauthorized ||
+    error instanceof ConnectorForbidden ||
+    error instanceof ConnectorUnreachable ||
+    error instanceof ConnectorTimeout ||
+    error instanceof ConnectorProtocolError
+  ) {
     return error;
   }
   if (HttpClientError.isHttpClientError(error)) {
@@ -182,9 +185,12 @@ export const layerConnectorHttp = (
           // `traceparent` headers by default, which triggers a browser CORS
           // preflight for headers the connector intentionally does not allow.
           Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          // Classify transport and contract failures before the timeout
+          // boundary so the timeout result is emitted directly as
+          // `ConnectorTimeout` instead of being reclassified.
           Effect.catch((error) => Effect.fail(classifyError(error))),
-          // `HttpClient.timeout` only covers receiving response headers; the
-          // outer timeout also bounds response decoding.
+          // A single timeout bounds the whole request, including response
+          // headers and body decoding.
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () => Effect.fail(timeoutError()),

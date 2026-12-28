@@ -303,6 +303,27 @@ it.live("maps a stalled request to ConnectorTimeout", () => {
   );
 });
 
+it.live("maps a fetch that ignores AbortSignal to ConnectorTimeout", () => {
+  const mock = makeFetch(() => new Promise<Response>(() => {}));
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.describe());
+
+    assert.instanceOf(error, ConnectorTimeout);
+    assert.strictEqual(error.message, "Connector request timed out");
+    assertTokenNotLeaked(error, token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+        timeout: Duration.millis(25),
+      }),
+    ),
+  );
+});
+
 it.live("bounds response body decoding with the same timeout", () => {
   const mock = makeFetch(
     () =>

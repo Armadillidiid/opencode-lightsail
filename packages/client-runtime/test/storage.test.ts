@@ -152,6 +152,43 @@ it.effect("uses only sessionStorage and never localStorage", () =>
   }),
 );
 
+it.effect("falls back to memory-only when sessionStorage access throws", () =>
+  Effect.sync(() => {
+    const sessionDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "sessionStorage",
+    );
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+    try {
+      const resolved = browserSessionStorage();
+      assert.isUndefined(resolved);
+
+      const storage = makeConnectorStorage(resolved);
+      const credentials = { token: Redacted.make(token), port };
+      assert.isTrue(Result.isSuccess(storage.save(credentials)));
+      const loaded = storage.load();
+      assert.isTrue(Option.isSome(loaded));
+      if (Option.isSome(loaded)) {
+        assert.strictEqual(Redacted.value(loaded.value.token), token);
+        assert.strictEqual(loaded.value.port, port);
+      }
+      storage.clear();
+      assert.isTrue(Option.isNone(storage.load()));
+    } finally {
+      if (sessionDescriptor === undefined) {
+        Reflect.deleteProperty(globalThis, "sessionStorage");
+      } else {
+        Object.defineProperty(globalThis, "sessionStorage", sessionDescriptor);
+      }
+    }
+  }),
+);
+
 it.effect("does not reconnect from another tab or localStorage", () =>
   Effect.sync(() => {
     const previousTab = makeFakeStorage();

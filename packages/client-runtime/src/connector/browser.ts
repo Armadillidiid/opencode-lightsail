@@ -1,4 +1,8 @@
 export const readGlobal = (key: string): unknown => {
-  const value: unknown = Reflect.get(globalThis, key);
-  return value;
+  try {
+    return Reflect.get(globalThis, key);
+  } catch {
+    // Some browser globals throw on access (e.g. blocked sessionStorage).
+    return undefined;
+  }
 };

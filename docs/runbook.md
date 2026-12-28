@@ -10,15 +10,33 @@ Run CDK commands through the package filter: `pnpm --filter @opencode-bazook/inf
 
 ## Local connector CLI
 
-Run the Local connector on the operator's computer with `opencode-bazook-connector [--yes] [--open] [--help] [--version]`, or from the workspace with `pnpm --filter @opencode-bazook/server run dev`. It binds only to loopback `127.0.0.1`, warns about browser access to local operations, and requires confirmation unless you pass `--yes`. The listener binds before startup prints the handoff URL and manual token to stdout; `--open` opens the bare hosted frontend origin without the token. Bind failures report the error to stderr and exit non-zero without printing a handoff or opening the browser. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. Unknown arguments print usage and exit with status 2. From the repository root, `pnpm test:bin:artifact` builds, packs, and scans the artifact without network access; `pnpm test:bin` also installs the tarball and exercises the published bin.
+Run the Local connector on the operator's computer with `opencode-bazook-connector [--port <n>] [--yes] [--open] [--help] [--version]`, or from the workspace with `pnpm --filter @opencode-bazook/server run dev`. It binds only to loopback `127.0.0.1`, warns about browser access to local operations, and requires confirmation unless you pass `--yes`. `--port <n>` and `--port=<n>` select the loopback port as an integer from `1` to `65535`; precedence is the CLI flag, then `PORT`, then `48456`. The listener binds before startup prints the handoff URL `<web-origin>/connect#token=<token>&port=<port>` using the selected port and the manual token to stdout; `--open` opens the bare hosted frontend origin without the token. Bind failures report the error to stderr and exit non-zero without printing a handoff or opening the browser. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. Unknown arguments and invalid or missing `--port` values print usage to stderr and exit with status 2. From the repository root, `pnpm test:bin:artifact` builds, packs, and scans the artifact without network access; `pnpm test:bin` also installs the tarball and exercises the published bin.
 
 | Variable                | Default                                                   | Purpose                                                                                                                                                                                                             |
 | ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CONNECTOR_WEB_ORIGIN`  | `http://localhost:3000`                                   | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard.                                    |
 | `CONNECTOR_DEV_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` when unset* | Comma-separated exact local development origins allowed in addition to `CONNECTOR_WEB_ORIGIN`. Set an empty value to disable dev origins; blank entries and wildcards are rejected. Same setting feeds the web CSP. |
 | `PORT`                  | `48456`                                                   | Loopback connector port, an integer from `1` to `65535`.                                                                                                                                                            |
+| `--port <n>`            | none (uses `PORT`, then `48456`)                          | CLI loopback connector port, an integer from `1` to `65535`. Accepts `--port <n>` or `--port=<n>` and takes precedence over `PORT`.                                                                                 |
 
 \* The default dev origins apply only when `CONNECTOR_WEB_ORIGIN` is unset (local development). When `CONNECTOR_WEB_ORIGIN` is configured, only that hosted origin is allowlisted unless `CONNECTOR_DEV_ORIGINS` explicitly adds dev origins. The web app reads `CONNECTOR_DEV_ORIGINS` for its CSP `connect-src` dev origins as well. These are exact configurable origins, not arbitrary localhost ports. Invalid `CONNECTOR_WEB_ORIGIN`, `CONNECTOR_DEV_ORIGINS`, or `PORT` values fail startup with a `ConfigError` instead of falling back.
+
+### Connect gate and token handoff
+
+The hosted app renders the Connect gate at `/` when no Connector session exists and the authenticated app shell when connected. The gate shows connector status, retry attempts, a setup command with a package-manager selector and copy action, manual token and port override inputs, `/health` detection, and browser help. Package-manager commands for `@opencode-bazook/server` are:
+
+| Manager | Command                            |
+| ------- | ---------------------------------- |
+| npm     | `npx @opencode-bazook/server`      |
+| pnpm    | `pnpm dlx @opencode-bazook/server` |
+| yarn    | `yarn dlx @opencode-bazook/server` |
+| bun     | `bunx @opencode-bazook/server`     |
+| nub     | `nubx @opencode-bazook/server`     |
+| vp      | `vp dlx @opencode-bazook/server`   |
+
+A non-default port appends `--port <port>` to the shown command. The `/connect#token=<token>&port=<port>` route consumes, validates, and strips the fragment, then replaces the route with `/`. Future authenticated routes use the `RequireConnectorSession` guard and redirect to `/` without a Connector session.
+
+Manual token entry validates through the protected connector `describe` endpoint and saves credentials only after success, in memory plus per-tab `sessionStorage`; no `localStorage` or cookies are used, and the raw token is not logged or kept in state. While disconnected, the app polls unauthenticated `GET /health` about every two seconds to distinguish connector detected from not running; a token is still required. Stored or manual credentials in retryable states (unreachable, connection lost, protocol error) auto-retry about every two seconds with an attempt count and a Retry now action, stopping on connected, invalid token, forbidden, or disconnected. Losing the connector while in the app returns to the Connect gate. The app shell shows connector session details, Check connection, Disconnect, and a placeholder task workspace.
 
 ## Before you deploy
 

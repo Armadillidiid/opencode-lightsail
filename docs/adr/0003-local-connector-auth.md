@@ -6,6 +6,8 @@ The Local connector is a loopback HTTP service on the operator's computer that t
 
 accepted (2026-12-28)
 
+Amended (2026-12-29) for the Connect gate, manual token entry, and `--port` CLI flag. Accepted status and threat model are unchanged.
+
 ## Context
 
 The hosted frontend runs on a remote HTTPS origin, while the Local connector runs as a local process on the operator's machine with the operator's local privileges and future AWS proxy responsibilities. The browser cannot rely on ambient localhost trust: any web page in the browser and any local process can attempt requests to loopback, and DNS rebinding can point a remote hostname at `127.0.0.1`. CORS only controls whether browser JavaScript may read responses; it is not an authentication mechanism.
@@ -26,10 +28,10 @@ This decision builds on the Phase 1 scaffold decisions already locked in `docs/p
 
 ### Bind, consent, and startup handoff
 
-- **Loopback only.** Bind strictly to `127.0.0.1`, never `0.0.0.0` or another interface. Default port `48456`; allow the `PORT` environment override, validated as an integer in `1..65535` and failing fast on invalid values. Do not add a `--host` option for the Local connector.
+- **Loopback only.** Bind strictly to `127.0.0.1`, never `0.0.0.0` or another interface. Default port `48456`. Allow the `PORT` environment override and the CLI `--port <n>` / `--port=<n>` flag, both validated as an integer in `1..65535` and failing fast on invalid values; precedence is the CLI flag, then `PORT`, then `48456`. Invalid or missing `--port` values exit `2` with usage on stderr. Do not add a `--host` option for the Local connector.
 - **Explicit consent.** Before starting, print a warning that the Local connector lets the hosted frontend invoke Local connector operations using the process's local credentials and permissions (including future AWS proxy calls). Require explicit confirmation unless the operator passes `--yes`; `--yes` is the only bypass. No automatic consent.
-- **Startup handoff.** Print the connect URL to stdout only, in the form `<web-origin>/connect#token=<token>&port=<port>`. Never put the token in a query string, argv, environment variables, or log lines. Default does not auto-open a browser; `--open` opens the bare hosted frontend origin without the token in argv. Never send the token to a hosted frontend server endpoint; token exchange is browser-to-loopback only.
-- **Health.** `GET /health` remains the only unauthenticated endpoint and returns only `{ "status": "ok" }`, with no dependency checks, versions, or other data.
+- **Startup handoff.** Print the connect URL to stdout only, in the form `<web-origin>/connect#token=<token>&port=<port>` using the selected port. Never put the token in a query string, argv, environment variables, or log lines. Default does not auto-open a browser; `--open` opens the bare hosted frontend origin without the token in argv. Never send the token to a hosted frontend server endpoint; token exchange is browser-to-loopback only.
+- **Health.** `GET /health` remains the only unauthenticated endpoint and returns only `{ "status": "ok" }`, with no dependency checks, versions, or other data. The Connect gate may poll `GET /health` while awaiting a token to show whether the connector is running; `/health` grants no authentication and a token is still required to establish a Connector session.
 
 ### CLI distribution and terminal UX
 
@@ -48,6 +50,7 @@ This decision builds on the Phase 1 scaffold decisions already locked in `docs/p
 ### Browser handoff and storage
 
 - **Fragment handoff.** Deliver the token to the browser in the URL fragment `#token=<token>&port=<port>` so it is never sent to the hosted frontend server, referrer headers, or server logs. The browser parses the fragment once, validates the port (`1..65535`), and strips the fragment immediately with `history.replaceState` before making any network call.
+- **Manual token entry.** The Connect gate accepts a manually pasted token and port override as an alternative to the fragment handoff. Validate the token through the protected `describe` endpoint and save it only after success, using the same memory plus per-tab `sessionStorage` rules as fragment handoff. Never put the token in a query string, `localStorage`, or cookies.
 - **Browser memory plus per-tab `sessionStorage` only.** Keep the active token in browser memory and optionally persist it to per-tab `sessionStorage` so a reload survives and a new tab needs token re-entry. Never use `localStorage` and never implement auto-reconnect persistence across sessions. `disconnect()` clears memory, `sessionStorage`, and runtime connection state. Use `credentials: "omit"` and never store the token in a cookie.
 
 ### Origin, Host, CORS, PNA, and CSP
@@ -115,6 +118,9 @@ This decision builds on the Phase 1 scaffold decisions already locked in `docs/p
 - Security middleware must implement explicit Origin rejection and Host validation because Effect's CORS middleware does not reject disallowed origins; tests cover missing/malformed/wrong bearer, unknown Origin, Host spoofing, preflight/PNA, and no token leakage.
 - The token is lost on Local connector restart and never persisted server-side or in `localStorage`.
 - The Local connector ships as the public npm package `@opencode-bazook/server` with bin `opencode-bazook-connector`, built as bundled runnable JavaScript that carries the contracts code rather than a private workspace dependency.
+- The Local connector CLI accepts `--port <n>` and `--port=<n>` with precedence over `PORT`, and the handoff URL uses the selected port.
+- The Connect gate is the default Client screen at `/` until a Connector session exists; manual token entry validates before saving, and losing the connector returns to the gate.
+- While disconnected the Connect gate polls unauthenticated `/health` about every two seconds, and retryable stored or manual credentials auto-retry about every two seconds with an attempt count until connected or rejected; `/health` still returns only status and grants no auth.
 - User decisions recorded here: browser memory plus per-tab `sessionStorage` only (never `localStorage` auto-reconnect); Chromium HTTPS-to-loopback HTTP only for now; valid-Bearer no-Origin requests allowed while present unknown Origin is rejected.
 
 ## Unresolved configurable items

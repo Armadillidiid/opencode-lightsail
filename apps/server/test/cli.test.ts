@@ -118,8 +118,9 @@ describe("CLI argument parsing", () => {
     }
   });
 
-  it("documents the configured web origin and dev defaults in usage", () => {
+  it("documents configured web and dev origins in usage", () => {
     assert.include(cliUsage, "CONNECTOR_WEB_ORIGIN");
+    assert.include(cliUsage, "CONNECTOR_DEV_ORIGINS");
     assert.include(cliUsage, "http://localhost:3000");
     assert.include(cliUsage, "http://127.0.0.1:3000");
     assert.include(cliUsage, "PORT");

@@ -42,8 +42,10 @@ export const cliUsage =
   "Environment:\n" +
   "  CONNECTOR_WEB_ORIGIN  Exact hosted frontend origin for the Origin allowlist and handoff URL\n" +
   "                        (default: http://localhost:3000; no path, query, fragment, credentials, or wildcard)\n" +
-  "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n" +
-  "Dev origins http://localhost:3000 and http://127.0.0.1:3000 are always allowed.\n";
+  "  CONNECTOR_DEV_ORIGINS Comma-separated exact dev origins allowed in addition to the hosted origin\n" +
+  "                        (default: http://localhost:3000,http://127.0.0.1:3000 when CONNECTOR_WEB_ORIGIN is unset;\n" +
+  "                        none when CONNECTOR_WEB_ORIGIN is set; set empty to disable dev origins)\n" +
+  "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n";
 
 /**
  * Parse CLI flags. Only --yes and --open are supported; unknown arguments fail

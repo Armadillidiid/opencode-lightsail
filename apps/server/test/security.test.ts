@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { ConnectorToken } from "../src/auth/token.ts";
-import { DefaultPort, DevWebOrigins } from "../src/config.ts";
+import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -11,7 +11,7 @@ import { ApiLive } from "../src/server.ts";
 
 const TestToken = "security-test-token";
 const HostedWebOrigin = "https://app.example.test";
-const AllowedOrigins = [HostedWebOrigin, ...DevWebOrigins];
+const AllowedOrigins = [HostedWebOrigin, ...DefaultDevWebOrigins];
 const Port = DefaultPort;
 const BaseUrl = `http://127.0.0.1:${Port}`;
 const DefaultHost = `127.0.0.1:${Port}`;

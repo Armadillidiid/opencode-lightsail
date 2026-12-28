@@ -43,6 +43,31 @@ describe("security headers", () => {
     );
   });
 
+  it("uses explicit dev origins in development and production CSP", () => {
+    const development = createContentSecurityPolicy("development", {
+      devOrigins: ["https://dev.example.com"],
+    });
+    expect(directive(development, "connect-src")).toBe(
+      "connect-src 'self' http://127.0.0.1:* https://dev.example.com wss://dev.example.com",
+    );
+
+    const production = createContentSecurityPolicy("production", {
+      devOrigins: ["http://localhost:5173"],
+    });
+    expect(directive(production, "connect-src")).toBe(
+      "connect-src 'self' http://127.0.0.1:* http://localhost:5173",
+    );
+  });
+
+  it("omits dev origins in development when given an empty explicit list", () => {
+    const policy = createContentSecurityPolicy("development", {
+      devOrigins: [],
+    });
+    expect(directive(policy, "connect-src")).toBe(
+      "connect-src 'self' http://127.0.0.1:*",
+    );
+  });
+
   it("returns all required response headers", () => {
     const headers = createSecurityHeaders("production");
     expect(headers["Content-Security-Policy"]).toBe(

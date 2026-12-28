@@ -10,28 +10,39 @@
  */
 
 import {
-  DevWebOrigins,
+  DefaultDevWebOrigins,
   LoopbackConnectorConnectSource,
 } from "@opencode-bazook/contracts";
 
 export type WebSecurityEnvironment = "development" | "production";
 
+export interface WebSecurityOptions {
+  /**
+   * Explicit dev-origin allowlist. Omit to use the shared dev defaults in
+   * development and no dev origins in production. Pass an empty list to omit
+   * dev origins in development as well.
+   */
+  readonly devOrigins?: ReadonlyArray<string>;
+}
+
 export const LOOPBACK_CONNECTOR_CONNECT_SOURCE = LoopbackConnectorConnectSource;
 
-export const DEV_WEB_ORIGINS = DevWebOrigins;
-
-export const DEV_WEB_SOCKET_ORIGINS = DevWebOrigins.map((origin) =>
-  origin.replace(/^http:/, "ws:"),
-);
+const toWebSocketOrigin = (origin: string): string =>
+  origin.replace(/^http(s?):/, "ws$1:");
 
 export const createContentSecurityPolicy = (
   environment: WebSecurityEnvironment = "production",
+  options: WebSecurityOptions = {},
 ): string => {
   const development = environment === "development";
+  const devOrigins =
+    options.devOrigins ?? (development ? DefaultDevWebOrigins : []);
+  const devSocketOrigins = development ? devOrigins.map(toWebSocketOrigin) : [];
   const connectSources = [
     "'self'",
     LOOPBACK_CONNECTOR_CONNECT_SOURCE,
-    ...(development ? [...DEV_WEB_ORIGINS, ...DEV_WEB_SOCKET_ORIGINS] : []),
+    ...devOrigins,
+    ...devSocketOrigins,
   ];
   const directives = [
     "default-src 'self'",
@@ -48,8 +59,9 @@ export const createContentSecurityPolicy = (
 
 export const createSecurityHeaders = (
   environment: WebSecurityEnvironment = "production",
+  options: WebSecurityOptions = {},
 ): Record<string, string> => ({
-  "Content-Security-Policy": createContentSecurityPolicy(environment),
+  "Content-Security-Policy": createContentSecurityPolicy(environment, options),
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Frame-Options": "DENY",

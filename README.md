@@ -175,12 +175,13 @@ opencode-bazook-connector [--yes] [--open]
 
 It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. Startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout. `--open` opens the bare hosted frontend origin without the token.
 
-| Setting                | Default                 | Purpose                                                                                                                                                                          |
-| ---------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CONNECTOR_WEB_ORIGIN` | `http://localhost:3000` | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard. |
-| `PORT`                 | `48456`                 | Loopback connector port, an integer from `1` to `65535`.                                                                                                                         |
+| Setting                 | Default                                                   | Purpose                                                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_WEB_ORIGIN`  | `http://localhost:3000`                                   | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard.                                    |
+| `CONNECTOR_DEV_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` when unset* | Comma-separated exact local development origins allowed in addition to `CONNECTOR_WEB_ORIGIN`. Set an empty value to disable dev origins; blank entries and wildcards are rejected. Same setting feeds the web CSP. |
+| `PORT`                  | `48456`                                                   | Loopback connector port, an integer from `1` to `65535`.                                                                                                                                                            |
 
-The fixed local development origins `http://localhost:3000` and `http://127.0.0.1:3000` are always allowed in addition to `CONNECTOR_WEB_ORIGIN`; they are explicit dev defaults, not arbitrary localhost ports. Set `CONNECTOR_WEB_ORIGIN` to the hosted frontend origin for non-default deployments. Invalid configuration fails startup with a `ConfigError`. See [Local connector CLI](docs/runbook.md#local-connector-cli) for details.
+\* The default dev origins apply only when `CONNECTOR_WEB_ORIGIN` is unset (local development). When `CONNECTOR_WEB_ORIGIN` is configured, only that hosted origin is allowlisted unless `CONNECTOR_DEV_ORIGINS` explicitly adds dev origins. Dev origins are exact configured origins, not arbitrary localhost ports. Invalid configuration fails startup with a `ConfigError`. See [Local connector CLI](docs/runbook.md#local-connector-cli) for details.
 
 ## Update OpenCode
 

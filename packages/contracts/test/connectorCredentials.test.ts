@@ -4,6 +4,8 @@ import {
   ConnectorCredentialsSchema,
   decodeConnectorFragment,
   encodeConnectorFragment,
+  normalizeOrigin,
+  parseOriginList,
 } from "../src/index.ts";
 
 const token = "B".repeat(43);
@@ -35,6 +37,39 @@ describe("connector credential codec", () => {
         decoded.success,
       );
       expect(encoded).toEqual({ token, port });
+    }
+  });
+
+  it("normalizes and parses explicit origin lists", () => {
+    expect(normalizeOrigin("https://App.Example.com/")).toBe(
+      "https://app.example.com",
+    );
+    expect(normalizeOrigin("https://app.example.com/path")).toBeUndefined();
+    expect(normalizeOrigin(" * ")).toBeUndefined();
+
+    const parsed = parseOriginList(
+      " https://Dev.Example.com/ , http://localhost:5173,http://localhost:5173 ",
+    );
+    expect(Result.isSuccess(parsed)).toBe(true);
+    if (Result.isSuccess(parsed)) {
+      expect(parsed.success).toEqual([
+        "https://dev.example.com",
+        "http://localhost:5173",
+      ]);
+    }
+    const empty = parseOriginList("");
+    expect(Result.isSuccess(empty)).toBe(true);
+    if (Result.isSuccess(empty)) {
+      expect(empty.success).toEqual([]);
+    }
+    for (const invalid of [
+      " ",
+      "*",
+      "https://a.example/path",
+      "https://a.example,,http://b.example",
+    ]) {
+      const result = parseOriginList(invalid);
+      expect(Result.isFailure(result)).toBe(true);
     }
   });
 

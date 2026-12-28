@@ -13,7 +13,8 @@ The repository is a pnpm workspace with the root package `opencode-bazook` as or
 - `apps/web` (`@opencode-bazook/web`): private web application workspace package.
 - `apps/server` (`@opencode-bazook/server`): Local connector CLI package, published with bin `opencode-bazook-connector` and built JavaScript in `dist`.
 - `packages/infra` (`@opencode-bazook/infra`): the CDK app (`packages/infra/bin/app.ts`), stack and config code (`packages/infra/lib/`), deployment assets (`packages/infra/assets/`), tests (`packages/infra/test/`), and offline render script (`packages/infra/scripts/render-tailscale-setup.ts`). Its scripts are `cdk`, `synth`, `diff`, `deploy`, `destroy`, `render:tailscale-setup`, and `typecheck`.
-- `packages/*`: workspace pattern ready for future shared packages.
+- `packages/contracts` (`@opencode-bazook/contracts`): shared Local connector contracts, credential schemas, and fragment encoding/decoding helpers.
+- `packages/client-runtime` (`@opencode-bazook/client-runtime`): shared browser-side Local connector runtime and transport primitives used by `apps/web`.
 
 Run CDK commands from the repository root with `pnpm --filter @opencode-bazook/infra run <script>`. CDK files such as `packages/infra/cdk.context.json` and `packages/infra/cdk.out` live in the infrastructure package.
 

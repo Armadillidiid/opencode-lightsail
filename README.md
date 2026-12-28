@@ -31,8 +31,9 @@ apps/
   web/        @opencode-bazook/web (private app package)
   server/     @opencode-bazook/server (Local connector CLI, bin opencode-bazook-connector)
 packages/
-  infra/      @opencode-bazook/infra (CDK app, deployment assets, offline render script)
-  */          reserved for future shared packages
+  contracts/       @opencode-bazook/contracts (shared Local connector contracts and schemas)
+  client-runtime/  @opencode-bazook/client-runtime (shared browser-side connector runtime)
+  infra/           @opencode-bazook/infra (CDK app, deployment assets, offline render script)
 ```
 
 Run CDK commands through the infrastructure package:

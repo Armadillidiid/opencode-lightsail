@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Effect, Result, Layer, Redacted } from "effect";
+import { Effect, Option, Result, Layer, Redacted } from "effect";
 import {
   decodeConnectorFragment,
   encodeConnectorFragment,
@@ -8,6 +8,7 @@ import {
   ConnectorConnection,
   ConnectorFragmentError,
   ConnectorHttp,
+  ConnectorStorageKey,
   connectorBaseUrl,
   layerConnectorConnection,
   layerConnectorHttp,
@@ -268,11 +269,10 @@ it.effect("strips an invalid fragment before returning an error", () =>
 );
 
 it.effect(
-  "ingestFragment strips the fragment before any network call and saves credentials",
+  "takeFragment strips the fragment and returns an in-memory candidate without saving",
   () => {
     const events: string[] = [];
     const fake = makeFakeStorage();
-    const { history } = makeHistory();
     const customHistory: ConnectorHistoryLike = {
       state: null,
       replaceState: (_data, _unused, url) => {
@@ -292,18 +292,14 @@ it.effect(
 
     return Effect.gen(function* () {
       const connection = yield* ConnectorConnection;
-      const credentials = yield* connection.ingestFragment({
+      const credentials = yield* connection.takeFragment({
         location: locationWith("#token=" + token + "&port=" + port, "?keep=1"),
         history: customHistory,
       });
       assert.deepStrictEqual(events, ["strip:/connect?keep=1"]);
-      assert.strictEqual(fake.data.size, 1);
-      const loaded = yield* connection.load();
-      assert.strictEqual(loaded._tag, "Some");
-      if (loaded._tag === "Some") {
-        assert.strictEqual(Redacted.value(loaded.value.token), token);
-        assert.strictEqual(loaded.value.port, port);
-      }
+      assert.strictEqual(fake.data.size, 0);
+      assert.isTrue(Option.isNone(yield* connection.load()));
+      assert.isTrue(Option.isNone(makeConnectorStorage(fake.storage).load()));
 
       const descriptor = yield* Effect.gen(function* () {
         const http = yield* ConnectorHttp;
@@ -322,7 +318,41 @@ it.effect(
         version: "0.1.0",
       });
       assert.deepStrictEqual(events, ["strip:/connect?keep=1", "network"]);
-      assert.isDefined(history);
+      assert.strictEqual(fake.data.size, 0);
+    }).pipe(Effect.provide(connectionLayer));
+  },
+);
+
+it.effect(
+  "takeFragment does not overwrite an existing saved connection before verification",
+  () => {
+    const fake = makeFakeStorage();
+    makeConnectorStorage(fake.storage).save({
+      token: Redacted.make(token),
+      port: 1111,
+    });
+    const candidateToken = "D".repeat(43);
+    const connectionLayer = layerConnectorConnection.pipe(
+      Layer.provide(layerConnectorStorage(fake.storage)),
+    );
+    return Effect.gen(function* () {
+      const connection = yield* ConnectorConnection;
+      const candidate = yield* connection.takeFragment({
+        location: locationWith("#token=" + candidateToken + "&port=2222"),
+        history: makeHistory().history,
+      });
+      assert.strictEqual(Redacted.value(candidate.token), candidateToken);
+      assert.strictEqual(candidate.port, 2222);
+      const loaded = yield* connection.load();
+      assert.strictEqual(loaded._tag, "Some");
+      if (loaded._tag === "Some") {
+        assert.strictEqual(Redacted.value(loaded.value.token), token);
+        assert.strictEqual(loaded.value.port, 1111);
+      }
+      assert.strictEqual(
+        fake.data.get(ConnectorStorageKey),
+        JSON.stringify({ token, port: 1111 }),
+      );
     }).pipe(Effect.provide(connectionLayer));
   },
 );

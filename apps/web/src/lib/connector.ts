@@ -23,6 +23,13 @@ import {
 
 export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
 
+type CredentialOrigin = "fragment" | "stored";
+
+interface ConnectorCandidate {
+  readonly origin: CredentialOrigin;
+  readonly credentials: ConnectorCredentials;
+}
+
 export interface ConnectorAtomsOptions {
   readonly sessionStorage?: ConnectorKeyValueStorage | null;
   readonly fetch?: typeof globalThis.fetch;
@@ -65,11 +72,18 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
   const validateCredentials = Effect.fn("validateCredentials")(function* (
     credentials: ConnectorCredentials,
+    origin: CredentialOrigin,
     previous?: ConnectorConnectedSnapshot,
   ): Effect.fn.Return<ConnectorState, never, ConnectorConnection> {
     const connection = yield* ConnectorConnection;
     const result = yield* Effect.result(requestDescriptor(credentials));
     if (Result.isSuccess(result)) {
+      if (origin === "fragment") {
+        // Fragment candidates stay in memory until the connector confirms
+        // them. The fragment decoder and storage schema agree, so a save
+        // failure here is an invariant violation, not a user error.
+        yield* Effect.orDie(connection.save(credentials));
+      }
       return {
         status: "connected",
         port: credentials.port,
@@ -81,7 +95,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       credentials.port,
       previous,
     );
-    if (outcome.clearCredentials) {
+    // A rejected candidate is discarded without touching any previously
+    // verified session. Only a stored session that the connector now rejects
+    // with 401 is cleared.
+    if (outcome.clearCredentials && origin === "stored") {
       yield* connection.clear();
     }
     return outcome.state;
@@ -92,22 +109,22 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   ): Effect.fn.Return<ConnectorState, never, ConnectorConnection> {
     get.set(stateAtom, { status: "initializing" });
     const connection = yield* ConnectorConnection;
-    const fragment = yield* Effect.result(connection.ingestFragment());
+    const fragment = yield* Effect.result(connection.takeFragment());
 
-    let credentials: ConnectorCredentials | undefined;
+    let candidate: ConnectorCandidate | undefined;
     let notice: DisconnectedNotice | undefined;
     if (Result.isSuccess(fragment)) {
-      credentials = fragment.success;
+      candidate = { origin: "fragment", credentials: fragment.success };
     } else if (fragment.failure.reason === "missing-fragment") {
       const stored = yield* connection.load();
       if (Option.isSome(stored)) {
-        credentials = stored.value;
+        candidate = { origin: "stored", credentials: stored.value };
       }
     } else {
       notice = fragmentErrorNotice(fragment.failure.reason);
     }
 
-    if (credentials === undefined) {
+    if (candidate === undefined) {
       const next: ConnectorState =
         notice === undefined
           ? { status: "disconnected" }
@@ -118,9 +135,12 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
     get.set(stateAtom, {
       status: "connecting",
-      port: credentials.port,
+      port: candidate.credentials.port,
     });
-    const next = yield* validateCredentials(credentials);
+    const next = yield* validateCredentials(
+      candidate.credentials,
+      candidate.origin,
+    );
     get.set(stateAtom, next);
     return next;
   });
@@ -151,7 +171,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       port: credentials.port,
       ...(snapshot === undefined ? {} : { previous: snapshot }),
     });
-    const next = yield* validateCredentials(credentials, snapshot);
+    const next = yield* validateCredentials(credentials, "stored", snapshot);
     get.set(stateAtom, next);
   });
 

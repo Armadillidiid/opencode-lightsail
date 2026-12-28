@@ -105,6 +105,7 @@ const installBrowserGlobals = (hash: string) => {
 interface RecordedRequest {
   readonly url: string;
   readonly authorization: string | null;
+  readonly storedDuringRequest: string | null;
 }
 
 type FetchHandler = (request: RecordedRequest) => Response | Promise<Response>;
@@ -136,6 +137,7 @@ const createHarness = (options: HarnessOptions = {}) => {
             ? input.toString()
             : input.url,
       authorization: headers.get("authorization"),
+      storedDuringRequest: fakeStorage.data.get(ConnectorStorageKey) ?? null,
     };
     requests.push(request);
     return handler(request);
@@ -262,6 +264,9 @@ describe("web connector orchestration", () => {
         expect(requests).toHaveLength(1);
         expect(requests[0]?.url).toContain("http://127.0.0.1:2222/connector");
         expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
         expect(browser.replaceCalls).toEqual([
           { data: { keep: true }, url: "/connect?keep=1" },
         ]);
@@ -377,6 +382,112 @@ describe("web connector orchestration", () => {
         expect(state).toEqual({ status: "invalid-token", port: 48456 });
         expect(storage.data.has(ConnectorStorageKey)).toBe(false);
         expect(storedCredentials()).toBeUndefined();
+      },
+    ));
+
+  it("does not persist an unreachable fragment candidate when no session exists", () =>
+    withHarness(
+      {
+        hash: "#token=" + tokenB + "&port=2222",
+        handler: () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const state = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+
+        expect(state).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBeNull();
+        expect(storage.calls.filter((call) => call.startsWith("set:"))).toEqual(
+          [],
+        );
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+        expect(storedCredentials()).toBeUndefined();
+      },
+    ));
+
+  it("leaves an existing saved connection untouched when a fragment candidate is unreachable", () =>
+    withHarness(
+      {
+        hash: "#token=" + tokenB + "&port=2222",
+        stored: { token: tokenA, port: 1111 },
+        handler: () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const state = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+
+        expect(state).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 1111,
+        });
+      },
+    ));
+
+  it("preserves a previously saved connection when a fragment candidate is rejected with 401", () =>
+    withHarness(
+      {
+        hash: "#token=" + tokenB + "&port=2222",
+        stored: { token: tokenA, port: 1111 },
+        handler: () => unauthorizedResponse(),
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const state = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "invalid-token",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+
+        expect(state).toEqual({ status: "invalid-token", port: 2222 });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[0]?.storedDuringRequest).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 1111,
+        });
       },
     ));
 

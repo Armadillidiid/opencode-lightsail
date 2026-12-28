@@ -114,7 +114,11 @@ export interface ConnectorConnectionShape {
     credentials: ConnectorCredentials,
   ) => Effect.Effect<void, InvalidConnectorCredentials>;
   readonly clear: () => Effect.Effect<void>;
-  readonly ingestFragment: (
+  /**
+   * Parses and strips the URL fragment without touching storage. Callers
+   * validate the returned candidate and only then call `save`.
+   */
+  readonly takeFragment: (
     options?: TakeConnectorFragmentOptions,
   ) => Effect.Effect<ConnectorCredentials, ConnectorFragmentError>;
 }
@@ -150,20 +154,16 @@ export const layerConnectorConnection = Layer.effect(
       }),
     );
 
-    const ingestFragment: ConnectorConnectionShape["ingestFragment"] =
-      Effect.fn("ConnectorConnection.ingestFragment")(function* (
-        options?: TakeConnectorFragmentOptions,
-      ) {
-        const parsed = takeConnectorFragment(options);
-        if (Result.isFailure(parsed)) {
-          return yield* Effect.fail(parsed.failure);
-        }
-        // The fragment decoder and storage save share the same schema; a
-        // save failure here is an invariant violation, not a user error.
-        yield* Effect.orDie(save(parsed.success));
-        return parsed.success;
-      });
+    const takeFragment: ConnectorConnectionShape["takeFragment"] = Effect.fn(
+      "ConnectorConnection.takeFragment",
+    )(function* (options?: TakeConnectorFragmentOptions) {
+      const parsed = takeConnectorFragment(options);
+      if (Result.isFailure(parsed)) {
+        return yield* Effect.fail(parsed.failure);
+      }
+      return parsed.success;
+    });
 
-    return { load, save, clear, ingestFragment };
+    return { load, save, clear, takeFragment };
   }),
 );

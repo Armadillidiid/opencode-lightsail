@@ -173,7 +173,7 @@ The Local connector CLI runs on the operator's computer and lets the hosted fron
 opencode-bazook-connector [--yes] [--open]
 ```
 
-It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. Startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout. `--open` opens the bare hosted frontend origin without the token.
+It binds only to loopback `127.0.0.1`, warns before starting, and requires consent unless you pass `--yes`. After the listener binds, startup prints the connect URL (token and port in the URL fragment) and a manual token to stdout; bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token.
 
 | Setting                 | Default                                                   | Purpose                                                                                                                                                                                                             |
 | ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

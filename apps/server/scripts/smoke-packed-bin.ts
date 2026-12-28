@@ -142,24 +142,13 @@ const verifyHandoff = async (binPath: string): Promise<void> => {
     assert.ok(stderr.includes("WARNING"));
     assert.ok(!stderr.includes(token), "token must not leak to stderr");
 
-    const healthDeadline = Date.now() + 10000;
-    let healthy = false;
-    while (Date.now() < healthDeadline) {
-      try {
-        const response = await fetch(
-          "http://127.0.0.1:" + String(port) + "/health",
-        );
-        if (response.ok) {
-          assert.ok((await response.text()).includes('"status":"ok"'));
-          healthy = true;
-          break;
-        }
-      } catch {
-        // Retry briefly in case the first fetch races listener scheduling.
-      }
-      await delay(100);
-    }
-    assert.ok(healthy, "packed bin server did not become healthy");
+    // The listener is bound before the handoff is printed.
+    const response = await fetch(
+      "http://127.0.0.1:" + String(port) + "/health",
+      { signal: AbortSignal.timeout(5000) },
+    );
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes('"status":"ok"'));
   } finally {
     await stopChild(child);
   }

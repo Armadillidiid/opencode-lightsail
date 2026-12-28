@@ -1,12 +1,14 @@
 import type { Readable, Writable } from "node:stream";
 import { encodeConnectorFragment } from "@opencode-bazook/contracts";
 import {
+  Cause,
   Effect,
   Layer,
   Logger,
   type PlatformError,
   Redacted,
   Result,
+  Runtime,
 } from "effect";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { ChildProcess } from "effect/process";
@@ -199,12 +201,25 @@ const defaultStartServer = ({
           ),
         ),
       ),
+      // Fatal causes are reported explicitly to stderr so stdout remains only
+      // the two handoff lines; the default runMain reporter writes to stdout.
+      Effect.tapCause((cause) =>
+        Effect.sync(() => {
+          if (Cause.hasInterruptsOnly(cause)) {
+            return;
+          }
+          if (!Runtime.getErrorReported(Cause.squash(cause))) {
+            return;
+          }
+          process.stderr.write(Cause.pretty(cause) + "\n");
+        }),
+      ),
       // Effect's server runtime logs "Listening on ..." by default. Route all
       // runtime logs to stderr so stdout remains only the two handoff lines.
       Effect.provideService(Logger.LogToStderr, true),
     );
 
-    NodeRuntime.runMain(program);
+    NodeRuntime.runMain(program, { disableErrorReporting: true });
   });
 
 const defaultConfirm: ConfirmConsent = (options) =>

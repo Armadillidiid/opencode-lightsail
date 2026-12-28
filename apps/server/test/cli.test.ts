@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { decodeConnectorFragment } from "@opencode-bazook/contracts";
 import { Effect, Redacted, Result } from "effect";
+import { createServer, type Server } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import {
   clackIntroTitle,
@@ -31,6 +32,32 @@ const createOutput = () => {
 };
 
 const testToken = "test-token-abc123";
+
+const withOccupiedPort = <A, E>(
+  use: (port: number) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | Error> =>
+  Effect.acquireUseRelease(
+    Effect.callback<{ readonly server: Server; readonly port: number }, Error>(
+      (resume) => {
+        const server = createServer();
+        server.once("error", (error) => resume(Effect.fail(error)));
+        server.listen(0, "127.0.0.1", () => {
+          const address = server.address();
+          if (address === null || typeof address === "string") {
+            server.close();
+            resume(Effect.fail(new Error("Expected an inet address")));
+            return;
+          }
+          resume(Effect.succeed({ server, port: address.port }));
+        });
+      },
+    ),
+    ({ port }) => use(port),
+    ({ server }) =>
+      Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void));
+      }),
+  );
 
 const makeDeps = (overrides: Partial<CliDeps> = {}) => {
   const stdout = createOutput();
@@ -266,6 +293,34 @@ describe("runCli", () => {
     );
     assert.notInclude(harness.stderr.text(), testToken);
   });
+
+  it.live("fails without handoff when the configured port is occupied", () =>
+    withOccupiedPort((port) =>
+      Effect.gen(function* () {
+        const harness = makeDeps({
+          env: {
+            PORT: String(port),
+            CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+          },
+          startServer: undefined,
+        });
+
+        const exitCode = yield* Effect.promise(() =>
+          runCli(["--yes", "--open"], harness.deps),
+        );
+
+        assert.strictEqual(exitCode, 1);
+        assert.strictEqual(harness.stdout.text(), "");
+        assert.deepStrictEqual(harness.opened, []);
+        assert.include(
+          harness.stderr.text(),
+          "Failed to start Local connector:",
+        );
+        assert.include(harness.stderr.text(), "EADDRINUSE");
+        assert.notInclude(harness.stderr.text(), testToken);
+      }),
+    ),
+  );
 
   it("declines cleanly without token generation, listener, or stdout", async () => {
     const harness = makeDeps({ confirm: () => Effect.succeed(false) });

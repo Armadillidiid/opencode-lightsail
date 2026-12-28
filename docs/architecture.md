@@ -20,7 +20,7 @@ Run CDK commands from the repository root with `pnpm --filter @opencode-bazook/i
 
 ### Local connector CLI boundary
 
-The Local connector CLI runs one Effect program for config resolution, consent gating, server startup, handoff output, and optional browser launch. Browser launch uses the Effect `ChildProcessSpawner` platform service, and server lifecycle readiness is bridged through typed Effect callbacks. Terminal interaction is the intentional boundary: `apps/server/src/auth/consent.ts` wraps `@clack/prompts` and `node:readline` in Promises and writes injected Node streams because those interactive libraries own stdin/stderr directly. That module is consumed only by the CLI entry layer, never by Effect server services or layers; the top-level `runCli` and Node runtime adapters are the only bridges back to process APIs.
+The Local connector CLI runs one Effect program for config resolution, consent gating, server startup, handoff output, and optional browser launch. Browser launch uses the Effect `ChildProcessSpawner` platform service, and server lifecycle readiness is bridged through typed Effect callbacks so the listener binds before the handoff is written; bind failures exit non-zero with no handoff or browser launch, and fatal runtime causes go to stderr rather than stdout. Terminal interaction is the intentional boundary: `apps/server/src/auth/consent.ts` wraps `@clack/prompts` and `node:readline` in Promises and writes injected Node streams because those interactive libraries own stdin/stderr directly. That module is consumed only by the CLI entry layer, never by Effect server services or layers; the top-level `runCli` and Node runtime adapters are the only bridges back to process APIs.
 
 ## Deployment shape
 

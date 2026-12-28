@@ -133,8 +133,9 @@ export const encodeConnectorFragment = (
 };
 
 /**
- * Decode the URL fragment handoff format into validated connector credentials.
- * The fragment is the only handoff channel; query parameters are never read.
+ * Decode the URL fragment handoff format (`#token=<token>&port=<port>`) into
+ * validated connector credentials. The fragment is the only handoff channel;
+ * query parameters are never read.
  */
 export const decodeConnectorFragment = (
   hash: string,
@@ -148,39 +149,16 @@ export const decodeConnectorFragment = (
   }
 
   const segments = raw.split("&");
-  if (segments.length > 2) {
+  if (segments.length !== 2) {
+    return Result.fail(malformedFragment());
+  }
+  const [tokenSegment, portSegment] = segments;
+  if (!tokenSegment.startsWith("token=") || !portSegment.startsWith("port=")) {
     return Result.fail(malformedFragment());
   }
 
-  let tokenValue: string | undefined;
-  let portValue: string | undefined;
-  const seen = new Set<string>();
-
-  for (const segment of segments) {
-    const separator = segment.indexOf("=");
-    if (separator <= 0) {
-      return Result.fail(malformedFragment());
-    }
-    const key = segment.slice(0, separator);
-    if (key !== "token" && key !== "port") {
-      return Result.fail(malformedFragment());
-    }
-    if (seen.has(key)) {
-      return Result.fail(malformedFragment());
-    }
-    seen.add(key);
-
-    const decoded = decodeFragmentValue(segment.slice(separator + 1));
-    if (decoded === undefined) {
-      return Result.fail(malformedFragment());
-    }
-    if (key === "token") {
-      tokenValue = decoded;
-    } else {
-      portValue = decoded;
-    }
-  }
-
+  const tokenValue = decodeFragmentValue(tokenSegment.slice("token=".length));
+  const portValue = decodeFragmentValue(portSegment.slice("port=".length));
   if (tokenValue === undefined || portValue === undefined) {
     return Result.fail(malformedFragment());
   }

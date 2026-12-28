@@ -101,10 +101,10 @@ it.effect("parses token and port from the fragment only", () =>
       assert.strictEqual(parsed.success.port, port);
     }
 
-    const reversed = parseConnectorFragment(
-      "#port=" + port + "&token=" + token,
+    assertFragmentError(
+      parseConnectorFragment("#port=" + port + "&token=" + token),
+      "malformed-fragment",
     );
-    assert.isTrue(Result.isSuccess(reversed));
   }),
 );
 

@@ -52,6 +52,8 @@ describe("connector credential codec", () => {
     > = [
       ["", "missing-fragment"],
       ["#port=" + port, "malformed-fragment"],
+      ["#port=" + port + "&token=" + token, "malformed-fragment"],
+      ["#token=" + token + "&extra=1", "malformed-fragment"],
       ["#token=bad/token&port=" + port, "invalid-token"],
       ["#token=" + token + "&port=080", "invalid-port"],
       ["#token=" + token + "&port=70000", "invalid-port"],

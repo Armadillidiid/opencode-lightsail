@@ -25,6 +25,7 @@ const TestAppLayer = Layer.mergeAll(
   ApiLive,
   makeConnectorSecurityLayer(
     makeConnectorSecurityPolicy({
+      host: "127.0.0.1",
       port: Port,
       allowedOrigins: AllowedOrigins,
     }),
@@ -110,14 +111,10 @@ const expectUnauthorized = (
   });
 
 describe("Connector security middleware", () => {
-  it.effect("allows health on every loopback Host", () =>
+  it.effect("allows health on bound IPv4 and localhost Hosts", () =>
     withHandler((handler) =>
       Effect.gen(function* () {
-        for (const host of [
-          `127.0.0.1:${Port}`,
-          `localhost:${Port}`,
-          `[::1]:${Port}`,
-        ]) {
+        for (const host of [`127.0.0.1:${Port}`, `localhost:${Port}`]) {
           const response = yield* send(
             handler,
             makeRequest("/health", { host }),
@@ -128,6 +125,20 @@ describe("Connector security middleware", () => {
         }
       }),
     ),
+  );
+
+  it.effect(
+    "rejects IPv6 loopback Host while the listener binds IPv4 only",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          const response = yield* send(
+            handler,
+            makeRequest("/health", { host: `[::1]:${Port}` }),
+          );
+          yield* expectForbidden(response, "host_not_allowed");
+        }),
+      ),
   );
 
   it.effect("rejects missing and spoofed Host values with typed 403 JSON", () =>
@@ -143,6 +154,7 @@ describe("Connector security middleware", () => {
           `evil.example:${Port}`,
           `127.0.0.1:${Port + 1}`,
           `localhost:${Port + 1}`,
+          `[::1]:${Port}`,
         ]) {
           const response = yield* send(
             handler,

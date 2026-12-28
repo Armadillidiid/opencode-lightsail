@@ -1,7 +1,6 @@
 import { Effect, Layer, Option } from "effect";
 import {
   ConnectorForbidden,
-  ConnectorHost,
   type ConnectorForbiddenReason,
 } from "@opencode-bazook/contracts";
 import {
@@ -23,11 +22,13 @@ export const CorsMaxAgeSeconds = 600;
 
 export const PrivateNetworkHeader = "access-control-allow-private-network";
 
-export const loopbackHostsForPort = (port: number): ReadonlyArray<string> => [
-  `${ConnectorHost}:${port}`,
-  `localhost:${port}`,
-  `[::1]:${port}`,
-];
+export const allowedHostsForBind = (
+  host: string,
+  port: number,
+): ReadonlyArray<string> => {
+  const bindHost = host.includes(":") ? `[${host}]` : host;
+  return [`${bindHost}:${port}`, `localhost:${port}`];
+};
 
 export interface ConnectorSecurityPolicy {
   readonly allowedHosts: ReadonlyArray<string>;
@@ -35,10 +36,11 @@ export interface ConnectorSecurityPolicy {
 }
 
 export const makeConnectorSecurityPolicy = (options: {
+  readonly host: string;
   readonly port: number;
   readonly allowedOrigins: ReadonlyArray<string>;
 }): ConnectorSecurityPolicy => ({
-  allowedHosts: loopbackHostsForPort(options.port),
+  allowedHosts: allowedHostsForBind(options.host, options.port),
   allowedOrigins: [...new Set(options.allowedOrigins)],
 });
 

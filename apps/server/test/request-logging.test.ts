@@ -45,6 +45,7 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     ApiLive,
     makeConnectorSecurityLayer(
       makeConnectorSecurityPolicy({
+        host: "127.0.0.1",
         port: Port,
         allowedOrigins: [HostedWebOrigin, ...DefaultDevWebOrigins],
       }),

@@ -62,6 +62,7 @@ export const SecurityLive = Layer.unwrap(
   Effect.map(ConnectorConfig, (config) =>
     makeConnectorSecurityLayer(
       makeConnectorSecurityPolicy({
+        host: config.host,
         port: config.port,
         allowedOrigins: config.allowedOrigins,
       }),

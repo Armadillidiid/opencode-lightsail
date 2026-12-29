@@ -22,7 +22,16 @@ import {
   invalidValue,
   stringError,
   tailscaleHttpsPortError,
+  type IssueLike,
 } from "./errors.ts";
+
+const digitStringSchema = z
+  .string()
+  .regex(/^[0-9]+$/)
+  .transform(Number);
+
+const integerInputSchema = (error: (issue: IssueLike) => string) =>
+  z.union([z.int(), digitStringSchema], { error });
 
 const hostnameSchema = z
   .string({ error: stringError("hostname") })
@@ -64,6 +73,10 @@ const subnetIdSchema = z
   })
   .optional();
 
+/**
+ * Deprecated: ignored by the Deployment form; kept for compatibility.
+ * Removal and always-latest OpenCode bootstrap behavior are future work.
+ */
 const opencodeVersionSchema = z
   .string({ error: stringError("opencodeVersion") })
   .regex(OPENCODE_VERSION_PATTERN, {
@@ -72,7 +85,12 @@ const opencodeVersionSchema = z
       "must be a semantic version like 2.6.4",
     ),
   })
-  .default(DEFAULTS.opencodeVersion);
+  .default(DEFAULTS.opencodeVersion)
+  .meta({
+    deprecated: true,
+    description:
+      "Deprecated: ignored by the Deployment form; removal and always-latest OpenCode bootstrap behavior are future work.",
+  });
 
 const dnsModeSchema = z
   .enum(DNS_MODES, {
@@ -106,6 +124,10 @@ const recordNameSchema = z
   })
   .optional();
 
+/**
+ * Deprecated: ignored by the Deployment form; the bucket name is derived by
+ * default. Removal is future work.
+ */
 const bucketNameSchema = z
   .string({ error: stringError("bucketName") })
   .regex(BUCKET_NAME_PATTERN, {
@@ -114,28 +136,30 @@ const bucketNameSchema = z
       "must be 3-63 lowercase letters, digits, or hyphens, start and end with a letter or digit",
     ),
   })
-  .optional();
+  .optional()
+  .meta({
+    deprecated: true,
+    description:
+      "Deprecated: ignored by the Deployment form; the bucket name is derived by default, and removal is future work.",
+  });
 
-const backupRetentionDaysSchema = z
-  .union(
-    [
-      z.int(),
-      z
-        .string()
-        .regex(/^[0-9]+$/)
-        .transform(Number),
-    ],
-    {
-      error: backupRetentionError,
-    },
-  )
+/**
+ * Deprecated: ignored by the Deployment form; the 30-day default applies.
+ * Removal is future work.
+ */
+const backupRetentionDaysSchema = integerInputSchema(backupRetentionError)
   .pipe(
     z
       .int({ error: backupRetentionError })
       .min(1, { error: backupRetentionError })
       .max(MAX_BACKUP_RETENTION_DAYS, { error: backupRetentionError }),
   )
-  .default(DEFAULTS.backupRetentionDays);
+  .default(DEFAULTS.backupRetentionDays)
+  .meta({
+    deprecated: true,
+    description:
+      "Deprecated: ignored by the Deployment form; the 30-day default applies, and removal is future work.",
+  });
 
 const exposureSchema = z
   .enum(EXPOSURE_MODES, {
@@ -164,19 +188,7 @@ const tailscaleHttpsPortValueSchema = z.union(
   { error: tailscaleHttpsPortError },
 );
 
-const tailscaleHttpsPortSchema = z
-  .union(
-    [
-      z.int(),
-      z
-        .string()
-        .regex(/^[0-9]+$/)
-        .transform(Number),
-    ],
-    {
-      error: tailscaleHttpsPortError,
-    },
-  )
+const tailscaleHttpsPortSchema = integerInputSchema(tailscaleHttpsPortError)
   .pipe(tailscaleHttpsPortValueSchema)
   .default(DEFAULTS.tailscaleHttpsPort);
 

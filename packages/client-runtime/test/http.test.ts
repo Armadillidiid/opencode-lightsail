@@ -1,11 +1,17 @@
 import { assert, it } from "@effect/vitest";
 import { Duration, Effect, Redacted } from "effect";
+import type {
+  DeploymentSnapshot,
+  DeploymentSummary,
+} from "@opencode-bazook/contracts";
 import {
+  ConnectorConflict,
   ConnectorForbidden,
   ConnectorHealth,
   ConnectorHttp,
   ConnectorHttpCache,
   ConnectorInvalidRequest,
+  ConnectorNotFound,
   ConnectorProtocolError,
   ConnectorTimeout,
   ConnectorUnauthorized,
@@ -20,6 +26,8 @@ const baseUrl = "http://127.0.0.1:48456";
 
 interface RecordedRequest {
   readonly url: string;
+  readonly method: string;
+  readonly body: string | null;
   readonly authorization: string | null;
   readonly b3: string | null;
   readonly traceparent: string | null;
@@ -71,6 +79,13 @@ const makeFetch = (
   const requests: RecordedRequest[] = [];
   const fetchImpl: typeof globalThis.fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
+    const bodyInit = init?.body;
+    const body =
+      typeof bodyInit === "string"
+        ? bodyInit
+        : bodyInit instanceof Uint8Array
+          ? new TextDecoder().decode(bodyInit)
+          : null;
     const request: RecordedRequest = {
       url:
         typeof input === "string"
@@ -78,6 +93,8 @@ const makeFetch = (
           : input instanceof URL
             ? input.toString()
             : input.url,
+      method: init?.method ?? "GET",
+      body,
       authorization: headers.get("authorization"),
       b3: headers.get("b3"),
       traceparent: headers.get("traceparent"),
@@ -264,6 +281,28 @@ it.effect("maps a transport failure to ConnectorUnreachable", () => {
     Effect.provide(
       layerConnectorHttp({
         baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("maps an invalid base URL to ConnectorProtocolError", () => {
+  const mock = makeFetch(() =>
+    jsonResponse({ name: "opencode-bazook", version: "0.1.0" }),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.describe());
+
+    assert.instanceOf(error, ConnectorProtocolError);
+    assert.strictEqual(error.message, "Connector URL is invalid");
+    assertTokenNotLeaked(error, token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl: "http://exa mple",
         token: Redacted.make(token),
         fetch: mock.fetch,
       }),
@@ -612,4 +651,238 @@ it.effect("maps invalid health responses to ConnectorProtocolError", () => {
 
     assert.instanceOf(error, ConnectorProtocolError);
   }).pipe(Effect.provide(layerConnectorHealth));
+});
+
+const identity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "us-east-1",
+};
+
+const queuedSnapshot: DeploymentSnapshot = {
+  id: "dep-1",
+  stackId: "OpenCodeBazook",
+  status: "queued",
+  phase: "queued",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  startedAt: null,
+  finishedAt: null,
+  lastSeq: 0,
+  truncated: false,
+  events: [],
+};
+
+const queuedSummary: DeploymentSummary = {
+  id: "dep-1",
+  stackId: "OpenCodeBazook",
+  status: "queued",
+  phase: "queued",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  startedAt: null,
+  finishedAt: null,
+  lastSeq: 0,
+  truncated: false,
+};
+
+it.effect("reads AWS identity with bearer auth", () => {
+  const mock = makeFetch(() => jsonResponse(identity));
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const result = yield* service.awsIdentity();
+
+    assert.deepStrictEqual(result, identity);
+    assert.strictEqual(mock.requests.length, 1);
+    assert.include(mock.requests[0]?.url ?? "", "/aws/identity");
+    assert.strictEqual(mock.requests[0]?.method, "GET");
+    assert.strictEqual(mock.requests[0]?.authorization, "Bearer " + token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect(
+  "creates one deployment with the credential-free request payload",
+  () => {
+    const mock = makeFetch(() => jsonResponse({ id: "dep-1" }, 202));
+    return Effect.gen(function* () {
+      const service = yield* ConnectorHttp;
+      const created = yield* service.createDeployment({
+        instanceType: "t3.medium",
+        exposure: "caddy",
+        tlsMode: "http",
+        stackId: "OpenCodeBazook",
+      });
+
+      assert.deepStrictEqual(created, { id: "dep-1" });
+      assert.strictEqual(mock.requests.length, 1);
+      const request = mock.requests.at(0);
+      if (request === undefined) {
+        throw new Error("Expected a recorded request");
+      }
+      assert.strictEqual(request.method, "POST");
+      assert.include(request.url, "/deployments");
+      assert.strictEqual(request.authorization, "Bearer " + token);
+      const body = request.body ?? "";
+      assert.include(body, '"instanceType":"t3.medium"');
+      assert.include(body, '"exposure":"caddy"');
+      assert.include(body, '"tlsMode":"http"');
+      assert.include(body, '"stackId":"OpenCodeBazook"');
+      for (const forbidden of [
+        "opencodeVersion",
+        "bucketName",
+        "backupRetentionDays",
+        "hostname",
+        "region",
+        "password",
+        "token",
+      ]) {
+        assert.notInclude(body, forbidden);
+      }
+    }).pipe(
+      Effect.provide(
+        layerConnectorHttp({
+          baseUrl,
+          token: Redacted.make(token),
+          fetch: mock.fetch,
+        }),
+      ),
+    );
+  },
+);
+
+it.effect("fetches a deployment snapshot with an afterSeq cursor", () => {
+  const mock = makeFetch(() => jsonResponse(queuedSnapshot));
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const snapshot = yield* service.getDeployment("dep-1", { afterSeq: 0 });
+
+    assert.deepStrictEqual(snapshot, queuedSnapshot);
+    assert.strictEqual(mock.requests.length, 1);
+    const request = mock.requests.at(0);
+    if (request === undefined) {
+      throw new Error("Expected a recorded request");
+    }
+    assert.strictEqual(request.method, "GET");
+    assert.include(request.url, "/deployments/dep-1");
+    assert.include(request.url, "afterSeq=0");
+    assert.strictEqual(request.authorization, "Bearer " + token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("lists deployments", () => {
+  const mock = makeFetch(() => jsonResponse([queuedSummary]));
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const summaries = yield* service.listDeployments();
+
+    assert.deepStrictEqual(summaries, [queuedSummary]);
+    assert.strictEqual(mock.requests.length, 1);
+    assert.include(mock.requests[0]?.url ?? "", "/deployments");
+    assert.strictEqual(mock.requests[0]?.method, "GET");
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("preserves typed conflict and not-found contract errors", () => {
+  const mock = makeFetch((request) => {
+    if (request.method === "POST") {
+      return jsonResponse(
+        {
+          _tag: "ConnectorConflict",
+          message: "Deployment is already active",
+          kind: "active",
+        },
+        409,
+      );
+    }
+    return jsonResponse(
+      {
+        _tag: "ConnectorNotFound",
+        message: "Deployment not found",
+        kind: "deployment",
+      },
+      404,
+    );
+  });
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const conflict = yield* Effect.flip(
+      service.createDeployment({
+        instanceType: "t3.medium",
+        exposure: "caddy",
+        tlsMode: "http",
+        stackId: "OpenCodeBazook",
+      }),
+    );
+    assert.instanceOf(conflict, ConnectorConflict);
+    assert.strictEqual(conflict.message, "Deployment is already active");
+    assert.strictEqual(conflict.kind, "active");
+
+    const missing = yield* Effect.flip(service.getDeployment("missing"));
+    assert.instanceOf(missing, ConnectorNotFound);
+    assert.strictEqual(missing.message, "Deployment not found");
+    assert.strictEqual(missing.kind, "deployment");
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("maps undeclared status failures to typed contract errors", () => {
+  const mock = makeFetch((request) => {
+    if (request.method === "POST") {
+      return new Response("busy", { status: 409 });
+    }
+    return new Response("missing", { status: 404 });
+  });
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const conflict = yield* Effect.flip(
+      service.createDeployment({
+        instanceType: "t3.medium",
+        exposure: "caddy",
+        tlsMode: "http",
+        stackId: "OpenCodeBazook",
+      }),
+    );
+    assert.instanceOf(conflict, ConnectorConflict);
+
+    const missing = yield* Effect.flip(service.getDeployment("missing"));
+    assert.instanceOf(missing, ConnectorNotFound);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
 });

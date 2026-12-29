@@ -17,6 +17,11 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  * in 1..MAX_BACKUP_RETENTION_DAYS. Invalid values throw context-keyed errors
  * through loadConfig.
  *
+ * Deprecated fields: opencodeVersion, bucketName, and backupRetentionDays are
+ * ignored by the Deployment form; they remain accepted with unchanged
+ * defaults/validation. Removal, plus always-latest OpenCode bootstrap behavior
+ * for opencodeVersion, is future work.
+ *
  * Exposure defaults to caddy. Tailscale exposure resolves to hostname, access
  * (serve/funnel), httpsPort (443/8443/10000), and authKeyParameterName. Tailscale
  * requires tailscaleHostname and rejects route53 DNS and tlsMode=http. Under

@@ -1,0 +1,120 @@
+import type { DeploymentSnapshot } from "@opencode-bazook/contracts";
+import { ArrowLeft, RefreshCw, Rocket } from "lucide-react";
+import { Badge } from "#/components/ui/badge.tsx";
+import { Button } from "#/components/ui/button.tsx";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "#/components/ui/card.tsx";
+import { Spinner } from "#/components/ui/spinner.tsx";
+import { DeploymentPageHeader } from "./components/DeploymentPageHeader.tsx";
+import { DeploymentProgressDetails } from "./components/DeploymentProgressDetails.tsx";
+import { LoadingState } from "./components/LoadingState.tsx";
+import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
+import {
+  isTerminalDeploymentStatus,
+  type DeploymentProgressState,
+} from "./deployment-progress.ts";
+
+export interface DeploymentProgressViewProps {
+  readonly id: string;
+  readonly progress: DeploymentProgressState;
+  readonly onRetry: () => void;
+  readonly onNewDeployment: () => void;
+}
+
+const statusVariant: Record<
+  DeploymentSnapshot["status"],
+  "default" | "secondary" | "destructive"
+> = {
+  succeeded: "default",
+  failed: "destructive",
+  queued: "secondary",
+  running: "secondary",
+};
+
+export function DeploymentProgressView({
+  id,
+  progress,
+  onRetry,
+  onNewDeployment,
+}: DeploymentProgressViewProps) {
+  const { snapshot, loading, polling, requestError } = progress;
+  const terminal =
+    snapshot !== undefined && isTerminalDeploymentStatus(snapshot.status);
+
+  return (
+    <div className="flex flex-col gap-5">
+      <DeploymentPageHeader
+        title="Deployment progress"
+        description="Live status and events from the Local connector."
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onNewDeployment}
+          >
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            New deployment
+          </Button>
+        }
+      />
+
+      <Card className="bg-card/85">
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex size-7 items-center justify-center rounded-md bg-muted">
+                <Rocket className="size-3.5" aria-hidden="true" />
+              </span>
+              <div>
+                <CardTitle>Deployment</CardTitle>
+                <CardDescription className="font-mono text-xs">
+                  {id}
+                </CardDescription>
+              </div>
+            </div>
+            {snapshot !== undefined && (
+              <div className="flex items-center gap-2">
+                {!terminal && polling && (
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Spinner
+                      className="size-3"
+                      aria-label="Polling deployment progress"
+                    />
+                    Polling
+                  </span>
+                )}
+                <Badge variant={statusVariant[snapshot.status]}>
+                  {snapshot.status}
+                </Badge>
+              </div>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          {loading && snapshot === undefined ? (
+            <LoadingState label="Loading deployment snapshot" />
+          ) : requestError !== undefined && snapshot === undefined ? (
+            <RetryErrorAlert
+              title="Could not load deployment"
+              message={requestError}
+              onRetry={onRetry}
+              icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
+            />
+          ) : snapshot !== undefined ? (
+            <DeploymentProgressDetails
+              snapshot={snapshot}
+              requestError={requestError}
+              onRetry={onRetry}
+            />
+          ) : null}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

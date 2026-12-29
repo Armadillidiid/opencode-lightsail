@@ -318,7 +318,7 @@ const defaultSpinnerFactory = (output: Writable): ClackSpinnerHandle =>
  * "Checking AWS authentication..."; stop() clears it (or prints a final
  * message), and error() terminates it with a failure message. Non-interactive
  * or non-TTY outputs get a no-op controller. Lifecycle calls are idempotent so
- * callers can tie them to a Promise or Effect ensuring/finalizer.
+ * callers can tie them to an Effect ensuring/finalizer.
  */
 export const createClackAuthSpinner = (
   options: ClackAuthSpinnerOptions,
@@ -370,27 +370,6 @@ export const createClackAuthSpinner = (
       return active;
     },
   };
-};
-
-/**
- * Promise adapter that starts the auth spinner before running task, then stops
- * it on success or errors it on rejection. Errors are rethrown unchanged so the
- * caller keeps its existing failure message path.
- */
-export const withClackAuthSpinner = async <T>(
-  options: ClackAuthSpinnerOptions,
-  task: () => Promise<T>,
-): Promise<T> => {
-  const spinner = createClackAuthSpinner(options);
-  spinner.start();
-  try {
-    const result = await task();
-    spinner.stop();
-    return result;
-  } catch (error) {
-    spinner.error();
-    throw error;
-  }
 };
 
 /** Orange warning step shown before starting the interactive CLI login. */

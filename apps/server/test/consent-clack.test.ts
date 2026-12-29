@@ -24,7 +24,6 @@ import {
   styleDim,
   styleGreen,
   styleOrange,
-  withClackAuthSpinner,
 } from "../src/auth/consent.ts";
 
 const escape = "\u001b";
@@ -357,45 +356,6 @@ describe("clack auth status helpers", () => {
       output.text(),
       "Authenticated as: arn:aws:iam::123456789012:user/operator",
     );
-  });
-
-  it("ties spinner completion to a Promise in withClackAuthSpinner", async () => {
-    const events: string[] = [];
-    const tty = createTtyOutput();
-    const result = await withClackAuthSpinner(
-      { output: tty.stream, spinnerFactory: () => makeFakeSpinner(events) },
-      async () => 42,
-    );
-    assert.strictEqual(result, 42);
-    assert.deepStrictEqual(events, [
-      "start:Checking AWS authentication...",
-      "clear",
-    ]);
-
-    const failureEvents: string[] = [];
-    let captured: unknown;
-    try {
-      await withClackAuthSpinner(
-        {
-          output: tty.stream,
-          spinnerFactory: () => makeFakeSpinner(failureEvents),
-        },
-        async () => {
-          throw new Error("auth failed");
-        },
-      );
-    } catch (error) {
-      captured = error;
-    }
-    assert.instanceOf(captured, Error);
-    assert.strictEqual(
-      captured instanceof Error ? captured.message : "",
-      "auth failed",
-    );
-    assert.deepStrictEqual(failureEvents, [
-      "start:Checking AWS authentication...",
-      "error:AWS authentication failed",
-    ]);
   });
 
   it("renders the orange login warning with a NO_COLOR fallback", () => {

@@ -7,12 +7,21 @@ import {
   Api,
   ConnectorPrincipal,
   type AwsIdentity as AwsIdentityPayload,
+  type ConnectorConflict,
   type ConnectorDescriptor,
+  type ConnectorInvalidRequest,
+  type ConnectorNotFound,
+  type DeploymentCreated,
+  type DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
+import {
+  DeploymentService,
+  DeploymentServiceLive,
+} from "./deployments/service.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
 import {
@@ -68,12 +77,38 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           };
         },
       ),
+      createDeployment: Effect.fn("ConnectorHandlers.createDeployment")(
+        function* ({
+          payload,
+        }): Effect.fn.Return<
+          DeploymentCreated,
+          ConnectorInvalidRequest | ConnectorConflict,
+          ConnectorPrincipal | AwsIdentity | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const identity = yield* AwsIdentity;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.create(payload, identity);
+        },
+      ),
+      getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
+        params,
+      }): Effect.fn.Return<
+        DeploymentSnapshot,
+        ConnectorNotFound,
+        ConnectorPrincipal | DeploymentService
+      > {
+        yield* ConnectorPrincipal;
+        const deployments = yield* DeploymentService;
+        return yield* deployments.get(params.id);
+      }),
     }),
 );
 
 export const ConnectorApiLive = ConnectorHandlers.pipe(
   Layer.provide(schemaErrorLayer),
   Layer.provideMerge(ConnectorAuthLive),
+  HttpRouter.provideRequest(DeploymentServiceLive),
 );
 
 export const ApiLive = HttpApiBuilder.layer(Api).pipe(

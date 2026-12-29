@@ -1,0 +1,386 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Context, Deferred, Effect, Layer, Schema } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import {
+  ConnectorConflict,
+  ConnectorInvalidRequest,
+  ConnectorNotFound,
+  ConnectorUnauthorized,
+  DeploymentCreated,
+  DeploymentSnapshot,
+  type AwsIdentity,
+  type DeploymentOutputs,
+} from "@opencode-bazook/contracts";
+import { ConnectorToken } from "../src/auth/token.ts";
+import { AwsIdentity as AwsIdentityService } from "../src/aws/identity.ts";
+import {
+  CdkToolkitError,
+  type CdkToolkitAdapter,
+  type CdkToolkitDeploymentInput,
+} from "../src/deployments/cdk-toolkit.ts";
+import {
+  DeploymentService,
+  makeDeploymentServiceLive,
+  type DeploymentServiceService,
+} from "../src/deployments/service.ts";
+import { ApiLive } from "../src/server.ts";
+
+const testToken = "test-connector-token";
+const baseUrl = "http://127.0.0.1:48456";
+const identity: AwsIdentity = {
+  profile: "dev",
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+};
+const outputs: DeploymentOutputs = {
+  PublicIp: "203.0.113.10",
+  BucketName: "opencode-bazook-123456789012",
+  Hostname: "opencode.example.com",
+  InstanceName: "opencode-bazook",
+  OpenCodeUrl: "https://opencode.example.com",
+};
+
+type Handler = (request: Request) => Promise<Response>;
+
+const makeServiceLayer = (adapter: CdkToolkitAdapter) =>
+  makeDeploymentServiceLive({ toolkit: adapter });
+
+const makeRawLayer = (service: DeploymentServiceService) =>
+  ApiLive.pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        AwsIdentityService.layerOf(identity),
+        DeploymentService.layerOf(service),
+      ),
+    ),
+    Layer.provide(ConnectorToken.layerOf(testToken)),
+    Layer.provide(HttpServer.layerServices),
+  );
+
+const withHttp = <A, E>(
+  adapter: CdkToolkitAdapter,
+  f: (
+    handler: Handler,
+    service: DeploymentServiceService,
+  ) => Effect.Effect<A, E>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(makeServiceLayer(adapter));
+      const service = Context.get(context, DeploymentService);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(makeRawLayer(service), {
+            disableLogger: true,
+          }),
+        ),
+        ({ handler }) => f(handler, service),
+        ({ dispose }) => Effect.promise(dispose),
+      );
+    }),
+  );
+
+const sendJson = (
+  handler: Handler,
+  path: string,
+  options: {
+    readonly method?: string;
+    readonly body?: unknown;
+    readonly token?: string | null;
+  } = {},
+): Effect.Effect<Response> =>
+  Effect.tryPromise(() => {
+    const headers: Record<string, string> = {};
+    if (options.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+    if (options.token !== null) {
+      headers.authorization = "Bearer " + (options.token ?? testToken);
+    }
+    return handler(
+      new Request(baseUrl + path, {
+        method: options.method ?? "GET",
+        headers,
+        body:
+          options.body === undefined ? undefined : JSON.stringify(options.body),
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+const readJson = (response: Response): Effect.Effect<unknown> =>
+  Effect.gen(function* () {
+    const body: unknown = yield* Effect.tryPromise(() => response.json()).pipe(
+      Effect.orDie,
+    );
+    return body;
+  });
+
+const readSnapshot = (
+  response: Response,
+): Effect.Effect<Schema.Schema.Type<typeof DeploymentSnapshot>> =>
+  Effect.gen(function* () {
+    const body = yield* readJson(response);
+    return Schema.decodeUnknownSync(DeploymentSnapshot)(body);
+  });
+
+const waitForTerminal = (handler: Handler, id: string) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const response = yield* sendJson(handler, "/deployments/" + id);
+      assert.strictEqual(response.status, 200);
+      const snapshot = yield* readSnapshot(response);
+      if (snapshot.status === "succeeded" || snapshot.status === "failed") {
+        return snapshot;
+      }
+      yield* Effect.sleep("10 millis");
+    }
+    return yield* Effect.die(new Error("timed out waiting for deployment"));
+  });
+
+describe("deployment HTTP API", () => {
+  it.live("enforces bearer auth while keeping health public", () =>
+    withHttp(
+      { deploy: () => Effect.die(new Error("must not run")) },
+      (handler) =>
+        Effect.gen(function* () {
+          const unauthCreate = yield* sendJson(handler, "/deployments", {
+            method: "POST",
+            body: {},
+            token: null,
+          });
+          assert.strictEqual(unauthCreate.status, 401);
+          const unauthCreateBody = yield* readJson(unauthCreate);
+          const unauthCreateError = Schema.decodeUnknownSync(
+            ConnectorUnauthorized,
+          )(unauthCreateBody);
+          assert.strictEqual(unauthCreateError._tag, "ConnectorUnauthorized");
+
+          const unauthGet = yield* sendJson(handler, "/deployments/missing", {
+            token: null,
+          });
+          assert.strictEqual(unauthGet.status, 401);
+
+          const health = yield* sendJson(handler, "/health", { token: null });
+          assert.strictEqual(health.status, 200);
+          const healthBody = yield* readJson(health);
+          assert.deepStrictEqual(healthBody, { status: "ok" });
+        }),
+    ),
+  );
+
+  it.live(
+    "accepts a deployment, rejects concurrent creates, and exposes the lifecycle",
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        yield* withHttp(
+          {
+            deploy: (input) =>
+              Effect.gen(function* () {
+                yield* input.onPhase("synthesizing");
+                yield* input.onEvent("info", "synth complete");
+                yield* Deferred.await(gate);
+                yield* input.onPhase("deploying");
+                yield* input.onPhase("finalizing");
+                return outputs;
+              }),
+          },
+          (handler) =>
+            Effect.gen(function* () {
+              const createdResponse = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {},
+              });
+              assert.strictEqual(createdResponse.status, 202);
+              const createdBody = yield* readJson(createdResponse);
+              const created =
+                Schema.decodeUnknownSync(DeploymentCreated)(createdBody);
+              assert.isString(created.id);
+
+              const conflictResponse = yield* sendJson(
+                handler,
+                "/deployments",
+                {
+                  method: "POST",
+                  body: {},
+                },
+              );
+              assert.strictEqual(conflictResponse.status, 409);
+              const conflictBody = yield* readJson(conflictResponse);
+              const conflict =
+                Schema.decodeUnknownSync(ConnectorConflict)(conflictBody);
+              assert.strictEqual(conflict._tag, "ConnectorConflict");
+
+              const running = yield* sendJson(
+                handler,
+                "/deployments/" + created.id,
+              );
+              assert.strictEqual(running.status, 200);
+              const runningBody = yield* readSnapshot(running);
+              assert.strictEqual(runningBody.id, created.id);
+              assert.strictEqual(runningBody.stackId, "OpenCodeBazook");
+              assert.include(["queued", "running"], runningBody.status);
+
+              yield* Deferred.succeed(gate, undefined);
+              const final = yield* waitForTerminal(handler, created.id);
+              assert.strictEqual(final.status, "succeeded");
+              assert.strictEqual(final.phase, "finalizing");
+              assert.deepStrictEqual(final.outputs, outputs);
+              const events = final.events;
+              assert.isAtLeast(events.length, 3);
+              let expectedSeq = 1;
+              for (const event of events) {
+                assert.strictEqual(event.seq, expectedSeq);
+                expectedSeq += 1;
+              }
+              assert.strictEqual(final.lastSeq, events.length);
+              assert.strictEqual(final.truncated, false);
+
+              const missing = yield* sendJson(
+                handler,
+                "/deployments/unknown-id",
+              );
+              assert.strictEqual(missing.status, 404);
+              const missingBody = yield* readJson(missing);
+              const missingError =
+                Schema.decodeUnknownSync(ConnectorNotFound)(missingBody);
+              assert.strictEqual(missingError._tag, "ConnectorNotFound");
+            }),
+        );
+      }),
+  );
+
+  it.live(
+    "returns typed 400 errors for invalid, unknown, secret-like, or cross-field invalid requests",
+    () =>
+      withHttp(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("synthesizing");
+              return outputs;
+            }),
+        },
+        (handler) =>
+          Effect.gen(function* () {
+            const bodies: ReadonlyArray<unknown> = [
+              { secretAccessKey: "secret" },
+              { tailscaleAuthKey: "tskey-secret" },
+              { OPENCODE_PASSWORD: "password" },
+              { stackId: "OtherStack" },
+              { exposure: "invalid" },
+              { backupRetentionDays: 0 },
+              { dnsMode: "route53" },
+              { exposure: "tailscale" },
+            ];
+            for (const body of bodies) {
+              const response = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body,
+              });
+              assert.strictEqual(response.status, 400, JSON.stringify(body));
+              const errorBody = yield* readJson(response);
+              const error = Schema.decodeUnknownSync(ConnectorInvalidRequest)(
+                errorBody,
+              );
+              assert.strictEqual(error._tag, "ConnectorInvalidRequest");
+              assert.isString(error.message);
+            }
+
+            const valid = yield* sendJson(handler, "/deployments", {
+              method: "POST",
+              body: {},
+            });
+            assert.strictEqual(valid.status, 202);
+            const validBody = yield* readJson(valid);
+            const created =
+              Schema.decodeUnknownSync(DeploymentCreated)(validBody);
+            const final = yield* waitForTerminal(handler, created.id);
+            assert.strictEqual(final.status, "succeeded");
+          }),
+      ),
+  );
+
+  it.live("exposes failed snapshots with error details", () =>
+    withHttp(
+      {
+        deploy: (input) =>
+          Effect.gen(function* () {
+            yield* input.onPhase("synthesizing");
+            yield* input.onPhase("deploying");
+            return yield* Effect.fail(
+              new CdkToolkitError(
+                "deploy",
+                "Deployment failed: stack rollback",
+              ),
+            );
+          }),
+      },
+      (handler) =>
+        Effect.gen(function* () {
+          const response = yield* sendJson(handler, "/deployments", {
+            method: "POST",
+            body: {},
+          });
+          assert.strictEqual(response.status, 202);
+          const body = yield* readJson(response);
+          const created = Schema.decodeUnknownSync(DeploymentCreated)(body);
+          const final = yield* waitForTerminal(handler, created.id);
+          assert.strictEqual(final.status, "failed");
+          assert.strictEqual(final.phase, "deploying");
+          assert.deepStrictEqual(final.error, {
+            message: "Deployment failed: stack rollback",
+            kind: "deploy",
+          });
+          assert.isUndefined(final.outputs);
+        }),
+    ),
+  );
+
+  it.live(
+    "propagates profile, account, region, and request context into the adapter",
+    () =>
+      Effect.gen(function* () {
+        let captured: CdkToolkitDeploymentInput | undefined;
+        yield* withHttp(
+          {
+            deploy: (input) =>
+              Effect.gen(function* () {
+                captured = input;
+                yield* input.onPhase("synthesizing");
+                return outputs;
+              }),
+          },
+          (handler) =>
+            Effect.gen(function* () {
+              const response = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {
+                  region: "us-east-1",
+                  instanceName: "bazook",
+                  hostname: "oc.example.com",
+                },
+              });
+              assert.strictEqual(response.status, 202);
+              const body = yield* readJson(response);
+              const created = Schema.decodeUnknownSync(DeploymentCreated)(body);
+              const final = yield* waitForTerminal(handler, created.id);
+              assert.strictEqual(final.status, "succeeded");
+            }),
+        );
+        if (captured === undefined) {
+          throw new Error("missing captured deployment input");
+        }
+        assert.strictEqual(captured.account, "123456789012");
+        assert.strictEqual(captured.profile, "dev");
+        assert.strictEqual(captured.region, "us-east-1");
+        assert.strictEqual(captured.config.instanceName, "bazook");
+        assert.strictEqual(captured.config.region, "us-east-1");
+        assert.deepStrictEqual(captured.context, {
+          instanceName: "bazook",
+          hostname: "oc.example.com",
+        });
+      }),
+  );
+});

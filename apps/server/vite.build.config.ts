@@ -1,6 +1,7 @@
+import { cp, rm } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import packageJson from "./package.json" with { type: "json" };
 
 // Externalize every runtime dependency declared by the manifest; dev-only
@@ -13,7 +14,24 @@ const external = [
   ...runtimeDependencies,
 ];
 
+const infraAssetsSource = fileURLToPath(
+  new URL("../../packages/infra/assets", import.meta.url),
+);
+const infraAssetsTarget = fileURLToPath(
+  new URL("./dist/infra/assets", import.meta.url),
+);
+
+const copyInfraAssets = (): Plugin => ({
+  name: "copy-infra-assets",
+  apply: "build",
+  async closeBundle() {
+    await rm(infraAssetsTarget, { recursive: true, force: true });
+    await cp(infraAssetsSource, infraAssetsTarget, { recursive: true });
+  },
+});
+
 export default defineConfig({
+  plugins: [copyInfraAssets()],
   define: {
     __CONNECTOR_VERSION__: JSON.stringify(packageJson.version),
   },

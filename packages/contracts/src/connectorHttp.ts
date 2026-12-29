@@ -1,12 +1,27 @@
 import { Schema } from "effect";
-import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import {
+  HttpApi,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import {
   ConnectorAuth,
   ConnectorForbidden,
   ConnectorUnauthorized,
 } from "./auth.ts";
 import { AwsIdentity } from "./aws.ts";
-import { ConnectorSchemaError } from "./errors.ts";
+import {
+  DeploymentCreated,
+  DeploymentRequest,
+  DeploymentSnapshot,
+} from "./deployment.ts";
+import {
+  ConnectorConflict,
+  ConnectorInvalidRequest,
+  ConnectorNotFound,
+  ConnectorSchemaError,
+} from "./errors.ts";
 
 export interface Health extends Schema.Schema.Type<typeof Health> {}
 export const Health = Schema.Struct({
@@ -38,6 +53,25 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
     HttpApiEndpoint.get("awsIdentity", "/aws/identity", {
       success: AwsIdentity,
       error: [ConnectorUnauthorized, ConnectorForbidden],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("createDeployment", "/deployments", {
+      payload: DeploymentRequest,
+      success: DeploymentCreated.pipe(HttpApiSchema.status(202)),
+      error: [
+        ConnectorUnauthorized,
+        ConnectorForbidden,
+        ConnectorInvalidRequest,
+        ConnectorConflict,
+      ],
+    }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" }),
+  )
+  .add(
+    HttpApiEndpoint.get("getDeployment", "/deployments/:id", {
+      params: { id: Schema.String },
+      success: DeploymentSnapshot,
+      error: [ConnectorUnauthorized, ConnectorForbidden, ConnectorNotFound],
     }),
   )
   .middleware(ConnectorAuth);

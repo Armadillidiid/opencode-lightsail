@@ -1,0 +1,159 @@
+import { Effect, Schema } from "effect";
+
+const HostnamePattern =
+  /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const InstanceNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const InstanceTypePattern = /^[a-z][a-z0-9-]*\.[a-z0-9]+$/;
+const SubnetIdPattern = /^subnet-[0-9a-f]{8,17}$/;
+const HostedZoneIdPattern = /^Z[A-Z0-9]{1,31}$/;
+const BucketNamePattern = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const OpenCodeVersionPattern =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+const TailscaleHostnamePattern =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
+const TailscaleAuthKeyParameterNamePattern =
+  /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;
+const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+
+export const DeploymentStackId = "OpenCodeBazook" as const;
+
+export const DeploymentRequest = Schema.Struct({
+  hostname: Schema.optional(
+    Schema.String.check(Schema.isPattern(HostnamePattern)),
+  ),
+  instanceName: Schema.optional(
+    Schema.String.check(Schema.isPattern(InstanceNamePattern)),
+  ),
+  instanceType: Schema.optional(
+    Schema.String.check(Schema.isPattern(InstanceTypePattern)),
+  ),
+  opencodeVersion: Schema.optional(
+    Schema.String.check(Schema.isPattern(OpenCodeVersionPattern)),
+  ),
+  dnsMode: Schema.optional(Schema.Literals(["manual", "route53"])),
+  hostedZoneId: Schema.optional(
+    Schema.String.check(Schema.isPattern(HostedZoneIdPattern)),
+  ),
+  tlsMode: Schema.optional(Schema.Literals(["auto", "http"])),
+  recordName: Schema.optional(
+    Schema.String.check(Schema.isPattern(HostnamePattern)),
+  ),
+  bucketName: Schema.optional(
+    Schema.String.check(Schema.isPattern(BucketNamePattern)),
+  ),
+  backupRetentionDays: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
+  ),
+  exposure: Schema.optional(Schema.Literals(["caddy", "tailscale"])),
+  tailscaleHostname: Schema.optional(
+    Schema.String.check(Schema.isPattern(TailscaleHostnamePattern)),
+  ),
+  tailscaleAccess: Schema.optional(Schema.Literals(["serve", "funnel"])),
+  tailscaleHttpsPort: Schema.optional(Schema.Literals([443, 8443, 10000])),
+  tailscaleAuthKeyParameterName: Schema.optional(
+    Schema.String.check(Schema.isPattern(TailscaleAuthKeyParameterNamePattern)),
+  ),
+  subnetId: Schema.optional(
+    Schema.String.check(Schema.isPattern(SubnetIdPattern)),
+  ),
+  region: Schema.optional(Schema.String.check(Schema.isPattern(RegionPattern))),
+  stackId: Schema.Literal(DeploymentStackId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(DeploymentStackId)),
+  ),
+}).annotate({ identifier: "Connector.DeploymentRequest" });
+export interface DeploymentRequest extends Schema.Schema.Type<
+  typeof DeploymentRequest
+> {}
+
+export const DeploymentStatus = Schema.Literals([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+]).annotate({ identifier: "Connector.DeploymentStatus" });
+export type DeploymentStatus = typeof DeploymentStatus.Type;
+
+export const DeploymentPhase = Schema.Literals([
+  "queued",
+  "bootstrapping",
+  "synthesizing",
+  "deploying",
+  "finalizing",
+]).annotate({ identifier: "Connector.DeploymentPhase" });
+export type DeploymentPhase = typeof DeploymentPhase.Type;
+
+export const DeploymentEventLevel = Schema.Literals([
+  "info",
+  "warn",
+  "error",
+]).annotate({ identifier: "Connector.DeploymentEventLevel" });
+export type DeploymentEventLevel = typeof DeploymentEventLevel.Type;
+
+export const DeploymentEvent = Schema.Struct({
+  seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  timestamp: Schema.String,
+  level: DeploymentEventLevel,
+  message: Schema.String,
+}).annotate({ identifier: "Connector.DeploymentEvent" });
+export interface DeploymentEvent extends Schema.Schema.Type<
+  typeof DeploymentEvent
+> {}
+
+export const DeploymentError = Schema.Struct({
+  message: Schema.String,
+  kind: Schema.optional(Schema.String),
+}).annotate({ identifier: "Connector.DeploymentError" });
+export interface DeploymentError extends Schema.Schema.Type<
+  typeof DeploymentError
+> {}
+
+export const DeploymentOutputs = Schema.Struct({
+  PublicIp: Schema.String,
+  BucketName: Schema.String,
+  Hostname: Schema.String,
+  InstanceName: Schema.String,
+  OpenCodeUrl: Schema.String,
+}).annotate({ identifier: "Connector.DeploymentOutputs" });
+export interface DeploymentOutputs extends Schema.Schema.Type<
+  typeof DeploymentOutputs
+> {}
+
+export const DeploymentCreated = Schema.Struct({
+  id: Schema.String,
+}).annotate({ identifier: "Connector.DeploymentCreated" });
+export interface DeploymentCreated extends Schema.Schema.Type<
+  typeof DeploymentCreated
+> {}
+
+export const DeploymentSnapshot = Schema.Struct({
+  id: Schema.String,
+  stackId: Schema.String,
+  status: DeploymentStatus,
+  phase: DeploymentPhase,
+  createdAt: Schema.String,
+  startedAt: Schema.NullOr(Schema.String),
+  finishedAt: Schema.NullOr(Schema.String),
+  lastSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  truncated: Schema.Boolean,
+  events: Schema.Array(DeploymentEvent),
+  outputs: Schema.optional(DeploymentOutputs),
+  error: Schema.optional(DeploymentError),
+}).annotate({ identifier: "Connector.DeploymentSnapshot" });
+export interface DeploymentSnapshot extends Schema.Schema.Type<
+  typeof DeploymentSnapshot
+> {}
+
+export const DeploymentSummary = Schema.Struct({
+  id: Schema.String,
+  stackId: Schema.String,
+  status: DeploymentStatus,
+  phase: DeploymentPhase,
+  createdAt: Schema.String,
+  startedAt: Schema.NullOr(Schema.String),
+  finishedAt: Schema.NullOr(Schema.String),
+  lastSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  truncated: Schema.Boolean,
+}).annotate({ identifier: "Connector.DeploymentSummary" });
+export interface DeploymentSummary extends Schema.Schema.Type<
+  typeof DeploymentSummary
+> {}

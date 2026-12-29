@@ -494,6 +494,32 @@ try {
     );
   }
 
+  const extractedDistFiles = readDistFiles(join(extractedRoot, "dist"));
+  const hasInfraAsset = (assetName: string): boolean =>
+    existsSync(join(extractedRoot, "dist", "infra", "assets", assetName));
+  for (const assetName of [
+    "bootstrap.sh",
+    "bootstrap-tailscale.sh",
+    "Caddyfile",
+    "Caddyfile.http",
+    "tailscale-setup.sh",
+  ]) {
+    assert.ok(
+      hasInfraAsset(assetName),
+      "packed artifact must include infra asset " + assetName,
+    );
+  }
+  assert.ok(
+    extractedDistFiles.some((file) => {
+      const source = readFileSync(file, "utf8");
+      return (
+        source.includes("@aws-cdk/core:stackRelativeExports") &&
+        source.includes("@aws-cdk/core:newStyleStackSynthesis")
+      );
+    }),
+    "built JS must bundle the infra default CDK context",
+  );
+
   if (artifactOnly) {
     console.log("Packed artifact checks passed (install smoke skipped).");
   } else {

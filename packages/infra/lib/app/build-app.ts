@@ -12,6 +12,13 @@ import { DEFAULT_CDK_CONTEXT } from "./default-context.ts";
 
 export { DEFAULT_ASSETS_DIR } from "../user-data/assets.ts";
 export { DEFAULT_CDK_CONTEXT } from "./default-context.ts";
+export { CONFIG_CONTEXT_KEYS } from "../config/constants.ts";
+export { loadConfig } from "../config/load-config.ts";
+export type {
+  ConfigEnvironment,
+  ContextReader,
+} from "../config/load-config.ts";
+export { configSchema } from "../config/schema.ts";
 export type { DeploymentEnvironment } from "../config/environment.ts";
 export type { ResolvedConfig } from "../config/types.ts";
 export type {

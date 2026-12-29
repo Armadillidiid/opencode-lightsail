@@ -12,6 +12,8 @@ Amended by [ADR 0004: Existing-VPC network egress and NAT support](0004-existing
 
 Amended by [ADR 0005: Bootstrap readiness gate and one-time password reveal](0005-bootstrap-readiness-and-one-time-password-reveal.md).
 
+Amended by [ADR 0006: One CloudFormation stack per Deployment](0006-one-stack-per-deployment.md): per-Deployment stack `OpenCodeBazook-<deploymentId>`, required lowercase-UUID `deploymentId` on every deployment path, and Deployment-id-derived default names supersede the single fixed `OpenCodeBazook` stack, `opencode-bazook-<account>` bucket, `<instanceName>`-derived key pair/parameter names, and unscoped DLM tags described below.
+
 ## Context
 
 The Lightsail deployment supplied a simplified single-instance model but tied secrets, backups, networking, and Tailscale setup to Lightsail-specific mechanisms: a Lightsail bucket with resource-access declarations and secrets object, Lightsail AutoSnapshots, Lightsail firewall ports, a Lightsail default key pair, and a Tailscale deployment trigger that created an ephemeral Lightsail bucket access key to upload an auth-key object and setup-script object. It could not use standard S3/IAM behavior, a stack-managed SSH key pair, SSM Session Manager, or an existing VPC subnet.

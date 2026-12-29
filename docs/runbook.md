@@ -1,6 +1,6 @@
 # Runbook
 
-Use this runbook to deploy, inspect, back up, restore, update, replace, and destroy a OpenCodeBazook deployment. Run commands on the instance through SSH or SSM Session Manager unless a step says otherwise. Replace placeholders such as `<PublicIp>`, `<InstanceName>`, `<BucketName>`, `<region>`, and `<profile>` with your actual values. The default region is `eu-west-2`.
+Use this runbook to deploy, inspect, back up, restore, update, replace, and destroy an OpenCodeBazook Deployment. Run commands on the instance through SSH or SSM Session Manager unless a step says otherwise. Replace placeholders such as `<deploymentId>` (a lowercase UUID such as `123e4567-e89b-12d3-a456-426614174000`), `<PublicIp>`, `<InstanceName>`, `<BucketName>`, `<region>`, and `<profile>` with your actual values. The default region is `eu-west-2`. Every manual `synth`, `diff`, `deploy`, `render:tailscale-setup`, `cdk import`, and `destroy` command requires `-c deploymentId=<deploymentId>`; the stack is `OpenCodeBazook-<deploymentId>` and derived resource names use that id, with no fixed-stack or legacy naming fallback.
 
 ## Repository and command layout
 
@@ -41,11 +41,17 @@ Manual token entry validates through the protected connector `describe` endpoint
 
 ### Deployment bootstrap
 
-Each Local connector Deployment checks whether the `CDKToolkit` CloudFormation stack exists in the target account and region before synthesis. If the stack exists, bootstrapping is skipped and the Deployment proceeds directly to synthesizing and deploying. If it is missing, the Deployment enters the `bootstrapping` phase, runs Toolkit bootstrap for `aws://<account>/<region>` with the selected profile and credentials, then continues synthesizing and deploying `OpenCodeBazook` in the same Deployment; no second job is created. Toolkit bootstrap notifications appear as Deployment events.
+Each Local connector Deployment checks whether the `CDKToolkit` CloudFormation stack exists in the target account and region before synthesis. If the stack exists, bootstrapping is skipped and the Deployment proceeds directly to synthesizing and deploying. If it is missing, the Deployment enters the `bootstrapping` phase, runs Toolkit bootstrap for `aws://<account>/<region>` with the selected profile and credentials, then continues synthesizing and deploying the Deployment's generated `OpenCodeBazook-<deploymentId>` stack in the same Deployment; no second job is created. Toolkit bootstrap notifications appear as Deployment events.
 
 If the bootstrap check fails due to access or configuration errors, or Toolkit bootstrap fails, the Deployment is marked `failed` in the `bootstrapping` phase with the error and no synthesis or deploy is attempted. Required operator permissions are CloudFormation `DescribeStacks` on `CDKToolkit` for the check, and when bootstrapping a fresh environment the standard CDK bootstrap permissions to create or update the bootstrap stack and its resources (CloudFormation stack and change-set operations, IAM roles and policies, S3 bucket and object access, ECR repository, and SSM parameter), in addition to the synthesis and deployment permissions listed below. Direct CDK CLI deploys still require a manual `cdk bootstrap`.
 
-After synthesis the Deployment enters `deploying` and waits for CloudFormation stack creation. The Instance has a CloudFormation `CreationPolicy` `ResourceSignal` with count `1` and timeout `PT10M`, so stack creation does not complete until the Instance signals bootstrap readiness: full first-boot completion with packages and tools installed, secrets fetched, OpenCode healthy on loopback, Caddy active or Tailscale Serve/Funnel applied, and cron enabled. External reachability of `OpenCodeUrl` is not required. Both bootstrap scripts install an `EXIT` trap that signals `SUCCESS` only after full completion and `FAILURE` on non-zero exit; the user-data stub also signals `FAILURE` best-effort for asset download or checksum failures once AWS CLI is available, while earlier failures rely on the 10-minute timeout. CloudFormation `SignalResource` carries only `SUCCESS` or `FAILURE`, not a custom failure reason. Failure or timeout triggers CloudFormation rollback (rollback remains enabled), deletes the failed Instance, and ends the Deployment `failed` in `deploying`; detailed logs on the deleted Instance are lost. No new Deployment phase is added: `deploying` includes the bootstrap wait and `finalizing` retrieves outputs only after stack completion.
+After synthesis the Deployment enters `deploying` and waits for CloudFormation stack creation. The Instance has a CloudFormation `CreationPolicy` `ResourceSignal` with count `1` and timeout `PT10M`, so stack creation does not complete until the Instance signals bootstrap readiness: full first-boot completion with packages and tools installed, secrets fetched, OpenCode healthy on loopback, Caddy active or Tailscale Serve/Funnel applied, and cron enabled. External reachability of `OpenCodeUrl` is not required. Both bootstrap scripts install an `EXIT` trap that signals `SUCCESS` only after full completion and `FAILURE` on non-zero exit; the user-data stub also signals `FAILURE` best-effort for asset download or checksum failures once AWS CLI is available, while earlier failures rely on the 10-minute timeout. CloudFormation `SignalResource` carries only `SUCCESS` or `FAILURE`, not a custom failure reason. Failure or timeout triggers CloudFormation rollback (rollback remains enabled), deletes the failed Instance, and ends the Deployment `failed` in `deploying`; detailed logs on the deleted Instance are lost. No new Deployment phase is added: `deploying` includes the bootstrap wait and `finalizing` retrieves outputs only after stack completion. `POST /deployments` does not accept `deploymentId` or `stackId`; the connector generates the lowercase-UUID Deployment id and reports the derived `OpenCodeBazook-<deploymentId>` stack name as `stackId` on snapshots and summaries.
+
+### Failed stacks, legacy stacks, and follow-up boundaries
+
+A failed create or rollback leaves a failed CloudFormation stack shell named `OpenCodeBazook-<deploymentId>` for diagnostics; inspect it with `aws cloudformation describe-stacks --stack-name OpenCodeBazook-<deploymentId> --region <region>` and `describe-stack-events`. Because each Deployment has a unique stack name, that failed shell no longer blocks the next Deployment. Clean it up manually after collecting diagnostics (for example `aws cloudformation delete-stack --stack-name OpenCodeBazook-<deploymentId> --region <region>`, or the manual `destroy` command with the same `deploymentId`), remembering that generated resources such as the retained S3 bucket, SSM SecureString parameters, snapshots, and Tailscale devices may survive outside the stack lifecycle.
+
+Existing manually deployed legacy `OpenCodeBazook` stacks are left untouched by the connector and by per-Deployment commands; do not destroy or overwrite one as part of another Deployment's cleanup. Connector destroy/cancel behavior, persistent Deployment history/restart discovery, and deployment list/destroy UI are follow-up work. Single-flight concurrency (one active Deployment per connector) and in-memory retention stay unchanged; Deployments are not persisted or recovered after connector restart.
 
 ### One-time password reveal
 
@@ -61,7 +67,7 @@ Real AWS provisioning is verified manually in a disposable sandbox AWS account a
 
 1. **Fresh/unbootstrapped account or region.** Choose a sandbox account and region with no `CDKToolkit` stack (`aws cloudformation describe-stacks --stack-name CDKToolkit --region <region>` should report that the stack does not exist). Start the Local connector with the sandbox profile, create a Deployment through authenticated `POST /deployments`, and poll `GET /deployments/:id` until it reaches `succeeded`. Verify the phases include `bootstrapping`, then `synthesizing`, `deploying`, and `finalizing`; `deploying` stays active until bootstrap finishes; a `CDKToolkit` stack now exists; the success snapshot exposes `PublicIp`, `BucketName`, `Hostname`, `InstanceName`, `OpenCodeUrl`, and `passwordReveal: { available: true }` for a newly generated password; and events contain no credentials, login output, or secret values. Confirm a concurrent `POST /deployments` returns 409 and `GET /deployments` lists the summary newest first without events, outputs, or password reveal state.
 2. **Already bootstrapped account or region.** Repeat the same Deployment where `CDKToolkit` already exists. Verify the `bootstrapping` phase is skipped and phases move from `synthesizing` through `deploying` and `finalizing` to `succeeded` with the five outputs.
-3. **Failure paths.** Verify a profile without CloudFormation `DescribeStacks` permission fails in the `bootstrapping` phase with a clear error and no synthesis/deploy attempt; a bootstrap failure also fails in `bootstrapping`; a synth or deploy failure ends `failed` in the last phase reached; and an output retrieval failure ends `failed` in `finalizing` with a message that the stack may have deployed but outputs are unavailable. Verify a failing or timed-out bootstrap (for example a missing Tailscale auth key on a Tailscale deployment) signals `FAILURE` or reaches the 10-minute timeout, rolls back and deletes the failed Instance, and ends the Deployment `failed` in `deploying` with CloudFormation failure/timeout details. Clean up sandbox resources afterwards (stack destroy, retained S3 bucket and SSM parameters if created, and any Tailscale device).
+3. **Failure paths.** Verify a profile without CloudFormation `DescribeStacks` permission fails in the `bootstrapping` phase with a clear error and no synthesis/deploy attempt; a bootstrap failure also fails in `bootstrapping`; a synth or deploy failure ends `failed` in the last phase reached; and an output retrieval failure ends `failed` in `finalizing` with a message that the stack may have deployed but outputs are unavailable. Verify a failing or timed-out bootstrap (for example a missing Tailscale auth key on a Tailscale deployment) signals `FAILURE` or reaches the 10-minute timeout, rolls back and deletes the failed Instance, and ends the Deployment `failed` in `deploying` with CloudFormation failure/timeout details; the failed stack shell `OpenCodeBazook-<deploymentId>` remains for diagnostics and manual cleanup and does not block retrying with a new Deployment id. Clean up sandbox resources afterwards (failed stack shell via manual `delete-stack` or `destroy` with the same `deploymentId`, any other per-Deployment stacks, retained S3 buckets and SSM parameters if created, and any Tailscale device).
 4. **One-time password reveal paths.** On a fresh deployment with a newly generated password, verify the succeeded screen offers `Reveal password once`; reloading before clicking still allows reveal; clicking returns the password once with `Cache-Control: no-store`, shows the copy action, and hiding or navigating away removes it from the page. Verify refresh or navigation after clicking shows already revealed, a Deployment against a pre-existing Secrets parameter shows `existing_parameter` guidance with no reveal, and a connector lacking `ssm:GetParameter`/decrypt permission still deploys successfully with `permission_denied` guidance. Verify snapshots, summaries, events, logs, URLs, and browser storage never contain the password, and restarting the connector before reveal discards an unrevealed slot.
 
 ## Before you deploy
@@ -74,8 +80,10 @@ Real AWS provisioning is verified manually in a disposable sandbox AWS account a
 - Synthesize/deploy with credentials that can run the EC2 network resolver describes (`ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeRouteTables`, `ec2:DescribeInstanceTypeOfferings`, and `ec2:DescribeNatGateways`) and read the Canonical Ubuntu AMI SSM parameter when it is not cached. The resolver runs in the synthesis process.
 - For the default `exposure=caddy` mode, prepare a DNS zone for `hostname`. Use any provider in manual mode or a Route 53 hosted zone ID for `dnsMode=route53`.
 - For `exposure=tailscale`, prepare the tailnet, enable MagicDNS and HTTPS Certificates, define `tag:opencode-bazook`, grant tailnet access to the chosen HTTPS port, and decide whether Funnel is allowed. Create a tagged auth key and store it in an operator-managed Parameter Store SecureString before deployment. See [Tailscale exposure](#tailscale-exposure).
-- A fresh deployment creates the private retained S3 backup bucket in the `OpenCodeBazook` stack. If an S3 bucket with the configured name already exists from an earlier deployment, import it into `OpenCodeBazook` first. See [Existing backup bucket and import](#existing-backup-bucket-and-import).
-- The stack creates an ED25519 SSH key pair named `<InstanceName>-key`. Its private key is generated by EC2 and stored in the SSM SecureString parameter `/ec2/keypair/<key-pair-id>`; no pre-existing SSH key is needed. Retrieve it after deployment with [SSH access](#ssh-access).
+- A fresh deployment creates the private retained S3 backup bucket in the `OpenCodeBazook-<deploymentId>` stack and a Secrets parameter at `/opencode-bazook/<deploymentId>/secrets.env`. If an S3 bucket with the configured name already exists from an earlier deployment of the same Deployment id, import it into `OpenCodeBazook-<deploymentId>` first. See [Existing backup bucket and import](#existing-backup-bucket-and-import).
+- The stack creates an ED25519 SSH key pair named `opencode-bazook-<deploymentId>-key`. Its private key is generated by EC2 and stored in the SSM SecureString parameter `/ec2/keypair/<key-pair-id>`; no pre-existing SSH key is needed. Retrieve it after deployment with [SSH access](#ssh-access).
+- Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment. Uniqueness is operator-owned: there is no cross-stack validation and no Route 53 retain behavior on destroy.
+- Existing manually deployed legacy `OpenCodeBazook` stacks are untouched. Manual CDK commands require `-c deploymentId=<deploymentId>`; a failed rollback stack remains for diagnostics and manual cleanup but does not block the next Deployment.
 - For SSM Session Manager access, install the AWS Session Manager plugin locally if you want interactive sessions. The instance role includes `AmazonSSMManagedInstanceCore`, and the user-data stub ensures the SSM agent is enabled early.
 - For one-time password reveal through the Local connector, operator credentials need `ssm:GetParameter` on the Secrets parameter in the target account and region (the pre-deploy existence check reads without decryption; the post-success read uses decryption with the default `aws/ssm` key). Without it, the Deployment still succeeds but reveal is unavailable with permission guidance; the Secrets parameter, SSH/SSM, and MOTD remain break-glass sources.
 
@@ -122,26 +130,27 @@ The resolver does not create or repair networking. Fix the subnet, route, availa
 
 ### Configuration reference
 
-Every setting has a default. Override any key with `-c key=value`. Only the keys below are read; unknown context keys are ignored. Removed legacy keys such as `bundleId`, `blueprintId`, and `availabilityZone` are not read.
+`deploymentId` is required; every other setting has a default. Override any key with `-c key=value`. Only the keys below are read; unknown context keys are ignored. Removed legacy keys such as `bundleId`, `blueprintId`, and `availabilityZone` are not read.
 
-| Key                             | Default                                              | Purpose                                                                                                                                                                                                                           |
-| ------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hostname`                      | `opencode.example.com`                               | Public FQDN without a scheme for Caddy mode. Validated and ignored for Tailscale.                                                                                                                                                 |
-| `instanceName`                  | `opencode-bazook`                                    | EC2 resource name prefix; derives key pair name `<instanceName>-key`, secrets parameter `/opencode-bazook/<instanceName>/secrets.env`, and default Tailscale auth parameter `/opencode-bazook/<instanceName>/tailscale-auth-key`. |
-| `instanceType`                  | `t3.medium`                                          | EC2 instance type. Must be offered in the resolved subnet's Availability Zone.                                                                                                                                                    |
-| `subnetId`                      | none                                                 | Optional existing subnet ID (IGW or NAT, subject to exposure compatibility). Overrides default/only-VPC discovery and uses the same route, AZ, BPA, and exposure checks.                                                          |
-| `opencodeVersion`               | `2.6.4`                                              | Pinned OpenCode version installed at first boot.                                                                                                                                                                                  |
-| `dnsMode`                       | `manual`                                             | `manual` creates no DNS resources. `route53` creates an A record in Caddy mode only.                                                                                                                                              |
-| `tlsMode`                       | `auto`                                               | `auto` enables Caddy automatic HTTPS for `hostname`. `http` serves plain HTTP on port 80. Caddy only; rejected with Tailscale.                                                                                                    |
-| `hostedZoneId`                  | none                                                 | Required when `dnsMode=route53` in Caddy mode only. Existing Route 53 hosted zone ID.                                                                                                                                             |
-| `recordName`                    | `<hostname>`                                         | Optional Route 53 record FQDN. Used only when `dnsMode=route53` and `exposure=caddy`.                                                                                                                                             |
-| `bucketName`                    | `opencode-bazook-<account>`                          | Private retained S3 backup bucket in `OpenCodeBazook`. Independent of `instanceName`.                                                                                                                                             |
-| `backupRetentionDays`           | `30`                                                 | Days to keep local/S3 backups and DLM EBS snapshots. Integer 1 to 3650.                                                                                                                                                           |
-| `exposure`                      | `caddy`                                              | `caddy` uses public Caddy by default. `tailscale` uses Tailscale Serve or Funnel.                                                                                                                                                 |
-| `tailscaleHostname`             | none                                                 | Required when `exposure=tailscale`. MagicDNS FQDN `<device>.<tailnet>.ts.net`.                                                                                                                                                    |
-| `tailscaleAccess`               | `serve`                                              | `serve` uses tailnet HTTPS. `funnel` uses public HTTPS. `funnel` is rejected when `exposure=caddy`.                                                                                                                               |
-| `tailscaleHttpsPort`            | `443`                                                | `443`, `8443`, or `10000` for Tailscale Serve or Funnel. Ignored for `caddy`.                                                                                                                                                     |
-| `tailscaleAuthKeyParameterName` | `/opencode-bazook/<InstanceName>/tailscale-auth-key` | Optional Parameter Store parameter name/path override for the Tailscale auth key SecureString. Public name only, never the secret value. Ignored for `caddy`.                                                                     |
+| Key                             | Default                                              | Purpose                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploymentId`                  | required                                             | Lowercase UUID (`8-4-4-4-12` hex). Required on every deployment path, including manual CDK CLI commands. Derives stack `OpenCodeBazook-<deploymentId>`, bucket `opencode-bazook-<deploymentId>`, Secrets parameter `/opencode-bazook/<deploymentId>/secrets.env`, Tailscale auth parameter `/opencode-bazook/<deploymentId>/tailscale-auth-key`, and key pair `opencode-bazook-<deploymentId>-key`. |
+| `hostname`                      | `opencode.example.com`                               | Public FQDN without a scheme for Caddy mode. Validated and ignored for Tailscale.                                                                                                                                                                                                                                                                                                                   |
+| `instanceName`                  | `opencode-bazook`                                    | Display name/tag only; may repeat across Deployments. Used for `Name` tags, security group/EIP/role names, and descriptions. It does not derive the key pair or parameter paths.                                                                                                                                                                                                                    |
+| `instanceType`                  | `t3.medium`                                          | EC2 instance type. Must be offered in the resolved subnet's Availability Zone.                                                                                                                                                                                                                                                                                                                      |
+| `subnetId`                      | none                                                 | Optional existing subnet ID (IGW or NAT, subject to exposure compatibility). Overrides default/only-VPC discovery and uses the same route, AZ, BPA, and exposure checks.                                                                                                                                                                                                                            |
+| `opencodeVersion`               | `2.6.4`                                              | Pinned OpenCode version installed at first boot.                                                                                                                                                                                                                                                                                                                                                    |
+| `dnsMode`                       | `manual`                                             | `manual` creates no DNS resources. `route53` creates an A record in Caddy mode only.                                                                                                                                                                                                                                                                                                                |
+| `tlsMode`                       | `auto`                                               | `auto` enables Caddy automatic HTTPS for `hostname`. `http` serves plain HTTP on port 80. Caddy only; rejected with Tailscale.                                                                                                                                                                                                                                                                      |
+| `hostedZoneId`                  | none                                                 | Required when `dnsMode=route53` in Caddy mode only. Existing Route 53 hosted zone ID.                                                                                                                                                                                                                                                                                                               |
+| `recordName`                    | `<hostname>`                                         | Optional Route 53 record FQDN. Used only when `dnsMode=route53` and `exposure=caddy`.                                                                                                                                                                                                                                                                                                               |
+| `bucketName`                    | `opencode-bazook-<deploymentId>`                     | Private retained S3 backup bucket in `OpenCodeBazook-<deploymentId>`. Independent of `instanceName`; an explicit override is operator responsibility.                                                                                                                                                                                                                                               |
+| `backupRetentionDays`           | `30`                                                 | Days to keep local/S3 backups and DLM EBS snapshots. Integer 1 to 3650.                                                                                                                                                                                                                                                                                                                             |
+| `exposure`                      | `caddy`                                              | `caddy` uses public Caddy by default. `tailscale` uses Tailscale Serve or Funnel.                                                                                                                                                                                                                                                                                                                   |
+| `tailscaleHostname`             | none                                                 | Required when `exposure=tailscale`. MagicDNS FQDN `<device>.<tailnet>.ts.net`.                                                                                                                                                                                                                                                                                                                      |
+| `tailscaleAccess`               | `serve`                                              | `serve` uses tailnet HTTPS. `funnel` uses public HTTPS. `funnel` is rejected when `exposure=caddy`.                                                                                                                                                                                                                                                                                                 |
+| `tailscaleHttpsPort`            | `443`                                                | `443`, `8443`, or `10000` for Tailscale Serve or Funnel. Ignored for `caddy`.                                                                                                                                                                                                                                                                                                                       |
+| `tailscaleAuthKeyParameterName` | `/opencode-bazook/<deploymentId>/tailscale-auth-key` | Optional Parameter Store parameter name/path override for the Tailscale auth key SecureString. Public name only, never the secret value. Ignored for `caddy`.                                                                                                                                                                                                                                       |
 
 `instanceType` defaults to `t3.medium`. The type pattern accepts values like `t3.medium` or `m7g.large`, and the resolved Availability Zone must offer it.
 
@@ -152,7 +161,8 @@ Additional validation rules:
 - `tailscaleAccess` is `serve` or `funnel`. `tailscaleHttpsPort` accepts only `443`, `8443`, or `10000`, as an integer or all-digit string.
 - `tailscaleAuthKeyParameterName` must be a valid Parameter Store name/path of letters, digits, `.`, `_`, `-`, and `/`, at most 1011 characters, with no empty, `.`, or `..` segments. Invalid overrides fail validation.
 - Never put a Tailscale auth key or any secret value in CDK context. Only the keys listed above are read. The Tailscale auth key SecureString and Secrets parameter are read by the instance at runtime using the instance role; the stack template, user data, and bootstrap asset contain no secret values.
-- The default bucket name is deterministic at `opencode-bazook-<account>` and does not change when `instanceName` changes. `bucketName` is validated when derived.
+- Derived names use `deploymentId`: stack `OpenCodeBazook-<deploymentId>`, default bucket `opencode-bazook-<deploymentId>`, Secrets parameter `/opencode-bazook/<deploymentId>/secrets.env` (no override), default Tailscale auth parameter `/opencode-bazook/<deploymentId>/tailscale-auth-key`, and key pair `opencode-bazook-<deploymentId>-key` (no override). The default bucket does not change when `instanceName` changes, and `bucketName` is validated when derived. Changes to the default bucket or parameter names are persisted in AWS, so changing `deploymentId` creates a new independent stack with fresh resources rather than renaming old ones.
+- Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment. This slice enforces no cross-stack uniqueness and retains no DNS records on destroy; explicit overrides remain operator responsibility.
 
 The deploy prints five outputs in every mode: `PublicIp`, `BucketName`, `Hostname`, `InstanceName`, and `OpenCodeUrl`.
 
@@ -172,9 +182,9 @@ pnpm format:check
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm --filter @opencode-bazook/infra run synth --profile <profile>
-pnpm --filter @opencode-bazook/infra run diff --profile <profile>
-pnpm --filter @opencode-bazook/infra run deploy --profile <profile>
+pnpm --filter @opencode-bazook/infra run synth --profile <profile> -c deploymentId=<deploymentId>
+pnpm --filter @opencode-bazook/infra run diff --profile <profile> -c deploymentId=<deploymentId>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c deploymentId=<deploymentId>
 ```
 
 `pnpm --filter @opencode-bazook/infra run synth` and `pnpm --filter @opencode-bazook/infra run diff` also perform the network resolver lookup and may fetch the Canonical AMI context value on first use. Deploy automatically synthesizes with the same config.
@@ -183,6 +193,7 @@ Deploy with a hostname override, explicit subnet/type, and optional instance nam
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c hostname=<your-domain> \
   -c subnetId=subnet-0123456789abcdef0 \
   -c instanceType=t3.medium \
@@ -192,13 +203,15 @@ pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
 Deploy without a domain over plain HTTP for temporary testing or trusted networks:
 
 ```bash
-pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c tlsMode=http
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> -c tlsMode=http
 ```
 
 Deploy with Route 53 managing the A record in an existing hosted zone:
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c dnsMode=route53 -c hostedZoneId=Z1234567890ABC
 ```
 
@@ -206,6 +219,7 @@ Override the Route 53 record name with a bare FQDN:
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c dnsMode=route53 -c hostedZoneId=Z1234567890ABC \
   -c hostname=opencode.example.com -c recordName=opencode.example.com
 ```
@@ -229,24 +243,24 @@ Until that entry exists, synthesis needs `ssm:GetParameter` permission on the pu
 To pick up a newer Canonical AMI:
 
 1. Snapshot and run a final S3 backup first. An AMI change replaces the EC2 instance and loses the root disk, Workspace, local backups, and Tailscale node state.
-2. Delete the `ssm:...parameterName=/aws/service/canonical/...` entry from `packages/infra/cdk.context.json` (or remove `packages/infra/cdk.context.json`), run `pnpm --filter @opencode-bazook/infra run synth --profile <profile>` or `pnpm --filter @opencode-bazook/infra run diff --profile <profile>` with SSM permissions to refresh it, then deploy.
+2. Delete the `ssm:...parameterName=/aws/service/canonical/...` entry from `packages/infra/cdk.context.json` (or remove `packages/infra/cdk.context.json`), run `pnpm --filter @opencode-bazook/infra run synth --profile <profile> -c deploymentId=<deploymentId>` or `pnpm --filter @opencode-bazook/infra run diff --profile <profile> -c deploymentId=<deploymentId>` with SSM permissions to refresh it, then deploy with the same `deploymentId`.
 3. Confirm `ImageId` changed before applying. Clean up the old Tailscale device and refresh a consumed single-use Tailscale auth key as needed in [Update, replace, and reinstall](#update-replace-and-reinstall).
 
 ### Existing backup bucket and import
 
-A fresh `pnpm --filter @opencode-bazook/infra run deploy` creates the private retained S3 bucket in the single `OpenCodeBazook` stack with the configured `bucketName` (default `opencode-bazook-<account>`). The bucket uses Block Public Access all on, SSE-S3, versioning off, enforced SSL, and retain policies. The instance role is granted scoped access to `backups/*` by the stack's inline IAM policy; there is no bucket access propagation retry or manual grant step.
+A fresh `pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c deploymentId=<deploymentId>` creates the private retained S3 bucket in the `OpenCodeBazook-<deploymentId>` stack with the configured `bucketName` (default `opencode-bazook-<deploymentId>`). The bucket uses Block Public Access all on, SSE-S3, versioning off, enforced SSL, and retain policies. The instance role is granted scoped access to `backups/*` by the stack's inline IAM policy; there is no bucket access propagation retry or manual grant step. A different `deploymentId` derives a different default bucket and independent stack; a legacy `OpenCodeBazook` stack and bucket are untouched.
 
-If an S3 bucket with that name already exists from an earlier deployment or another owner and you want to keep its backups, import it into the new stack before deploying:
+If an S3 bucket with that name already exists from an earlier deployment of the same Deployment id or another owner and you want to keep its backups, import it into the `OpenCodeBazook-<deploymentId>` stack before deploying:
 
 ```bash
-pnpm --filter @opencode-bazook/infra run cdk deploy --import-existing-resources --profile <profile>
+pnpm --filter @opencode-bazook/infra run cdk deploy --import-existing-resources --profile <profile> -c deploymentId=<deploymentId>
 ```
 
-Use `pnpm --filter @opencode-bazook/infra run cdk import --profile <profile>` instead only when the `OpenCodeBazook` stack already exists and you are adopting the bucket into it. The bucket name must match `bucketName`. Import does not validate property values; follow with a deploy and drift check:
+Use `pnpm --filter @opencode-bazook/infra run cdk import --profile <profile> -c deploymentId=<deploymentId>` instead only when the `OpenCodeBazook-<deploymentId>` stack already exists and you are adopting the bucket into it. The bucket name must match `bucketName`. Import does not validate property values; follow with a deploy and drift check:
 
 ```bash
-pnpm --filter @opencode-bazook/infra run deploy --profile <profile>
-pnpm --filter @opencode-bazook/infra run diff --profile <profile>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c deploymentId=<deploymentId>
+pnpm --filter @opencode-bazook/infra run diff --profile <profile> -c deploymentId=<deploymentId>
 aws s3api get-bucket-versioning --bucket <BucketName> --region <region>
 aws s3api get-bucket-encryption --bucket <BucketName> --region <region>
 aws s3api get-public-access-block --bucket <BucketName> --region <region>
@@ -262,14 +276,14 @@ Retrieve the stack-created key pair's private key from the SSM SecureString para
 
 ```bash
 KEY_ID=$(aws ec2 describe-key-pairs \
-  --key-names <InstanceName>-key --region <region> \
+  --key-names opencode-bazook-<deploymentId>-key --region <region> \
   --query 'KeyPairs[0].KeyPairId' --output text)
 aws ssm get-parameter \
   --name "/ec2/keypair/$KEY_ID" --with-decryption --region <region> \
-  --query Parameter.Value --output text > <InstanceName>-key.pem
-chmod 400 <InstanceName>-key.pem
+  --query Parameter.Value --output text > opencode-bazook-<deploymentId>-key.pem
+chmod 400 opencode-bazook-<deploymentId>-key.pem
 
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
+ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp>
 ```
 
 The key pair is ED25519/PEM. The private key is not in the CloudFormation template, user data, bucket, or outputs. Save the key before destroying the stack; the key pair is a stack resource. TCP 22 is open to IPv4 in both exposure modes, but direct internet SSH requires a public IPv4 address: it works on internet-gateway placement with `PublicIp`, and is unavailable on NAT placement where `PublicIp` is empty. Use [SSM Session Manager access](#ssm-session-manager-access) for NAT placement.
@@ -280,7 +294,7 @@ The instance role includes `AmazonSSMManagedInstanceCore`, and the user-data stu
 
 ```bash
 INSTANCE_ID=$(aws ec2 describe-instances --region <region> \
-  --filters "Name=tag:Name,Values=<InstanceName>" "Name=instance-state-name,Values=running" \
+  --filters "Name=tag:deployment,Values=<deploymentId>" "Name=tag:Name,Values=<InstanceName>" "Name=instance-state-name,Values=running" \
   --query 'Reservations[0].Instances[0].InstanceId' --output text)
 aws ssm start-session --target "$INSTANCE_ID" --region <region>
 ```
@@ -289,10 +303,10 @@ Install the AWS Session Manager plugin locally for interactive sessions. Verify 
 
 ### Read and update secrets
 
-Secrets are stored only in the SSM SecureString parameter `/opencode-bazook/<InstanceName>/secrets.env` (unless you changed `instanceName`). Read it with decryption:
+Secrets are stored only in the SSM SecureString parameter `/opencode-bazook/<deploymentId>/secrets.env` (derived from `deploymentId`, with no override). Read it with decryption:
 
 ```bash
-aws ssm get-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
+aws ssm get-parameter --name /opencode-bazook/<deploymentId>/secrets.env \
   --with-decryption --region <region> --query Parameter.Value --output text
 ```
 
@@ -304,10 +318,10 @@ To add or change provider keys (for example an API key used by OpenCode), update
 
 ```bash
 umask 077
-aws ssm get-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
+aws ssm get-parameter --name /opencode-bazook/<deploymentId>/secrets.env \
   --with-decryption --region <region> --query Parameter.Value --output text > secrets.env
 # Edit secrets.env: preserve the OPENCODE_PASSWORD= line and add/update provider KEY=VALUE lines.
-aws ssm put-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
+aws ssm put-parameter --name /opencode-bazook/<deploymentId>/secrets.env \
   --type SecureString --overwrite --value file://secrets.env --region <region>
 rm -f secrets.env
 ```
@@ -326,11 +340,11 @@ To transfer an existing password to a fresh deployment, create the parameter bef
 
 ```bash
 chmod 0600 secrets.env
-aws ssm put-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
+aws ssm put-parameter --name /opencode-bazook/<deploymentId>/secrets.env \
   --type SecureString --value file://secrets.env --region <region>
 ```
 
-If the parameter does not exist at first boot, `fetch-secrets.sh` generates `OPENCODE_PASSWORD=$(openssl rand -hex 32)` and creates it with `PutParameter` without overwrite. When the parameter already exists, it reads with decryption. Replacing the instance with the same `instanceName` reuses the parameter and password. Changing `instanceName` uses a different parameter path and generates a new password unless you create that new parameter first.
+If the parameter does not exist at first boot, `fetch-secrets.sh` generates `OPENCODE_PASSWORD=$(openssl rand -hex 32)` and creates it with `PutParameter` without overwrite. When the parameter already exists, it reads with decryption. Replacing the instance within the same Deployment (`deploymentId`/stack) reuses the parameter and password. A new Deployment uses a different `deploymentId`-derived parameter path and generates a new password unless you create that new parameter first; changing `instanceName` alone does not change the parameter path.
 
 ### Change the server password
 
@@ -354,7 +368,7 @@ sudo bash -c 'set -a; . /opt/opencode/secrets.env; set +a; curl -fsS -u "opencod
 
 ### Replacement semantics
 
-EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `userDataCausesReplacement: true`, and staging any change to the rendered bootstrap changes the asset hash/key/URI. Therefore any config or asset change that changes the rendered bootstrap replaces the EC2 instance instead of updating it in place. In practice almost all deployment context changes do this, including `exposure`, `hostname`, `opencodeVersion`, `backupRetentionDays`, `bucketName`, `instanceType`-independent tokens, scripts/assets, MOTD, Caddyfile, and Tailscale settings or `tailscaleAuthKeyParameterName`. Changing `instanceName` also changes the key pair name, Secrets parameter path, default Tailscale auth parameter, and tags. Changes to `subnetId` replace placement; changing placement between internet-gateway and NAT egress also creates or removes the Elastic IP and association. An AMI change replaces the image; changing the key pair name replaces the key pair binding. CloudFormation may stop/start the instance when changing `instanceType`; verify interruption behavior for your account. Changes to `dnsMode`, `hostedZoneId`, or `recordName` in Caddy mode only affect the Route 53 record and do not replace the instance.
+EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `userDataCausesReplacement: true`, and staging any change to the rendered bootstrap changes the asset hash/key/URI. Therefore any config or asset change that changes the rendered bootstrap replaces the EC2 instance instead of updating it in place. In practice almost all deployment context changes do this, including `exposure`, `hostname`, `opencodeVersion`, `backupRetentionDays`, `bucketName`, `instanceType`-independent tokens, scripts/assets, MOTD, Caddyfile, and Tailscale settings or `tailscaleAuthKeyParameterName`. Changing `instanceName` only changes display/tag names (`Name`, security group/EIP/role names) and descriptions; it no longer derives the key pair name, Secrets parameter path, or default Tailscale auth parameter. Changing `deploymentId` creates a new `OpenCodeBazook-<deploymentId>` stack rather than replacing this Deployment's instance. Changes to `subnetId` replace placement; changing placement between internet-gateway and NAT egress also creates or removes the Elastic IP and association. An AMI change replaces the image. CloudFormation may stop/start the instance when changing `instanceType`; verify interruption behavior for your account. Changes to `dnsMode`, `hostedZoneId`, or `recordName` in Caddy mode only affect the Route 53 record and do not replace the instance.
 
 **Replacement warning.** Before any deploy expected to replace the instance:
 
@@ -363,22 +377,22 @@ EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `u
 
    ```bash
    INSTANCE_ID=$(aws ec2 describe-instances --region <region> \
-     --filters "Name=tag:Name,Values=<InstanceName>" "Name=instance-state-name,Values=running" \
+     --filters "Name=tag:deployment,Values=<deploymentId>" "Name=tag:Name,Values=<InstanceName>" "Name=instance-state-name,Values=running" \
      --query 'Reservations[0].Instances[0].InstanceId' --output text)
    VOLUME_ID=$(aws ec2 describe-volumes --region <region> \
      --filters "Name=attachment.instance-id,Values=$INSTANCE_ID" "Name=attachment.device,Values=/dev/sda1" \
      --query 'Volumes[0].VolumeId' --output text)
    aws ec2 create-snapshot --volume-id "$VOLUME_ID" --region <region> \
      --description "pre-replacement <InstanceName>" \
-     --tag-specifications 'ResourceType=snapshot,Tags=[{Key=project,Value=opencode-bazook},{Key=managed-by,Value=cdk}]'
+     --tag-specifications 'ResourceType=snapshot,Tags=[{Key=project,Value=opencode-bazook},{Key=managed-by,Value=cdk},{Key=deployment,Value=<deploymentId>}]'
    ```
 
 3. For Tailscale exposure, remove the owned handler and clean up the old device before replacing:
    - On the old instance if reachable: `sudo /opt/opencode/bin/tailscale-setup.sh remove`, then optionally `sudo tailscale logout`.
    - Delete or deauthorize the old Tailscale device in the admin console, or choose a new `tailscaleHostname`, to avoid duplicate MagicDNS names. Verify setup refuses on mismatch rather than creating duplicates.
    - If the configured SecureString held a single-use auth key that was already consumed, store a fresh tagged key in the parameter before deploy. Missing/invalid keys fail first boot and roll back the deployment; storing fresh avoids a failed deploying replacement.
-4. Deploy. The replacement loses the root EBS disk, `/home/ubuntu/workspace`, local `/opt/opencode/backups`, local service config, and Tailscale node state. It keeps the retained S3 bucket and backups, the Secrets parameter if `instanceName` is unchanged, and the stack-managed Elastic IP allocation only for internet-gateway placement. NAT placement has no Elastic IP; moving placement from IGW to NAT releases it, and moving from NAT to IGW creates one. A changed `instanceName` or `bucketName` can create new SSM/S3 resources and leave old ones behind; verify drift and retained resources.
-5. After a successful deploy, bootstrap readiness has been signalled; wait for SSM registration if needed. Check `/var/log/opencode-user-data.log` and `/var/log/opencode-bootstrap.log` or `sudo journalctl -u opencode-secrets.service opencode.service`. Then restore OpenCode data from [S3 backups](#restore-state-from-s3-backups), re-clone Workspace repositories from upstream git remotes, and restore any local-only files from your snapshot/notes. Retrieve the new SSH private key if the key pair changed; on NAT placement use SSM Session Manager instead of SSH because `PublicIp` is empty.
+4. Deploy with the same `deploymentId` and stack `OpenCodeBazook-<deploymentId>`. The replacement loses the root EBS disk, `/home/ubuntu/workspace`, local `/opt/opencode/backups`, local service config, and Tailscale node state. It keeps the retained S3 bucket and backups, the Secrets parameter for the same Deployment id/stack, and the stack-managed Elastic IP allocation only for internet-gateway placement. NAT placement has no Elastic IP; moving placement from IGW to NAT releases it, and moving from NAT to IGW creates one. Changing `deploymentId` creates a new independent stack and fresh derived resources; changing `instanceName` only changes display/tag names; an overridden `bucketName` can point at a different bucket. Verify drift and retained resources.
+5. After a successful deploy, bootstrap readiness has been signalled; wait for SSM registration if needed. Check `/var/log/opencode-user-data.log` and `/var/log/opencode-bootstrap.log` or `sudo journalctl -u opencode-secrets.service opencode.service`. Then restore OpenCode data from [S3 backups](#restore-state-from-s3-backups), re-clone Workspace repositories from upstream git remotes, and restore any local-only files from your snapshot/notes. Retrieve the SSH private key if the key pair changed (for example on a new Deployment stack); on NAT placement use SSM Session Manager instead of SSH because `PublicIp` is empty.
 
 If you want a clean first boot, changing any UserData-rendering setting replaces the instance automatically; there is no in-place config sync step or loader-hash workflow.
 
@@ -421,12 +435,12 @@ If you want a clean first boot, changing any UserData-rendering setting replaces
 
 Adjust the grant source, destination port, and `nodeAttrs` for your policy. The destination port is `443`, `8443`, or `10000`. Omit the Funnel node attribute unless you intend to use Funnel. Public Funnel access is not protected by tailnet grants and is gated only by OpenCode authentication.
 
-- Create a tagged auth key in the Tailscale admin console for `tag:opencode-bazook`. Use a preauthorized, non-ephemeral key, preferably single-use with a short expiry. Save it locally as `tailscale-auth.key` with mode `0600` and store it in an operator-managed Parameter Store SecureString in the deployment account and region. The default parameter path is `/opencode-bazook/<InstanceName>/tailscale-auth-key`; override only the public name/path with optional `-c tailscaleAuthKeyParameterName=...`:
+- Create a tagged auth key in the Tailscale admin console for `tag:opencode-bazook`. Use a preauthorized, non-ephemeral key, preferably single-use with a short expiry. Save it locally as `tailscale-auth.key` with mode `0600` and store it in an operator-managed Parameter Store SecureString in the deployment account and region. The default parameter path is `/opencode-bazook/<deploymentId>/tailscale-auth-key`; override only the public name/path with optional `-c tailscaleAuthKeyParameterName=...`:
 
   ```bash
   chmod 0600 tailscale-auth.key
   aws ssm put-parameter \
-    --name /opencode-bazook/<InstanceName>/tailscale-auth-key \
+    --name /opencode-bazook/<deploymentId>/tailscale-auth-key \
     --type SecureString --value file://tailscale-auth.key --region <region>
   ```
 
@@ -441,6 +455,7 @@ Serve is the default Tailscale access mode and the non-public option. Deploy wit
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=box.tail1234.ts.net
 ```
 
@@ -450,6 +465,7 @@ Explicit Funnel on a non-default port:
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=box.tail1234.ts.net \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
@@ -463,24 +479,25 @@ The standalone `pnpm --filter @opencode-bazook/infra run render:tailscale-setup`
 ```bash
 CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
   pnpm --filter @opencode-bazook/infra run render:tailscale-setup \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   > tailscale-setup.rendered.sh
 ```
 
-Include `-c instanceName=...`, `-c bucketName=...`, `-c tailscaleAccess=funnel`, and `-c tailscaleHttpsPort=8443` or `10000` when inspecting the exact deployment output.
+Include `-c deploymentId=<deploymentId>`, `-c instanceName=...`, `-c bucketName=...`, `-c tailscaleAccess=funnel`, and `-c tailscaleHttpsPort=8443` or `10000` when inspecting the exact deployment output.
 
 #### Fresh deployment: deploy and verify
 
 A fresh Tailscale deployment needs no manual S3 upload and no SSH `apply` step, but it does require the Parameter Store SecureString to be readable by the instance role. Prepare it as above and deploy. The stack deploy waits for CloudFormation completion, which waits for bootstrap readiness for up to 10 minutes and rolls back on failure. SSH is available only on internet-gateway placement; on NAT placement use SSM Session Manager.
 
-1. Deploy the stack with `exposure=tailscale` as above.
+1. Deploy the stack with `deploymentId` and `exposure=tailscale` as above.
 2. Wait for deployment completion; success means bootstrap `apply` succeeded and signals readiness. A missing, empty, non-SecureString, or unreadable auth key fails first-boot `apply`, signals CloudFormation `FAILURE`, and rolls back and deletes the failed Instance, so the Deployment ends `failed`. Fix the SecureString and redeploy. On an already running Instance, a failed `apply` leaves the MOTD printing `Tailscale Serve not configured` with recovery instructions instead of a dead URL. `Hostname` and `OpenCodeUrl` describe the intended endpoint and become live only after `apply` succeeds.
 3. For an already running Instance, inspect recovery status with the installed script (prints the state file read-only). On internet-gateway placement, SSH to `PublicIp`:
 
    ```bash
-   ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
+   ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp> \
      'sudo tail -n 200 /var/log/opencode-bootstrap.log'
-   ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
+   ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp> \
      'sudo /opt/opencode/bin/tailscale-setup.sh status'
    ```
 
@@ -494,18 +511,18 @@ Check the security group ports (Tailscale mode opens only TCP 22):
 
 ```bash
 aws ec2 describe-security-groups --region <region> \
-  --filters "Name=tag:Name,Values=<InstanceName>-sg" \
+  --filters "Name=tag:deployment,Values=<deploymentId>" "Name=tag:Name,Values=<InstanceName>-sg" \
   --query 'SecurityGroups[0].IpPermissions[].[IpProtocol,FromPort,IpRanges[0].CidrIp]' --output table
 ```
 
 Expect only TCP 22 from `0.0.0.0/0` in Tailscale mode; no 80 or 443 and no IPv6 ranges. On NAT placement there is no public IPv4 address, so direct internet SSH is unavailable despite the open rule; use SSM Session Manager to run the instance checks. On internet-gateway placement, check the node identity, certificate domains, Serve status, and ownership state on the instance:
 
 ```bash
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
+ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp> \
   'sudo tailscale status --json | jq "{BackendState, DNSName: .Self.DNSName, Tags: .Self.Tags, CertDomains}"'
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
+ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp> \
   'sudo tailscale serve status --json; sudo cat /opt/opencode/tailscale-serve.state'
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
+ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp> \
   'sudo /opt/opencode/bin/tailscale-setup.sh status; tailscale version'
 ```
 
@@ -542,11 +559,26 @@ sudo journalctl -u tailscaled.service -n 100 --no-pager
 sudo tailscale serve status --json
 sudo cat /opt/opencode/tailscale-serve.state
 tailscale netcheck
-aws ssm get-parameter --name /opencode-bazook/<InstanceName>/tailscale-auth-key --with-decryption --region <region> --query 'Parameter.Type' --output text
+aws ssm get-parameter --name /opencode-bazook/<deploymentId>/tailscale-auth-key --with-decryption --region <region> --query 'Parameter.Type' --output text
 ```
 
 The last command checks only the parameter type; never print the key value unnecessarily. Common failures and recovery:
 
-- **Missing or unreadable SecureString parameter.** First-boot `apply` fails with a message naming the configured parameter (default `/opencode-bazook/<InstanceName>/tailscale-auth-key` or your override). It handles `ParameterNotFound`, access denied for `ssm:GetParameter`, KMS decrypt failures, non-SecureString parameters, and missing/empty values. Because readiness gating waits for `apply`, a fresh deployment fails and rolls back with CloudFormation failure details; fix the parameter before redeploying. On an already running Instance, create or update the parameter as a SecureString in the deployment region and run `sudo /opt/opencode/bin/tailscale-setup.sh apply` (or `apply --reauth`). Confirm the instance role has `ssm:GetParameter` on the exact ARN (Tailscale exposure only); recreate the stack with `exposure=tailscale` if the stack was originally Caddy.
+- **Missing or unreadable SecureString parameter.** First-boot `apply` fails with a message naming the configured parameter (default `/opencode-bazook/<deploymentId>/tailscale-auth-key` or your override). It handles `ParameterNotFound`, access denied for `ssm:GetParameter`, KMS decrypt failures, non-SecureString parameters, and missing/empty values. Because readiness gating waits for `apply`, a fresh deployment fails and rolls back with CloudFormation failure details; fix the parameter before redeploying. On an already running Instance, create or update the parameter as a SecureString in the deployment region and run `sudo /opt/opencode/bin/tailscale-setup.sh apply` (or `apply --reauth`). Confirm the instance role has `ssm:GetParameter` on the exact ARN (Tailscale exposure only); recreate the stack with `exposure=tailscale` if the stack was originally Caddy.
 - **Expired, consumed, or rejected auth key.** `tailscale up` fails; for a fresh deployment, store a fresh tagged preauthorized key and redeploy after rollback. On an already running Instance, store a fresh key and rerun `apply` (or `apply --reauth` for an already enrolled node). A single-use key is consumed on first enrollment, so plan a fresh key for any later reauth or replacement. Never log or paste the key.
 - **MagicDNS or HTTPS Certificates disabled, or certificate does not cover hostname.** Setup fails before Serve/Funnel if `.CertDomains` does not cover `tailscaleHostname`. Enable MagicDNS and HTTPS Certificates in the admin console, confirm `CertDomains` covers the hostname, and rerun `apply`.
+
+## Teardown and redeploy
+
+Destroy one Deployment's stack with its `deploymentId`:
+
+```bash
+pnpm --filter @opencode-bazook/infra run destroy --profile <profile> \
+  -c deploymentId=<deploymentId>
+```
+
+This targets only `OpenCodeBazook-<deploymentId>`. Other Deployment stacks and legacy manually deployed `OpenCodeBazook` stacks are untouched. Stack destroy removes that Deployment's Instance, root volume, security group, key pair, IAM roles/policies, any Elastic IP association/allocation, DLM policy, and optional Route 53 record. The retained private S3 backup bucket keeps billing until you delete it manually; DLM snapshots, SSM SecureString parameters (`/opencode-bazook/<deploymentId>/secrets.env` and the Tailscale auth-key parameter), and Tailscale devices are also outside the stack lifecycle. Clean up the retained bucket, snapshots, and parameters manually when no longer needed. Tailscale device cleanup must be done in the Tailscale admin console; deleting the stack does not deauthorize a node.
+
+A failed create/rollback stack shell (for example `ROLLBACK_COMPLETE`) is left in place for diagnostics and manual cleanup and does not block a later Deployment because each stack name is unique. Inspect it with `aws cloudformation describe-stacks --stack-name OpenCodeBazook-<deploymentId> --region <region>` and `describe-stack-events`; after collecting diagnostics, delete the shell with `aws cloudformation delete-stack --stack-name OpenCodeBazook-<deploymentId> --region <region>` or the `destroy` command above using the same `deploymentId`. Remove any retained resources separately.
+
+Redeploying with the same `deploymentId` updates or replaces the instance within the same `OpenCodeBazook-<deploymentId>` stack. Redeploying with a new lowercase UUID creates an independent stack and new derived bucket, Secrets parameter, key pair, and Tailscale auth-key parameter (unless overridden); the old Deployment keeps running until its own stack is destroyed. Connector-level destroy/cancel operations, deployment history/list UI, and restart persistence/discovery are follow-up work; Deployment records remain in memory and at most one Deployment is active per connector. For replacement safety, follow [Update, replace, and reinstall](#update-replace-and-reinstall).

@@ -10,8 +10,6 @@ import type { AwsIdentityLoadState } from "../hooks/use-aws-identity.ts";
 import { DeploymentStepSection } from "./DeploymentStepSection.tsx";
 import { SummaryItem } from "./SummaryItem.tsx";
 
-const secretsParameterPath = "/opencode-bazook/opencode-bazook/secrets.env";
-
 export interface ReviewStepProps {
   readonly instanceType: string;
   readonly selectedInstancePreset: InstancePreset;
@@ -76,15 +74,20 @@ export function ReviewStep({
             </p>
           </div>
         </SummaryItem>
-        <SummaryItem label="Stack" valueClassName="font-mono text-[13px]">
-          OpenCodeBazook
+        <SummaryItem label="Stack">
+          <div className="space-y-1">
+            <p>Each deployment creates its own stack.</p>
+            <p className="font-mono text-xs text-muted-foreground">
+              OpenCodeBazook-{"<deploymentId>"}
+            </p>
+          </div>
         </SummaryItem>
       </dl>
       <div className="rounded-lg border border-dashed bg-background/60 p-3 text-sm text-muted-foreground">
         The OpenCode password is always auto-generated on first boot and stored
-        in the Secrets Parameter at{" "}
+        in this deployment's Secrets parameter at{" "}
         <code className="font-mono text-[12px] text-foreground">
-          {secretsParameterPath}
+          /opencode-bazook/{"<deploymentId>"}/secrets.env
         </code>
         . No password is sent in the deployment request.
       </div>

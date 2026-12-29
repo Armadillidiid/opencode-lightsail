@@ -46,10 +46,16 @@ import {
   createCredentialsProvider,
   type AwsClientConfig,
 } from "../src/aws/client.ts";
+import {
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_SECRETS_PARAMETER_NAME,
+  TEST_STACK_ID,
+} from "./helpers/deployment.ts";
 
 const outputs: DeploymentOutputs = {
   PublicIp: "203.0.113.10",
-  BucketName: "opencode-bazook-123456789012",
+  BucketName: TEST_BUCKET_NAME,
   Hostname: "opencode.example.com",
   InstanceName: "opencode-bazook",
   OpenCodeUrl: "https://opencode.example.com",
@@ -67,6 +73,7 @@ const outputList: ReadonlyArray<{
 ];
 
 const config: ResolvedConfig = {
+  deploymentId: TEST_DEPLOYMENT_ID,
   hostname: "opencode.example.com",
   instanceName: "opencode-bazook",
   instanceType: "t3.medium",
@@ -76,8 +83,8 @@ const config: ResolvedConfig = {
   dns: { mode: "manual" },
   tlsMode: "auto",
   recordName: "opencode.example.com",
-  bucketName: "opencode-bazook-123456789012",
-  secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+  bucketName: TEST_BUCKET_NAME,
+  secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
   backupRetentionDays: 30,
   exposure: "caddy",
   tailscale: undefined,
@@ -94,12 +101,12 @@ const trackedInput = (overrides: Partial<CdkToolkitDeploymentInput> = {}) => {
   const phases: string[] = [];
   const events: Array<{ level: DeploymentEventLevel; message: string }> = [];
   const input: CdkToolkitDeploymentInput = {
-    stackId: "OpenCodeBazook",
+    identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
     account: "123456789012",
     region: "us-east-1",
     profile: "dev",
     config,
-    context: { instanceName: "bazook" },
+    context: { deploymentId: TEST_DEPLOYMENT_ID, instanceName: "bazook" },
     onPhase: (phase) =>
       Effect.sync(() => {
         phases.push(phase);
@@ -349,14 +356,14 @@ describe("CDK toolkit adapter", () => {
         assert.deepStrictEqual(state.synthOptions, {
           stacks: {
             strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
-            patterns: ["OpenCodeBazook"],
+            patterns: [TEST_STACK_ID],
           },
           validateStacks: true,
         });
         assert.deepStrictEqual(state.deployOptions, {
           stacks: {
             strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
-            patterns: ["OpenCodeBazook"],
+            patterns: [TEST_STACK_ID],
           },
           rollback: true,
         });
@@ -397,14 +404,21 @@ describe("CDK toolkit adapter", () => {
         });
         assert.deepStrictEqual(build.context, {
           fromToolkit: "inherited",
+          deploymentId: TEST_DEPLOYMENT_ID,
           instanceName: "bazook",
         });
+        const buildConfig = required(build.config, "build config");
+        assert.strictEqual(buildConfig.deploymentId, TEST_DEPLOYMENT_ID);
+        assert.strictEqual(buildConfig.bucketName, outputs.BucketName);
+        assert.strictEqual(
+          buildConfig.secretsParameterName,
+          TEST_SECRETS_PARAMETER_NAME,
+        );
         assert.strictEqual(build.assetsDir, "/packaged/infra/assets");
-        assert.strictEqual(build.stackId, "OpenCodeBazook");
         assert.strictEqual(build.outdir, "/fake/outdir");
         assert.deepStrictEqual(
           cloudFormationCommands.map((command) => command.input.StackName),
-          ["CDKToolkit", "OpenCodeBazook"],
+          ["CDKToolkit", TEST_STACK_ID],
         );
       }),
   );
@@ -961,13 +975,13 @@ describe("CDK toolkit adapter", () => {
   it("fetches the five required outputs and rejects incomplete responses", async () => {
     const client = fakeCloudFormation();
     assert.deepStrictEqual(
-      await fetchStackOutputs(client, "OpenCodeBazook"),
+      await fetchStackOutputs(client, TEST_STACK_ID),
       outputs,
     );
     const incomplete = fakeCloudFormation(undefined, outputList.slice(0, 2));
     let error: unknown;
     try {
-      await fetchStackOutputs(incomplete, "OpenCodeBazook");
+      await fetchStackOutputs(incomplete, TEST_STACK_ID);
     } catch (caught) {
       error = caught;
     }
@@ -996,7 +1010,7 @@ describe("CDK toolkit adapter", () => {
       { OutputKey: "OpenCodeUrl", OutputValue: natOutputs.OpenCodeUrl },
     ]);
     assert.deepStrictEqual(
-      await fetchStackOutputs(client, "OpenCodeBazook"),
+      await fetchStackOutputs(client, TEST_STACK_ID),
       natOutputs,
     );
   });
@@ -1007,13 +1021,16 @@ describe("CDK toolkit adapter", () => {
     };
     let error: unknown;
     try {
-      await fetchStackOutputs(client, "OpenCodeBazook");
+      await fetchStackOutputs(client, TEST_STACK_ID);
     } catch (caught) {
       error = caught;
     }
     assert.instanceOf(error, Error);
     if (error instanceof Error) {
-      assert.include(error.message, 'Stack "OpenCodeBazook" was not found');
+      assert.include(
+        error.message,
+        'Stack "' + TEST_STACK_ID + '" was not found',
+      );
     }
   });
 });

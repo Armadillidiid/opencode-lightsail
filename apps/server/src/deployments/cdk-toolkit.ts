@@ -41,6 +41,7 @@ import {
   type AwsClientConfig,
 } from "../aws/client.ts";
 import { resolveInfraAssetsDir } from "./assets.ts";
+import type { DeploymentIdentity } from "./identity.ts";
 
 export class CdkToolkitError extends Schema.TaggedError<CdkToolkitError>()(
   "CdkToolkitError",
@@ -52,7 +53,7 @@ export class CdkToolkitError extends Schema.TaggedError<CdkToolkitError>()(
 ) {}
 
 export interface CdkToolkitDeploymentInput {
-  readonly stackId: string;
+  readonly identity: DeploymentIdentity;
   readonly account: string;
   readonly region: string;
   readonly profile: string | null;
@@ -382,7 +383,6 @@ export const createCdkToolkitAdapter = (
                 ec2Client,
                 assetsDir: resolveAssetsDir(),
                 outdir: props.outdir,
-                stackId: input.stackId,
               });
               return built.app.synth();
             },
@@ -420,7 +420,7 @@ export const createCdkToolkitAdapter = (
 
       yield* input.onPhase("finalizing");
       return yield* Effect.tryPromise({
-        try: () => fetchStackOutputs(cloudFormation, input.stackId),
+        try: () => fetchStackOutputs(cloudFormation, input.identity.stackId),
         catch: mapToolkitError("outputs", OUTPUTS_ERROR_PREFIX, false),
       });
     });
@@ -440,7 +440,7 @@ export const createCdkToolkitAdapter = (
         createToolkit: () => createToolkitFor(input),
         createBootstrapEnvironments,
       });
-      const selector = stackSelector(input.stackId);
+      const selector = stackSelector(input.identity.stackId);
       const assembly = yield* synthesize(input, toolkit, selector);
       return yield* deployAndFetchOutputs(
         input,

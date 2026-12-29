@@ -12,8 +12,14 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
-import { assertShellSyntax, readAsset, TAILSCALE_FIXTURE } from "../helpers.ts";
+import {
+  assertShellSyntax,
+  readAsset,
+  TAILSCALE_FIXTURE,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
+} from "../helpers.ts";
 
+const AUTH_PARAM = TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME;
 const setup = renderTailscaleSetupScript(TAILSCALE_FIXTURE);
 const asset = readAsset("tailscale-setup.sh");
 const tempDir = mkdtempSync(join(tmpdir(), "opencode-tailscale-test-"));
@@ -114,9 +120,7 @@ describe("tailscale-setup.sh static contract", () => {
 
   it("renders the configured script without residual tokens", () => {
     expect(setup).toContain('R="eu-west-2"');
-    expect(setup).toContain(
-      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
-    );
+    expect(setup).toContain(`K="${AUTH_PARAM}"`);
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
     expect(setup).toContain('P="443"');
@@ -838,7 +842,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
     expect(result.stdout).toContain("VALUE=tskey-auth-SENTINEL\n");
     expect(result.stdout).not.toContain("SENTINEL\r");
     expect(readFileSync(harness.log, "utf8")).toContain(
-      "ssm get-parameter --name /opencode-bazook/opencode-bazook/tailscale-auth-key --with-decryption --output json --region eu-west-2",
+      `ssm get-parameter --name ${AUTH_PARAM} --with-decryption --output json --region eu-west-2`,
     );
     expect(readdirSync(harness.tempRoot)).toEqual([]);
   });
@@ -871,7 +875,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "missing SSM Parameter Store auth key",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+        AUTH_PARAM,
         "SecureString",
         "apply",
       ],
@@ -887,7 +891,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "access denied reading SSM parameter",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+        AUTH_PARAM,
         "ssm:GetParameter",
       ],
       awsStatus: "254",
@@ -902,7 +906,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
       },
       expected: [
         "access denied reading SSM parameter",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+        AUTH_PARAM,
         "ssm:GetParameter",
       ],
       awsStatus: "254",
@@ -915,11 +919,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
           "An error occurred (KMSInvalidStateException) when calling the GetParameter operation: decrypt failed\n",
         );
       },
-      expected: [
-        "cannot decrypt SSM parameter",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
-        "aws/ssm",
-      ],
+      expected: ["cannot decrypt SSM parameter", AUTH_PARAM, "aws/ssm"],
       awsStatus: "254",
     },
     {
@@ -932,10 +932,7 @@ exit "\${FAKE_AWS_STATUS:-0}"
           }),
         );
       },
-      expected: [
-        "is type String, not SecureString",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
-      ],
+      expected: ["is type String, not SecureString", AUTH_PARAM],
     },
     {
       name: "missing Parameter.Value",
@@ -945,30 +942,21 @@ exit "\${FAKE_AWS_STATUS:-0}"
           JSON.stringify({ Parameter: { Type: "SecureString" } }),
         );
       },
-      expected: [
-        "without Parameter.Value",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
-      ],
+      expected: ["without Parameter.Value", AUTH_PARAM],
     },
     {
       name: "empty value",
       setup: (harness) => {
         writeAwsOutput(harness, "");
       },
-      expected: [
-        "is empty",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
-      ],
+      expected: ["is empty", AUTH_PARAM],
     },
     {
       name: "CR/LF-only value",
       setup: (harness) => {
         writeAwsOutput(harness, "\r\n");
       },
-      expected: [
-        "is empty",
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
-      ],
+      expected: ["is empty", AUTH_PARAM],
     },
     {
       name: "unexpected AWS failure",

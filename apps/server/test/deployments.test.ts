@@ -27,7 +27,13 @@ import {
 } from "../src/deployments/service.ts";
 import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
 import { ApiLive } from "../src/server.ts";
-import { existingSecrets, identity, outputs } from "./helpers/deployment.ts";
+import {
+  existingSecrets,
+  identity,
+  outputs,
+  testSecretsParameterName,
+  testStackId,
+} from "./helpers/deployment.ts";
 
 const testToken = "test-connector-token";
 const baseUrl = "http://127.0.0.1:48456";
@@ -254,7 +260,11 @@ describe("deployment HTTP API", () => {
               assert.strictEqual(running.status, 200);
               const runningBody = yield* readSnapshot(running);
               assert.strictEqual(runningBody.id, created.id);
-              assert.strictEqual(runningBody.stackId, "OpenCodeBazook");
+              assert.match(
+                created.id,
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+              );
+              assert.strictEqual(runningBody.stackId, testStackId(created.id));
               assert.include(["queued", "running"], runningBody.status);
 
               yield* Deferred.succeed(gate, undefined);
@@ -304,6 +314,7 @@ describe("deployment HTTP API", () => {
               { tailscaleAuthKey: "tskey-secret" },
               { OPENCODE_PASSWORD: "password" },
               { stackId: "OtherStack" },
+              { stackId: "OpenCodeBazook" },
               { exposure: "invalid" },
               { backupRetentionDays: 0 },
               { dnsMode: "route53" },
@@ -407,12 +418,27 @@ describe("deployment HTTP API", () => {
         if (captured === undefined) {
           throw new Error("missing captured deployment input");
         }
+        const deploymentId = captured.config.deploymentId;
+        assert.match(
+          deploymentId,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        );
+        assert.strictEqual(captured.identity.id, deploymentId);
+        assert.strictEqual(
+          captured.identity.stackId,
+          testStackId(deploymentId),
+        );
         assert.strictEqual(captured.account, "123456789012");
         assert.strictEqual(captured.profile, "dev");
         assert.strictEqual(captured.region, "us-east-1");
         assert.strictEqual(captured.config.instanceName, "bazook");
         assert.strictEqual(captured.config.region, "us-east-1");
+        assert.strictEqual(
+          captured.config.secretsParameterName,
+          testSecretsParameterName(deploymentId),
+        );
         assert.deepStrictEqual(captured.context, {
+          deploymentId,
           instanceName: "bazook",
           hostname: "oc.example.com",
         });
@@ -593,6 +619,7 @@ describe("deployment HTTP API", () => {
             );
             for (const summary of summaries) {
               assert.strictEqual(summary.status, "succeeded");
+              assert.strictEqual(summary.stackId, testStackId(summary.id));
               assert.isUndefined(Reflect.get(summary, "events"));
               assert.isUndefined(Reflect.get(summary, "outputs"));
               assert.isUndefined(Reflect.get(summary, "error"));

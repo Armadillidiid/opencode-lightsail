@@ -6,6 +6,13 @@ import {
   type ConfigEnvironment,
   type ContextReader,
 } from "../../lib/config/load-config.ts";
+import {
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_SECRETS_PARAMETER_NAME,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
+  testBucketName,
+} from "../helpers.ts";
 
 const TEST_ACCOUNT = "123456789012";
 
@@ -18,12 +25,18 @@ const loadConfig = (
   environment: ConfigEnvironment = defaultEnvironment,
 ) => loadConfigWithEnvironment(read, environment);
 
-const reader = (values: Record<string, unknown>) => (key: string) =>
+const rawReader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
+
+const readerWithDeploymentId =
+  (values: Record<string, unknown>) => (key: string) =>
+    key === "deploymentId" && !("deploymentId" in values)
+      ? TEST_DEPLOYMENT_ID
+      : values[key];
 
 const loadErrorMessage = (values: Record<string, unknown>): string => {
   try {
-    loadConfig(reader(values));
+    loadConfig(readerWithDeploymentId(values));
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -35,9 +48,10 @@ describe("loadConfig", () => {
     vi.unstubAllEnvs();
   });
 
-  it("returns the resolved defaults when no context is set", () => {
-    const config = loadConfig(reader({}));
+  it("returns the resolved defaults when only deploymentId is set", () => {
+    const config = loadConfig(rawReader({ deploymentId: TEST_DEPLOYMENT_ID }));
     expect(config).toEqual({
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "opencode.example.com",
       instanceName: "opencode-bazook",
       instanceType: "t3.medium",
@@ -47,12 +61,47 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "opencode.example.com",
-      bucketName: "opencode-bazook-123456789012",
-      secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+      bucketName: TEST_BUCKET_NAME,
+      secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
     });
+  });
+
+  it("requires a lowercase UUID deploymentId with no fallback", () => {
+    expect(() => loadConfig(rawReader({}))).toThrow(/Context "deploymentId"/);
+    for (const deploymentId of [
+      undefined,
+      null,
+      "",
+      42,
+      true,
+      {},
+      "123e4567-e89b-12d3-a456-42661417400",
+      "123e4567-e89b-12d3-a456-4266141740000",
+      "123E4567-E89B-12D3-A456-426614174000",
+      "123e4567e89b12d3a456426614174000",
+      "123e4567-e89b-12d3-a456-42661417400g",
+      "{123e4567-e89b-12d3-a456-426614174000}",
+      " 123e4567-e89b-12d3-a456-426614174000",
+    ]) {
+      expect(() => loadConfig(rawReader({ deploymentId }))).toThrow(
+        /Context "deploymentId"/,
+      );
+    }
+  });
+
+  it("accepts lowercase UUID deploymentIds", () => {
+    for (const deploymentId of [
+      "123e4567-e89b-12d3-a456-426614174000",
+      "00000000-0000-0000-0000-000000000000",
+      "abcdef01-2345-6789-abcd-ef0123456789",
+    ]) {
+      expect(loadConfig(rawReader({ deploymentId })).deploymentId).toBe(
+        deploymentId,
+      );
+    }
   });
 
   it("resolves the production environment from CDK environment variables", () => {
@@ -71,40 +120,47 @@ describe("loadConfig", () => {
   });
 
   it("fails clearly when CDK_DEFAULT_ACCOUNT is missing or blank", () => {
-    expect(() => loadConfig(reader({}), {})).toThrow(/CDK_DEFAULT_ACCOUNT/);
+    expect(() => loadConfig(readerWithDeploymentId({}), {})).toThrow(
+      /CDK_DEFAULT_ACCOUNT/,
+    );
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", undefined);
     expect(() => envConfig[ENVIRONMENT.PRODUCTION]).toThrow(
       /CDK_DEFAULT_ACCOUNT/,
     );
 
     expect(() =>
-      loadConfig(reader({}), { CDK_DEFAULT_ACCOUNT: "   " }),
+      loadConfig(readerWithDeploymentId({}), { CDK_DEFAULT_ACCOUNT: "   " }),
     ).toThrow(/CDK_DEFAULT_ACCOUNT/);
   });
 
-  it("derives the default bucket name from project and CDK_DEFAULT_ACCOUNT", () => {
+  it("derives the default bucket name from the deployment id", () => {
+    const deploymentId = "11111111-2222-3333-4444-555555555555";
     const environment = { CDK_DEFAULT_ACCOUNT: "987654321098" };
-    expect(loadConfig(reader({}), environment).bucketName).toBe(
-      "opencode-bazook-987654321098",
-    );
     expect(
-      loadConfig(reader({ instanceName: "custom-box" }), environment)
+      loadConfig(readerWithDeploymentId({ deploymentId }), environment)
         .bucketName,
-    ).toBe("opencode-bazook-987654321098");
+    ).toBe(testBucketName(deploymentId));
+    expect(
+      loadConfig(
+        readerWithDeploymentId({ deploymentId, instanceName: "custom-box" }),
+        environment,
+      ).bucketName,
+    ).toBe(testBucketName(deploymentId));
   });
 
-  it("derives the secrets parameter name from the instance name", () => {
-    expect(loadConfig(reader({})).secretsParameterName).toBe(
-      "/opencode-bazook/opencode-bazook/secrets.env",
+  it("derives the secrets parameter name from the deployment id", () => {
+    expect(loadConfig(readerWithDeploymentId({})).secretsParameterName).toBe(
+      TEST_SECRETS_PARAMETER_NAME,
     );
     expect(
-      loadConfig(reader({ instanceName: "custom-box" })).secretsParameterName,
-    ).toBe("/opencode-bazook/custom-box/secrets.env");
+      loadConfig(readerWithDeploymentId({ instanceName: "custom-box" }))
+        .secretsParameterName,
+    ).toBe(TEST_SECRETS_PARAMETER_NAME);
   });
 
   it("applies context overrides", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         hostname: "test.example.com",
         instanceName: "custom-box",
         instanceType: "t3.large",
@@ -113,6 +169,7 @@ describe("loadConfig", () => {
       }),
     );
     expect(config).toEqual({
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "test.example.com",
       instanceName: "custom-box",
       instanceType: "t3.large",
@@ -122,8 +179,8 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "test.example.com",
-      bucketName: "opencode-bazook-123456789012",
-      secretsParameterName: "/opencode-bazook/custom-box/secrets.env",
+      bucketName: TEST_BUCKET_NAME,
+      secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -145,15 +202,15 @@ describe("loadConfig", () => {
       ["tlsMode", null],
       ["backupRetentionDays", null],
     ] as const) {
-      expect(() => loadConfig(reader({ [key]: value }))).toThrow(
-        new RegExp(`Context "${key}"`),
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ [key]: value })),
+      ).toThrow(new RegExp(`Context "${key}"`));
     }
   });
 
   it("ignores removed legacy Lightsail context keys", () => {
     const read = vi.fn(
-      reader({
+      readerWithDeploymentId({
         bundleId: "large_3_0",
         blueprintId: "ubuntu_22_04",
         availabilityZone: "eu-west-2b",
@@ -168,16 +225,20 @@ describe("loadConfig", () => {
 
   it("accepts numeric and numeric-string backup retention overrides", () => {
     expect(
-      loadConfig(reader({ backupRetentionDays: 7 })).backupRetentionDays,
+      loadConfig(readerWithDeploymentId({ backupRetentionDays: 7 }))
+        .backupRetentionDays,
     ).toBe(7);
     expect(
-      loadConfig(reader({ backupRetentionDays: "14" })).backupRetentionDays,
+      loadConfig(readerWithDeploymentId({ backupRetentionDays: "14" }))
+        .backupRetentionDays,
     ).toBe(14);
     expect(
-      loadConfig(reader({ backupRetentionDays: "1" })).backupRetentionDays,
+      loadConfig(readerWithDeploymentId({ backupRetentionDays: "1" }))
+        .backupRetentionDays,
     ).toBe(1);
     expect(
-      loadConfig(reader({ backupRetentionDays: 3650 })).backupRetentionDays,
+      loadConfig(readerWithDeploymentId({ backupRetentionDays: 3650 }))
+        .backupRetentionDays,
     ).toBe(3650);
   });
 
@@ -198,15 +259,15 @@ describe("loadConfig", () => {
       true,
       {},
     ]) {
-      expect(() => loadConfig(reader({ backupRetentionDays }))).toThrow(
-        /Context "backupRetentionDays"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ backupRetentionDays })),
+      ).toThrow(/Context "backupRetentionDays"/);
     }
   });
 
   it("accepts Route 53 DNS mode with a hosted zone and record name", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         hostname: "opencode.example.com",
         dnsMode: "route53",
         hostedZoneId: "Z1234567890ABC",
@@ -221,44 +282,59 @@ describe("loadConfig", () => {
   });
 
   it("defaults the record name to the configured hostname", () => {
-    const config = loadConfig(reader({ hostname: "box.example.com" }));
+    const config = loadConfig(
+      readerWithDeploymentId({ hostname: "box.example.com" }),
+    );
     expect(config.recordName).toBe("box.example.com");
     expect(
       loadConfig(
-        reader({ hostname: "box.example.com", recordName: "app.example.com" }),
+        readerWithDeploymentId({
+          hostname: "box.example.com",
+          recordName: "app.example.com",
+        }),
       ).recordName,
     ).toBe("app.example.com");
   });
 
   it("rejects unknown DNS modes", () => {
     for (const dnsMode of ["cloudflare", "Route53", "automatic", "MANUAL"]) {
-      expect(() => loadConfig(reader({ dnsMode }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ dnsMode }))).toThrow(
         /Context "dnsMode"/,
       );
     }
-    expect(() => loadConfig(reader({ dnsMode: 42 }))).toThrow(/dnsMode/);
+    expect(() => loadConfig(readerWithDeploymentId({ dnsMode: 42 }))).toThrow(
+      /dnsMode/,
+    );
   });
 
   it("accepts auto and http TLS modes", () => {
-    expect(loadConfig(reader({})).tlsMode).toBe("auto");
-    expect(loadConfig(reader({ tlsMode: "auto" })).tlsMode).toBe("auto");
-    expect(loadConfig(reader({ tlsMode: "http" })).tlsMode).toBe("http");
+    expect(loadConfig(readerWithDeploymentId({})).tlsMode).toBe("auto");
+    expect(
+      loadConfig(readerWithDeploymentId({ tlsMode: "auto" })).tlsMode,
+    ).toBe("auto");
+    expect(
+      loadConfig(readerWithDeploymentId({ tlsMode: "http" })).tlsMode,
+    ).toBe("http");
   });
 
   it("rejects unknown TLS modes", () => {
     for (const tlsMode of ["https", "AUTO", "HTTP", "letsencrypt", "none"]) {
-      expect(() => loadConfig(reader({ tlsMode }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ tlsMode }))).toThrow(
         /Context "tlsMode"/,
       );
     }
-    expect(() => loadConfig(reader({ tlsMode: 42 }))).toThrow(/tlsMode/);
-    expect(() => loadConfig(reader({ tlsMode: true }))).toThrow(/tlsMode/);
+    expect(() => loadConfig(readerWithDeploymentId({ tlsMode: 42 }))).toThrow(
+      /tlsMode/,
+    );
+    expect(() => loadConfig(readerWithDeploymentId({ tlsMode: true }))).toThrow(
+      /tlsMode/,
+    );
   });
 
   it("requires a hosted zone id in Route 53 mode", () => {
-    expect(() => loadConfig(reader({ dnsMode: "route53" }))).toThrow(
-      /Context "hostedZoneId" is required when dnsMode is "route53"/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ dnsMode: "route53" })),
+    ).toThrow(/Context "hostedZoneId" is required when dnsMode is "route53"/);
   });
 
   it("rejects malformed hosted zone ids in both DNS modes", () => {
@@ -272,15 +348,17 @@ describe("loadConfig", () => {
       "",
     ]) {
       expect(() =>
-        loadConfig(reader({ dnsMode: "route53", hostedZoneId })),
+        loadConfig(
+          readerWithDeploymentId({ dnsMode: "route53", hostedZoneId }),
+        ),
       ).toThrow(/Context "hostedZoneId"/);
       expect(() =>
-        loadConfig(reader({ dnsMode: "manual", hostedZoneId })),
+        loadConfig(readerWithDeploymentId({ dnsMode: "manual", hostedZoneId })),
       ).toThrow(/Context "hostedZoneId"/);
     }
-    expect(() => loadConfig(reader({ hostedZoneId: 123 }))).toThrow(
-      /hostedZoneId/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ hostedZoneId: 123 })),
+    ).toThrow(/hostedZoneId/);
   });
 
   it("rejects malformed record names", () => {
@@ -293,19 +371,21 @@ describe("loadConfig", () => {
       "app.example.com/path",
       "",
     ]) {
-      expect(() => loadConfig(reader({ recordName }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ recordName }))).toThrow(
         /Context "recordName"/,
       );
     }
-    expect(() => loadConfig(reader({ recordName: 42 }))).toThrow(/recordName/);
-    expect(() => loadConfig(reader({ recordName: null }))).toThrow(
-      /Context "recordName"/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ recordName: 42 })),
+    ).toThrow(/recordName/);
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ recordName: null })),
+    ).toThrow(/Context "recordName"/);
   });
 
   it("accepts optional DNS settings in manual mode but validates them", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         dnsMode: "manual",
         hostedZoneId: "Z1234567890ABC",
         recordName: "box.example.com",
@@ -317,28 +397,31 @@ describe("loadConfig", () => {
 
   it("rejects a hostname with a scheme", () => {
     expect(() =>
-      loadConfig(reader({ hostname: "https://opencode.example.com" })),
+      loadConfig(
+        readerWithDeploymentId({ hostname: "https://opencode.example.com" }),
+      ),
     ).toThrow(/Context "hostname"/);
   });
 
   it("rejects an invalid instance name", () => {
-    expect(() => loadConfig(reader({ instanceName: "Not_Valid" }))).toThrow(
-      /Context "instanceName"/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ instanceName: "Not_Valid" })),
+    ).toThrow(/Context "instanceName"/);
   });
 
   it("rejects a non-string context value", () => {
-    expect(() => loadConfig(reader({ instanceName: 42 }))).toThrow(
-      /Context "instanceName"/,
-    );
-    expect(() => loadConfig(reader({ hostname: 42 }))).toThrow(
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ instanceName: 42 })),
+    ).toThrow(/Context "instanceName"/);
+    expect(() => loadConfig(readerWithDeploymentId({ hostname: 42 }))).toThrow(
       /Context "hostname"/,
     );
   });
 
   it("accepts prerelease OpenCode version overrides", () => {
     expect(
-      loadConfig(reader({ opencodeVersion: "2.7.0-beta.1" })).opencodeVersion,
+      loadConfig(readerWithDeploymentId({ opencodeVersion: "2.7.0-beta.1" }))
+        .opencodeVersion,
     ).toBe("2.7.0-beta.1");
   });
 
@@ -352,34 +435,35 @@ describe("loadConfig", () => {
       "2.6.4;rm",
       "",
     ]) {
-      expect(() => loadConfig(reader({ opencodeVersion }))).toThrow(
-        /Context "opencodeVersion"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ opencodeVersion })),
+      ).toThrow(/Context "opencodeVersion"/);
     }
   });
 
   it("rejects a non-string OpenCode version override", () => {
-    expect(() => loadConfig(reader({ opencodeVersion: 264 }))).toThrow(
-      /Context "opencodeVersion"/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ opencodeVersion: 264 })),
+    ).toThrow(/Context "opencodeVersion"/);
   });
 
-  it("resolves the deployment region and account-scoped default bucket name", () => {
-    expect(loadConfig(reader({})).region).toBe("eu-west-2");
-    expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      `opencode-bazook-${TEST_ACCOUNT}`,
-    );
+  it("resolves the deployment region and deployment-scoped default bucket name", () => {
+    expect(loadConfig(readerWithDeploymentId({})).region).toBe("eu-west-2");
+    expect(
+      loadConfig(readerWithDeploymentId({ instanceName: "custom-box" }))
+        .bucketName,
+    ).toBe(TEST_BUCKET_NAME);
   });
 
   it("uses CDK_DEFAULT_REGION and falls back to eu-west-2 when unset or empty", () => {
     expect(
-      loadConfig(reader({}), {
+      loadConfig(readerWithDeploymentId({}), {
         CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
         CDK_DEFAULT_REGION: "us-east-1",
       }).region,
     ).toBe("us-east-1");
     expect(
-      loadConfig(reader({}), {
+      loadConfig(readerWithDeploymentId({}), {
         CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
         CDK_DEFAULT_REGION: "   ",
       }).region,
@@ -387,7 +471,9 @@ describe("loadConfig", () => {
   });
 
   it("accepts a valid bucket name override", () => {
-    const config = loadConfig(reader({ bucketName: "my-opencode-bucket-01" }));
+    const config = loadConfig(
+      readerWithDeploymentId({ bucketName: "my-opencode-bucket-01" }),
+    );
     expect(config.bucketName).toBe("my-opencode-bucket-01");
   });
 
@@ -401,37 +487,42 @@ describe("loadConfig", () => {
       "a".repeat(64),
       "",
     ]) {
-      expect(() => loadConfig(reader({ bucketName }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ bucketName }))).toThrow(
         /Context "bucketName"/,
       );
     }
   });
 
   it("rejects a non-string bucket name override", () => {
-    expect(() => loadConfig(reader({ bucketName: 42 }))).toThrow(
-      /Context "bucketName"/,
-    );
-    expect(() => loadConfig(reader({ bucketName: null }))).toThrow(
-      /Context "bucketName"/,
-    );
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ bucketName: 42 })),
+    ).toThrow(/Context "bucketName"/);
+    expect(() =>
+      loadConfig(readerWithDeploymentId({ bucketName: null })),
+    ).toThrow(/Context "bucketName"/);
   });
 
-  it("keeps the derived bucket name independent of a long instance name", () => {
+  it("keeps the derived bucket and secrets names independent of a long instance name", () => {
     const instanceName = "a".repeat(60);
-    expect(loadConfig(reader({ instanceName })).bucketName).toBe(
-      `opencode-bazook-${TEST_ACCOUNT}`,
-    );
-    expect(loadConfig(reader({ instanceName })).secretsParameterName).toBe(
-      `/opencode-bazook/${instanceName}/secrets.env`,
-    );
     expect(
-      loadConfig(reader({ instanceName, bucketName: "custom-bucket-123" }))
-        .bucketName,
+      loadConfig(readerWithDeploymentId({ instanceName })).bucketName,
+    ).toBe(TEST_BUCKET_NAME);
+    expect(
+      loadConfig(readerWithDeploymentId({ instanceName })).secretsParameterName,
+    ).toBe(TEST_SECRETS_PARAMETER_NAME);
+    expect(
+      loadConfig(
+        readerWithDeploymentId({
+          instanceName,
+          bucketName: "custom-bucket-123",
+        }),
+      ).bucketName,
     ).toBe("custom-bucket-123");
   });
 
   it("declares exactly the config context keys without Lightsail fields", () => {
     expect(CONFIG_CONTEXT_KEYS).toEqual([
+      "deploymentId",
       "hostname",
       "instanceName",
       "instanceType",
@@ -452,7 +543,9 @@ describe("loadConfig", () => {
   });
 
   it("defaults instanceType to t3.medium and accepts supported instance types", () => {
-    expect(loadConfig(reader({})).instanceType).toBe("t3.medium");
+    expect(loadConfig(readerWithDeploymentId({})).instanceType).toBe(
+      "t3.medium",
+    );
     for (const instanceType of [
       "t3.medium",
       "t3.large",
@@ -461,9 +554,9 @@ describe("loadConfig", () => {
       "u-6tb1.56xlarge",
       "mac2.metal",
     ]) {
-      expect(loadConfig(reader({ instanceType })).instanceType).toBe(
-        instanceType,
-      );
+      expect(
+        loadConfig(readerWithDeploymentId({ instanceType })).instanceType,
+      ).toBe(instanceType);
     }
   });
 
@@ -483,20 +576,22 @@ describe("loadConfig", () => {
       true,
       {},
     ]) {
-      expect(() => loadConfig(reader({ instanceType }))).toThrow(
-        /Context "instanceType"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ instanceType })),
+      ).toThrow(/Context "instanceType"/);
     }
   });
 
   it("accepts optional valid subnet IDs and leaves them unset by default", () => {
-    expect(loadConfig(reader({})).subnetId).toBeUndefined();
+    expect(loadConfig(readerWithDeploymentId({})).subnetId).toBeUndefined();
     for (const subnetId of [
       "subnet-0123456789abcdef0",
       "subnet-12345678",
       "subnet-abcdef12",
     ]) {
-      expect(loadConfig(reader({ subnetId })).subnetId).toBe(subnetId);
+      expect(loadConfig(readerWithDeploymentId({ subnetId })).subnetId).toBe(
+        subnetId,
+      );
     }
   });
 
@@ -517,7 +612,7 @@ describe("loadConfig", () => {
       true,
       {},
     ]) {
-      expect(() => loadConfig(reader({ subnetId }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ subnetId }))).toThrow(
         /Context "subnetId"/,
       );
     }
@@ -525,7 +620,7 @@ describe("loadConfig", () => {
 
   it("reads only CONFIG_CONTEXT_KEYS and ignores unknown auth-key context", () => {
     const read = vi.fn(
-      reader({
+      readerWithDeploymentId({
         tailscaleAuthKey: "tskey-auth-SENTINEL",
       }),
     );
@@ -540,7 +635,7 @@ describe("loadConfig", () => {
 
   it("resolves Tailscale exposure with Serve and the default HTTPS port", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         exposure: "tailscale",
         tailscaleHostname: "box.tail1234.ts.net",
       }),
@@ -550,14 +645,13 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     });
   });
 
   it("resolves Tailscale Funnel on an explicit HTTPS port", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         exposure: "tailscale",
         tailscaleHostname: "box.tail1234.ts.net",
         tailscaleAccess: "funnel",
@@ -568,8 +662,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     });
   });
 
@@ -578,7 +671,7 @@ describe("loadConfig", () => {
       for (const tailscaleHttpsPort of [port, String(port)]) {
         expect(
           loadConfig(
-            reader({
+            readerWithDeploymentId({
               exposure: "tailscale",
               tailscaleHostname: "box.tail1234.ts.net",
               tailscaleHttpsPort,
@@ -589,16 +682,16 @@ describe("loadConfig", () => {
     }
   });
 
-  it("derives the Tailscale auth key parameter name from the instance name", () => {
+  it("derives the Tailscale auth key parameter name from the deployment id", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         exposure: "tailscale",
         tailscaleHostname: "box.tail1234.ts.net",
         instanceName: "custom-box",
       }),
     );
     expect(config.tailscale?.authKeyParameterName).toBe(
-      "/opencode-bazook/custom-box/tailscale-auth-key",
+      TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     );
     expect(config.tailscale).not.toHaveProperty("authKeyObject");
     expect(config.tailscale).not.toHaveProperty("setupScriptObject");
@@ -611,7 +704,7 @@ describe("loadConfig", () => {
       "/team.opencode_key-1/auth",
     ]) {
       const config = loadConfig(
-        reader({
+        readerWithDeploymentId({
           exposure: "tailscale",
           tailscaleHostname: "box.tail1234.ts.net",
           instanceName: "custom-box",
@@ -679,7 +772,7 @@ describe("loadConfig", () => {
       "/team.opencode_key-1/auth",
     ]) {
       const config = loadConfig(
-        reader({
+        readerWithDeploymentId({
           exposure: "caddy",
           tailscaleAuthKeyParameterName,
         }),
@@ -711,7 +804,7 @@ describe("loadConfig", () => {
       {},
     ]) {
       expect(() =>
-        loadConfig(reader({ tailscaleAuthKeyParameterName })),
+        loadConfig(readerWithDeploymentId({ tailscaleAuthKeyParameterName })),
       ).toThrow(/Context "tailscaleAuthKeyParameterName"/);
     }
   });
@@ -727,7 +820,7 @@ describe("loadConfig", () => {
       true,
       [],
     ]) {
-      expect(() => loadConfig(reader({ exposure }))).toThrow(
+      expect(() => loadConfig(readerWithDeploymentId({ exposure }))).toThrow(
         /Context "exposure"/,
       );
     }
@@ -752,9 +845,9 @@ describe("loadConfig", () => {
       "a.b.tail1234.ts.net",
       "box_tail.tail1234.ts.net",
     ]) {
-      expect(() => loadConfig(reader({ tailscaleHostname }))).toThrow(
-        /Context "tailscaleHostname"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ tailscaleHostname })),
+      ).toThrow(/Context "tailscaleHostname"/);
     }
   });
 
@@ -770,9 +863,9 @@ describe("loadConfig", () => {
       true,
       [],
     ]) {
-      expect(() => loadConfig(reader({ tailscaleAccess }))).toThrow(
-        /Context "tailscaleAccess"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ tailscaleAccess })),
+      ).toThrow(/Context "tailscaleAccess"/);
     }
   });
 
@@ -794,9 +887,9 @@ describe("loadConfig", () => {
       " 443",
       "443 ",
     ]) {
-      expect(() => loadConfig(reader({ tailscaleHttpsPort }))).toThrow(
-        /Context "tailscaleHttpsPort"/,
-      );
+      expect(() =>
+        loadConfig(readerWithDeploymentId({ tailscaleHttpsPort })),
+      ).toThrow(/Context "tailscaleHttpsPort"/);
     }
     expect(loadErrorMessage({ tailscaleHttpsPort: null })).toBe(
       'Context "tailscaleHttpsPort" must be 443, 8443, or 10000, got null',
@@ -817,7 +910,7 @@ describe("loadConfig", () => {
 
   it("accepts and ignores valid Tailscale fields under Caddy exposure", () => {
     const config = loadConfig(
-      reader({
+      readerWithDeploymentId({
         exposure: "caddy",
         tailscaleHostname: "box.tail1234.ts.net",
         tailscaleAccess: "serve",
@@ -834,19 +927,30 @@ describe("loadConfig", () => {
 
   it("still rejects malformed Tailscale fields under Caddy exposure", () => {
     expect(() =>
-      loadConfig(reader({ tailscaleHostname: "https://box.tail1234.ts.net" })),
+      loadConfig(
+        readerWithDeploymentId({
+          tailscaleHostname: "https://box.tail1234.ts.net",
+        }),
+      ),
     ).toThrow(/Context "tailscaleHostname"/);
     expect(() =>
-      loadConfig(reader({ exposure: "caddy", tailscaleHttpsPort: 80 })),
+      loadConfig(
+        readerWithDeploymentId({ exposure: "caddy", tailscaleHttpsPort: 80 }),
+      ),
     ).toThrow(/Context "tailscaleHttpsPort"/);
     expect(() =>
-      loadConfig(reader({ exposure: "caddy", tailscaleAccess: "public" })),
+      loadConfig(
+        readerWithDeploymentId({
+          exposure: "caddy",
+          tailscaleAccess: "public",
+        }),
+      ),
     ).toThrow(/Context "tailscaleAccess"/);
   });
 
   it("resolves Tailscale without legacy bucket object keys and ignores unknown auth-key context", () => {
     const read = vi.fn(
-      reader({
+      readerWithDeploymentId({
         exposure: "tailscale",
         tailscaleHostname: "box.tail1234.ts.net",
         tailscaleAuthKey: "tskey-auth-SENTINEL",
@@ -857,8 +961,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     });
     expect(JSON.stringify(config)).not.toContain("SENTINEL");
     expect(JSON.stringify(config)).not.toContain("authKeyObject");
@@ -869,10 +972,20 @@ describe("loadConfig", () => {
   it("rejects malformed hostname and recordName context values", () => {
     for (const base of [{}, { exposure: "caddy" }]) {
       expect(() =>
-        loadConfig(reader({ ...base, hostname: "https://bad.example.com" })),
+        loadConfig(
+          readerWithDeploymentId({
+            ...base,
+            hostname: "https://bad.example.com",
+          }),
+        ),
       ).toThrow(/Context "hostname"/);
       expect(() =>
-        loadConfig(reader({ ...base, recordName: "bad_record.example.com" })),
+        loadConfig(
+          readerWithDeploymentId({
+            ...base,
+            recordName: "bad_record.example.com",
+          }),
+        ),
       ).toThrow(/Context "recordName"/);
     }
   });

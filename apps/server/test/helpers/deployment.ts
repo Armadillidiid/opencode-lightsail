@@ -33,6 +33,23 @@ export const UnusedDeploymentService: DeploymentServiceService = {
     ),
 };
 
+export const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
+export const testStackId = (deploymentId: string): string =>
+  "OpenCodeBazook-" + deploymentId;
+export const testBucketName = (deploymentId: string): string =>
+  "opencode-bazook-" + deploymentId;
+export const testSecretsParameterName = (deploymentId: string): string =>
+  "/opencode-bazook/" + deploymentId + "/secrets.env";
+export const testTailscaleAuthKeyParameterName = (
+  deploymentId: string,
+): string => "/opencode-bazook/" + deploymentId + "/tailscale-auth-key";
+export const TEST_STACK_ID = testStackId(TEST_DEPLOYMENT_ID);
+export const TEST_BUCKET_NAME = testBucketName(TEST_DEPLOYMENT_ID);
+export const TEST_SECRETS_PARAMETER_NAME =
+  testSecretsParameterName(TEST_DEPLOYMENT_ID);
+export const TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME =
+  testTailscaleAuthKeyParameterName(TEST_DEPLOYMENT_ID);
+
 export const identity: AwsIdentity = {
   profile: "dev",
   account: "123456789012",
@@ -42,7 +59,7 @@ export const identity: AwsIdentity = {
 
 export const outputs: DeploymentOutputs = {
   PublicIp: "203.0.113.10",
-  BucketName: "opencode-bazook-123456789012",
+  BucketName: TEST_BUCKET_NAME,
   Hostname: "opencode.example.com",
   InstanceName: "opencode-bazook",
   OpenCodeUrl: "https://opencode.example.com",

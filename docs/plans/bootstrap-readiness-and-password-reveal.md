@@ -38,7 +38,7 @@ CloudFormation's `SignalResource` API does not carry a free-form failure reason.
 
 Implementation approach:
 
-- Pass the stack name as public bootstrap config (the deployment stack is `OpenCodeBazook`; derive from the stack, not secret).
+- Pass the stack name as public bootstrap config (formerly the fixed `OpenCodeBazook` stack; now dynamic `OpenCodeBazook-<deploymentId>` per [ADR 0006](../adr/0006-one-stack-per-deployment.md); derive from the stack, not secret).
 - Bootstrap resolves its own Instance ID via IMDSv2, finds the Instance logical resource ID with `aws cloudformation list-stack-resources` filtered by physical resource ID, then calls:
   `aws cloudformation signal-resource --stack-name <stack> --logical-resource-id <id> --unique-id <instance-id> --status SUCCESS|FAILURE --region <region>`.
 - Add shared helpers in `packages/infra/assets/opencode-common.sh` (inlined into both bootstraps) for resolving the signal target once and signalling SUCCESS/FAILURE without logging secrets. Guard with a local "already signalled" flag so one failure path does not send multiple signals.

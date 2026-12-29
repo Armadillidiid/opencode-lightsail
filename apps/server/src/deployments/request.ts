@@ -8,9 +8,10 @@ import {
   loadConfig,
   type ResolvedConfig,
 } from "@opencode-bazook/infra";
+import type { DeploymentIdentity } from "./identity.ts";
 
 export interface ValidatedDeploymentInput {
-  readonly stackId: string;
+  readonly identity: DeploymentIdentity;
   readonly account: string;
   readonly region: string;
   readonly profile: string | null;
@@ -22,17 +23,22 @@ export interface ValidatedDeploymentInput {
  * Validate a decoded deployment request against the authoritative infra
  * configuration schema. Request shape is already decoded by the contract.
  * Account always comes from the active identity; region comes from the request
- * or identity default.
+ * or identity default. The Local connector generates the Deployment id before
+ * validation and injects it into infra context; the stack name is derived from
+ * it.
  */
 export const validateDeploymentRequest = (
   request: DeploymentRequest,
-  identity: AwsIdentity,
+  awsIdentity: AwsIdentity,
+  deployment: DeploymentIdentity,
 ): Result.Result<ValidatedDeploymentInput, string> => {
-  const stackId = request.stackId;
-  const region = request.region ?? identity.defaultRegion;
+  const region = request.region ?? awsIdentity.defaultRegion;
 
-  const context: Record<string, unknown> = {};
+  const context: Record<string, unknown> = { deploymentId: deployment.id };
   for (const key of CONFIG_CONTEXT_KEYS) {
+    if (key === "deploymentId") {
+      continue;
+    }
     const value = request[key];
     if (value !== undefined) {
       context[key] = value;
@@ -42,7 +48,7 @@ export const validateDeploymentRequest = (
   let config: ResolvedConfig;
   try {
     config = loadConfig((key) => context[key], {
-      CDK_DEFAULT_ACCOUNT: identity.account,
+      CDK_DEFAULT_ACCOUNT: awsIdentity.account,
       CDK_DEFAULT_REGION: region,
     });
   } catch (error) {
@@ -50,10 +56,10 @@ export const validateDeploymentRequest = (
   }
 
   return Result.succeed({
-    stackId,
-    account: identity.account,
+    identity: deployment,
+    account: awsIdentity.account,
     region,
-    profile: identity.profile,
+    profile: awsIdentity.profile,
     config,
     context,
   });

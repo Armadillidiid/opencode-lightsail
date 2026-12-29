@@ -12,7 +12,7 @@ import { DEFAULT_CDK_CONTEXT } from "./default-context.ts";
 
 export { DEFAULT_ASSETS_DIR } from "../user-data/assets.ts";
 export { DEFAULT_CDK_CONTEXT } from "./default-context.ts";
-export { CONFIG_CONTEXT_KEYS } from "../config/constants.ts";
+export { CONFIG_CONTEXT_KEYS, stackNameFor } from "../config/constants.ts";
 export { loadConfig } from "../config/load-config.ts";
 export type {
   ConfigEnvironment,
@@ -40,8 +40,6 @@ export interface BuildOpenCodeBazookAppInput {
   readonly assetsDir: string;
   /** Optional CDK cloud assembly output directory. */
   readonly outdir?: string;
-  /** Stack construct/CloudFormation stack ID. Defaults to OpenCodeBazook. */
-  readonly stackId?: string;
 }
 
 export interface BuiltOpenCodeBazookApp {
@@ -79,21 +77,17 @@ export const buildOpenCodeBazookApp = async (
     client: input.ec2Client,
   });
 
-  const stack = new OpenCodeBazookStack(
-    app,
-    input.stackId ?? "OpenCodeBazook",
-    {
-      config,
-      network,
-      env: {
-        account: input.environment.account,
-        region: input.environment.region,
-      },
-      description:
-        "OpenCode server on EC2 in an existing VPC: SSH, SSM, and backups",
-      assetsDir: input.assetsDir,
+  const stack = new OpenCodeBazookStack(app, {
+    config,
+    network,
+    env: {
+      account: input.environment.account,
+      region: input.environment.region,
     },
-  );
+    description:
+      "OpenCode server on EC2 in an existing VPC: SSH, SSM, and backups",
+    assetsDir: input.assetsDir,
+  });
 
   return { app, stack, config, network };
 };

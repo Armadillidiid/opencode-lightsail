@@ -7,8 +7,18 @@ import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
 import {
   assertShellSyntax,
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_KEY_PAIR_NAME,
+  TEST_SECRETS_PARAMETER_NAME,
+  TEST_STACK_NAME,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
   USER_DATA_BUDGET_BYTES,
   USER_DATA_ENCODED_BUDGET_BYTES,
+  testBucketName,
+  testKeyPairName,
+  testSecretsParameterName,
+  testStackName,
   userDataSizes,
 } from "../helpers.ts";
 import {
@@ -38,25 +48,121 @@ describe("OpenCodeBazookStack", () => {
   beforeAll(() => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
     vi.stubEnv("CDK_DEFAULT_REGION", TEST_REGION);
-    template = templateFor({}, "DefaultTemplate");
+    template = templateFor({});
   });
 
   afterAll(() => {
     vi.unstubAllEnvs();
   });
 
+  it("names the stack OpenCodeBazook-<deploymentId> and namespaces defaults by deployment id", () => {
+    const { stack, config } = createAppStack({}, TEST_NETWORK);
+    expect(config.deploymentId).toBe(TEST_DEPLOYMENT_ID);
+    expect(stack.stackName).toBe(TEST_STACK_NAME);
+    const alternateId = "00000000-0000-0000-0000-000000000001";
+    const alternate = createAppStack(
+      { deploymentId: alternateId },
+      TEST_NETWORK,
+    );
+    expect(alternate.stack.stackName).toBe(testStackName(alternateId));
+    const alternateTemplate = Template.fromStack(alternate.stack);
+    alternateTemplate.hasResourceProperties("AWS::S3::Bucket", {
+      BucketName: testBucketName(alternateId),
+    });
+    alternateTemplate.hasResourceProperties("AWS::EC2::KeyPair", {
+      KeyName: testKeyPairName(alternateId),
+    });
+    const { statements } = instanceRoleAndPolicy(alternateTemplate);
+    expect(
+      JSON.stringify(statementBySid(statements, "SecretsParameter")),
+    ).toContain(`parameter${testSecretsParameterName(alternateId)}`);
+  });
+
+  it("requires a valid deployment id with no legacy stack fallback", () => {
+    expect(() =>
+      createAppStack({ deploymentId: undefined }, TEST_NETWORK),
+    ).toThrow(/Context "deploymentId"/);
+    expect(() =>
+      createAppStack({ deploymentId: "Not-A-UUID" }, TEST_NETWORK),
+    ).toThrow(/Context "deploymentId"/);
+  });
+
+  it("tags tagged resources and propagated root volumes with deployment=<deploymentId> and scopes DLM target tags", () => {
+    const { stack } = createAppStack({}, TEST_NETWORK);
+    const scoped = Template.fromStack(stack);
+    const bucket = firstResource(scoped, "AWS::S3::Bucket");
+    expect(findTag(propertiesOf(bucket).Tags, "deployment")).toBe(
+      TEST_DEPLOYMENT_ID,
+    );
+    const instance = firstResource(scoped, "AWS::EC2::Instance");
+    const instanceProperties = propertiesOf(instance);
+    expect(findTag(instanceProperties.Tags, "deployment")).toBe(
+      TEST_DEPLOYMENT_ID,
+    );
+    expect(instanceProperties.PropagateTagsToVolumeOnCreation).toBe(true);
+    const securityGroup = firstResource(scoped, "AWS::EC2::SecurityGroup");
+    expect(findTag(propertiesOf(securityGroup).Tags, "deployment")).toBe(
+      TEST_DEPLOYMENT_ID,
+    );
+    const eip = firstResource(scoped, "AWS::EC2::EIP");
+    expect(findTag(propertiesOf(eip).Tags, "deployment")).toBe(
+      TEST_DEPLOYMENT_ID,
+    );
+    const roles = findResources(scoped, "AWS::IAM::Role");
+    expect(roles).toHaveLength(2);
+    for (const role of roles) {
+      expect(findTag(propertiesOf(role).Tags, "deployment")).toBe(
+        TEST_DEPLOYMENT_ID,
+      );
+    }
+    const policy = firstResource(scoped, "AWS::DLM::LifecyclePolicy");
+    const policyProperties = propertiesOf(policy);
+    expect(findTag(policyProperties.Tags, "deployment")).toBe(
+      TEST_DEPLOYMENT_ID,
+    );
+    expect(
+      asObject(policyProperties.PolicyDetails, "policy details").TargetTags,
+    ).toEqual([
+      { Key: "project", Value: "opencode-bazook" },
+      { Key: "managed-by", Value: "cdk" },
+      { Key: "deployment", Value: TEST_DEPLOYMENT_ID },
+    ]);
+
+    const alternateId = "00000000-0000-0000-0000-000000000002";
+    const alternate = templateFor({ deploymentId: alternateId });
+    const alternatePolicy = firstResource(
+      alternate,
+      "AWS::DLM::LifecyclePolicy",
+    );
+    expect(
+      asObject(propertiesOf(alternatePolicy).PolicyDetails, "policy details")
+        .TargetTags,
+    ).toEqual([
+      { Key: "project", Value: "opencode-bazook" },
+      { Key: "managed-by", Value: "cdk" },
+      { Key: "deployment", Value: alternateId },
+    ]);
+    expect(
+      findTag(
+        asObject(propertiesOf(alternatePolicy).PolicyDetails, "policy details")
+          .TargetTags,
+        "deployment",
+      ),
+    ).toBe(alternateId);
+  });
+
   it("creates an EC2 KeyPair with the derived name, ED25519 type, and PEM format", () => {
     const keyPairs = findResources(template, "AWS::EC2::KeyPair");
     expect(keyPairs).toHaveLength(1);
     expect(propertiesOf(keyPairs[0])).toEqual({
-      KeyName: "opencode-bazook-key",
+      KeyName: TEST_KEY_PAIR_NAME,
       KeyType: "ed25519",
       KeyFormat: "pem",
     });
   });
 
   it("exposes the CDK-managed private key SSM parameter path for the key pair", () => {
-    const { stack } = createAppStack({}, TEST_NETWORK, "KeyPairParameter");
+    const { stack } = createAppStack({}, TEST_NETWORK);
     const keyPair = stack.node.findChild("KeyPair");
     if (!(keyPair instanceof KeyPair)) {
       throw new Error("Expected the EC2 KeyPair construct");
@@ -168,12 +274,13 @@ describe("OpenCodeBazookStack", () => {
     expect(stub).toContain(
       'BOOTSTRAP_PATH="/usr/local/sbin/opencode-bootstrap.sh"',
     );
+    expect(stub).toContain(`BOOTSTRAP_STACK_NAME="${TEST_STACK_NAME}"`);
     expect(stub).toContain("s3://cdk-hnb659fds-assets-123456789012-eu-west-2/");
     expect(stub).toContain(".sh");
-    const hashStack = createAppStack({}, TEST_NETWORK, "StubHash");
+    const hashStack = createAppStack({}, TEST_NETWORK);
     const expectedBootstrap = renderBootstrap({
       ...hashStack.config,
-      stackName: "DefaultTemplate",
+      stackName: TEST_STACK_NAME,
     });
     const expectedSha = createHash("sha256")
       .update(expectedBootstrap, "utf8")
@@ -256,7 +363,7 @@ describe("OpenCodeBazookStack", () => {
     ]);
     const secretsResource = JSON.stringify(secretsStatement.Resource);
     expect(secretsResource).toContain(
-      ":ssm:eu-west-2:123456789012:parameter/opencode-bazook/opencode-bazook/secrets.env",
+      `:ssm:eu-west-2:123456789012:parameter${TEST_SECRETS_PARAMETER_NAME}`,
     );
     expect(secretsResource).not.toContain("*");
 
@@ -277,7 +384,7 @@ describe("OpenCodeBazookStack", () => {
     ]);
     const signalResource = JSON.stringify(signalStatement.Resource);
     expect(signalResource).toContain(
-      ":cloudformation:eu-west-2:123456789012:stack/DefaultTemplate/*",
+      `:cloudformation:eu-west-2:123456789012:stack/${TEST_STACK_NAME}/*`,
     );
     expect(signalResource).not.toContain("cloudformation:*");
     expect(signalResource).not.toContain("stack/*");
@@ -305,7 +412,7 @@ describe("OpenCodeBazookStack", () => {
     expect(bucket.resource.UpdateReplacePolicy).toBe("Retain");
     const properties = propertiesOf(bucket);
     expect(properties).toMatchObject({
-      BucketName: "opencode-bazook-123456789012",
+      BucketName: TEST_BUCKET_NAME,
       BucketEncryption: {
         ServerSideEncryptionConfiguration: [
           { ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } },
@@ -372,6 +479,7 @@ describe("OpenCodeBazookStack", () => {
       TargetTags: [
         { Key: "project", Value: "opencode-bazook" },
         { Key: "managed-by", Value: "cdk" },
+        { Key: "deployment", Value: TEST_DEPLOYMENT_ID },
       ],
       Schedules: [
         {
@@ -428,10 +536,7 @@ describe("OpenCodeBazookStack", () => {
   });
 
   it("passes backupRetentionDays into DLM retention", () => {
-    const custom = templateFor(
-      { backupRetentionDays: "7" },
-      "RetentionOverride",
-    );
+    const custom = templateFor({ backupRetentionDays: "7" });
     const details = asObject(
       propertiesOf(firstResource(custom, "AWS::DLM::LifecyclePolicy"))
         .PolicyDetails,
@@ -448,27 +553,21 @@ describe("OpenCodeBazookStack", () => {
     template.resourceCountIs("AWS::Route53::RecordSet", 0);
     template.resourceCountIs("AWS::Route53::HostedZone", 0);
 
-    const manual = templateFor(
-      {
-        dnsMode: "manual",
-        hostedZoneId: "Z1234567890ABC",
-        recordName: "box.example.com",
-      },
-      "ManualWithDnsSettings",
-    );
+    const manual = templateFor({
+      dnsMode: "manual",
+      hostedZoneId: "Z1234567890ABC",
+      recordName: "box.example.com",
+    });
     manual.resourceCountIs("AWS::Route53::RecordSet", 0);
     manual.resourceCountIs("AWS::Route53::HostedZone", 0);
     manual.hasOutput("Hostname", { Value: "opencode.example.com" });
   });
 
   it("creates a Route 53 A record pointing at the Elastic IP in route53 mode", () => {
-    const route53 = templateFor(
-      {
-        dnsMode: "route53",
-        hostedZoneId: "Z1234567890ABC",
-      },
-      "Route53",
-    );
+    const route53 = templateFor({
+      dnsMode: "route53",
+      hostedZoneId: "Z1234567890ABC",
+    });
     route53.resourceCountIs("AWS::Route53::HostedZone", 0);
     route53.resourceCountIs("AWS::Route53::RecordSet", 1);
     const eip = firstResource(route53, "AWS::EC2::EIP");
@@ -487,15 +586,12 @@ describe("OpenCodeBazookStack", () => {
   });
 
   it("uses a custom Route 53 record name without duplicating the zone suffix", () => {
-    const route53 = templateFor(
-      {
-        hostname: "opencode.example.com",
-        dnsMode: "route53",
-        hostedZoneId: "Z1234567890ABC",
-        recordName: "app.example.com",
-      },
-      "Route53CustomName",
-    );
+    const route53 = templateFor({
+      hostname: "opencode.example.com",
+      dnsMode: "route53",
+      hostedZoneId: "Z1234567890ABC",
+      recordName: "app.example.com",
+    });
     route53.hasResourceProperties("AWS::Route53::RecordSet", {
       HostedZoneId: "Z1234567890ABC",
       Name: "app.example.com.",
@@ -515,7 +611,7 @@ describe("OpenCodeBazookStack", () => {
       ].sort(),
     );
     expect(allOutputs.BucketName).toEqual({
-      Value: "opencode-bazook-123456789012",
+      Value: TEST_BUCKET_NAME,
     });
     expect(allOutputs.Hostname).toEqual({ Value: "opencode.example.com" });
     expect(allOutputs.InstanceName).toEqual({ Value: "opencode-bazook" });
@@ -533,21 +629,20 @@ describe("OpenCodeBazookStack", () => {
         opencodeVersion: "2.7.0",
       },
       TEST_NETWORK,
-      "Override",
     );
     const custom = Template.fromStack(override.stack);
     const config = override.config;
     const keyPair = firstResource(custom, "AWS::EC2::KeyPair");
-    expect(propertiesOf(keyPair).KeyName).toBe("custom-box-key");
+    expect(propertiesOf(keyPair).KeyName).toBe(TEST_KEY_PAIR_NAME);
     const instance = firstResource(custom, "AWS::EC2::Instance");
     expect(propertiesOf(instance)).toMatchObject({
       InstanceType: "t3.large",
     });
     expect(findTag(propertiesOf(instance).Tags, "Name")).toBe("custom-box");
     custom.hasResourceProperties("AWS::S3::Bucket", {
-      BucketName: "opencode-bazook-123456789012",
+      BucketName: TEST_BUCKET_NAME,
     });
-    custom.hasOutput("BucketName", { Value: "opencode-bazook-123456789012" });
+    custom.hasOutput("BucketName", { Value: TEST_BUCKET_NAME });
     custom.hasOutput("InstanceName", { Value: "custom-box" });
     custom.hasOutput("Hostname", { Value: "box.example.com" });
     custom.hasOutput("OpenCodeUrl", { Value: "https://box.example.com" });
@@ -555,7 +650,7 @@ describe("OpenCodeBazookStack", () => {
     const { statements } = instanceRoleAndPolicy(custom);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain("parameter/opencode-bazook/custom-box/secrets.env");
+    ).toContain(`parameter${TEST_SECRETS_PARAMETER_NAME}`);
     expect(config.instanceName).toBe("custom-box");
   });
 
@@ -569,7 +664,6 @@ describe("OpenCodeBazookStack", () => {
     const { stack } = createAppStack(
       { bucketName: "custom-bucket-123" },
       customNetwork,
-      "BucketOverride",
     );
     const custom = Template.fromStack(stack);
     custom.hasResourceProperties("AWS::S3::Bucket", {
@@ -586,7 +680,7 @@ describe("OpenCodeBazookStack", () => {
   });
 
   it("renders http TLS mode OpenCodeUrl from the Elastic IP", () => {
-    const httpMode = templateFor({ tlsMode: "http" }, "HttpTlsMode");
+    const httpMode = templateFor({ tlsMode: "http" });
     const eip = firstResource(httpMode, "AWS::EC2::EIP");
     httpMode.hasOutput("OpenCodeUrl", {
       Value: {
@@ -600,20 +694,17 @@ describe("OpenCodeBazookStack", () => {
 
   it("keeps the bucket name independent of instance name", () => {
     const longInstanceName = "a".repeat(60);
-    const longName = templateFor(
-      { instanceName: longInstanceName },
-      "LongName",
-    );
+    const longName = templateFor({ instanceName: longInstanceName });
     longName.hasResourceProperties("AWS::S3::Bucket", {
-      BucketName: "opencode-bazook-123456789012",
+      BucketName: TEST_BUCKET_NAME,
     });
     longName.hasResourceProperties("AWS::EC2::KeyPair", {
-      KeyName: `${longInstanceName}-key`,
+      KeyName: TEST_KEY_PAIR_NAME,
     });
     const { statements } = instanceRoleAndPolicy(longName);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain(`parameter/opencode-bazook/${longInstanceName}/secrets.env`);
+    ).toContain(`parameter${TEST_SECRETS_PARAMETER_NAME}`);
   });
 });
 
@@ -633,7 +724,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 
   it("opens only TCP 22 to IPv4 and no HTTP/HTTPS ports", () => {
-    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleSecurityGroup");
+    const tailscale = templateFor(TAILSCALE_CONTEXT);
     const groups = findResources(tailscale, "AWS::EC2::SecurityGroup");
     expect(groups).toHaveLength(1);
     const properties = propertiesOf(groups[0]);
@@ -656,7 +747,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 
   it("grants ssm:GetParameter only on the exact auth-key parameter ARN", () => {
-    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleRole");
+    const tailscale = templateFor(TAILSCALE_CONTEXT);
     const { roleProperties, statements } = instanceRoleAndPolicy(tailscale);
     expect(JSON.stringify(roleProperties.ManagedPolicyArns)).toContain(
       "AmazonSSMManagedInstanceCore",
@@ -673,7 +764,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
           [
             "arn:",
             { Ref: "AWS::Partition" },
-            ":ssm:eu-west-2:123456789012:parameter/opencode-bazook/opencode-bazook/tailscale-auth-key",
+            `:ssm:eu-west-2:123456789012:parameter${TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME}`,
           ],
         ],
       },
@@ -688,14 +779,11 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 
   it("scopes a custom auth-key parameter override to its exact ARN", () => {
-    const custom = templateFor(
-      {
-        ...TAILSCALE_CONTEXT,
-        instanceName: "custom-box",
-        tailscaleAuthKeyParameterName: "/team/custom/auth-key",
-      },
-      "TailscaleRoleCustom",
-    );
+    const custom = templateFor({
+      ...TAILSCALE_CONTEXT,
+      instanceName: "custom-box",
+      tailscaleAuthKeyParameterName: "/team/custom/auth-key",
+    });
     const { statements } = instanceRoleAndPolicy(custom);
     const authKey = statementBySid(statements, "TailscaleAuthKeyParameter");
     const resource = JSON.stringify(authKey.Resource);
@@ -704,7 +792,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 
   it("uses Tailscale hostname and port in Hostname and OpenCodeUrl outputs", () => {
-    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleOutputs");
+    const tailscale = templateFor(TAILSCALE_CONTEXT);
     const allOutputs = outputs(tailscale);
     expect(Object.keys(allOutputs).sort()).toEqual(
       [
@@ -724,30 +812,27 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
       Value: { "Fn::GetAtt": [eip.logicalId, "PublicIp"] },
     });
 
-    const port = templateFor(
-      { ...TAILSCALE_CONTEXT, tailscaleHttpsPort: 8443 },
-      "TailscalePortOutputs",
-    );
+    const port = templateFor({
+      ...TAILSCALE_CONTEXT,
+      tailscaleHttpsPort: 8443,
+    });
     port.hasOutput("Hostname", { Value: "box.tail1234.ts.net" });
     port.hasOutput("OpenCodeUrl", {
       Value: "https://box.tail1234.ts.net:8443",
     });
 
-    const funnel = templateFor(
-      {
-        ...TAILSCALE_CONTEXT,
-        tailscaleAccess: "funnel",
-        tailscaleHttpsPort: 10000,
-      },
-      "TailscaleFunnelOutputs",
-    );
+    const funnel = templateFor({
+      ...TAILSCALE_CONTEXT,
+      tailscaleAccess: "funnel",
+      tailscaleHttpsPort: 10000,
+    });
     funnel.hasOutput("OpenCodeUrl", {
       Value: "https://box.tail1234.ts.net:10000",
     });
   });
 
   it("creates no Route 53, trigger, Lambda, custom resource, or legacy Tailscale resources", () => {
-    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleResources");
+    const tailscale = templateFor(TAILSCALE_CONTEXT);
     for (const type of [
       "AWS::Route53::RecordSet",
       "AWS::Route53::HostedZone",
@@ -761,14 +846,11 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
     ]) {
       tailscale.resourceCountIs(type, 0);
     }
-    const nonce = templateFor(
-      {
-        ...TAILSCALE_CONTEXT,
-        dnsMode: "manual",
-        recordName: "ignored.example.com",
-      },
-      "TailscaleManualDns",
-    );
+    const nonce = templateFor({
+      ...TAILSCALE_CONTEXT,
+      dnsMode: "manual",
+      recordName: "ignored.example.com",
+    });
     nonce.resourceCountIs("AWS::Route53::RecordSet", 0);
     const all: unknown = tailscale.toJSON();
     const types = Object.values(
@@ -784,10 +866,10 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 
   it("retains the backup bucket, EIP, snapshot policy, and OpenCodeBazook tags", () => {
-    const tailscale = templateFor(TAILSCALE_CONTEXT, "TailscaleBackup");
+    const tailscale = templateFor(TAILSCALE_CONTEXT);
     const bucket = firstResource(tailscale, "AWS::S3::Bucket");
     expect(propertiesOf(bucket)).toMatchObject({
-      BucketName: "opencode-bazook-123456789012",
+      BucketName: TEST_BUCKET_NAME,
     });
     expect(findTag(propertiesOf(bucket).Tags, "project")).toBe(
       "opencode-bazook",
@@ -818,11 +900,7 @@ describe("OpenCodeBazookStack Tailscale NAT placement", () => {
   });
 
   it("creates no Elastic IP or association and requests no public IPv4", () => {
-    const stack = createAppStack(
-      TAILSCALE_CONTEXT,
-      TEST_NAT_NETWORK,
-      "TailscaleNatPlacement",
-    ).stack;
+    const stack = createAppStack(TAILSCALE_CONTEXT, TEST_NAT_NETWORK).stack;
     const nat = Template.fromStack(stack);
     nat.resourceCountIs("AWS::EC2::EIP", 0);
     nat.resourceCountIs("AWS::EC2::EIPAssociation", 0);
@@ -847,11 +925,7 @@ describe("OpenCodeBazookStack Tailscale NAT placement", () => {
   });
 
   it("keeps all five outputs with an empty PublicIp and Tailscale hostname and URL", () => {
-    const stack = createAppStack(
-      TAILSCALE_CONTEXT,
-      TEST_NAT_NETWORK,
-      "TailscaleNatOutputs",
-    ).stack;
+    const stack = createAppStack(TAILSCALE_CONTEXT, TEST_NAT_NETWORK).stack;
     const nat = Template.fromStack(stack);
     const allOutputs = outputs(nat);
     expect(Object.keys(allOutputs).sort()).toEqual(
@@ -869,17 +943,13 @@ describe("OpenCodeBazookStack Tailscale NAT placement", () => {
       Value: "https://box.tail1234.ts.net",
     });
     expect(allOutputs.BucketName).toEqual({
-      Value: `opencode-bazook-${TEST_ACCOUNT}`,
+      Value: TEST_BUCKET_NAME,
     });
     expect(allOutputs.InstanceName).toEqual({ Value: "opencode-bazook" });
   });
 
   it("keeps the Tailscale security group SSH-only and IPv4-only on NAT placement", () => {
-    const stack = createAppStack(
-      TAILSCALE_CONTEXT,
-      TEST_NAT_NETWORK,
-      "TailscaleNatSecurityGroup",
-    ).stack;
+    const stack = createAppStack(TAILSCALE_CONTEXT, TEST_NAT_NETWORK).stack;
     const nat = Template.fromStack(stack);
     const groups = findResources(nat, "AWS::EC2::SecurityGroup");
     expect(groups).toHaveLength(1);

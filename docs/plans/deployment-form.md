@@ -2,6 +2,8 @@
 
 First iteration of the authenticated app: replace the placeholder with a multi-step Deployment form backed by the Local connector, then show deployment progress. The form is one client-side workflow that validates into one `DeploymentRequest` and submits it once; the steps are only an end-user presentation.
 
+**Status update (2026-12-29):** Per-Deployment stacks are implemented per [ADR 0006](../adr/0006-one-stack-per-deployment.md). The form no longer accepts or sends `stackId` (the connector generates `deploymentId` and exposes the stack name as `stackId`); the Review step says each Deployment creates its own stack and shows `/opencode-bazook/<deploymentId>/secrets.env`.
+
 ## Terms
 
 - **Deployment** and **Deployment event** are defined in [GLOSSARY.md](../../GLOSSARY.md).
@@ -39,7 +41,7 @@ Use x86_64 preset cards only; infra currently supports amd64 and fixed 80 GiB ro
   - **HTTP** → `exposure=caddy`, `tlsMode=http`; URL uses public IP.
   - **Domain** → `exposure=caddy`, `tlsMode=auto`; requires hostname; optional Route 53 choice with hosted zone ID, otherwise manual DNS.
 - **Tailscale is hidden/not offered in the first iteration.** Existing contracts/infra Tailscale support stays unchanged.
-- Hide/default other infra fields: `instanceName` (`opencode-bazook`), `subnetId` (auto resolve), `recordName` (defaults to hostname), `stackId` (fixed stack). Advanced overrides deferred.
+- Hide/default other infra fields: `instanceName` (`opencode-bazook`, display/tag only), `subnetId` (auto resolve), `recordName` (defaults to hostname). Do not send `stackId` (removed from `DeploymentRequest`); the connector generates `deploymentId` and each Deployment creates its own stack `OpenCodeBazook-<deploymentId>`. Advanced overrides deferred.
 
 ### Step 3: Region
 
@@ -49,13 +51,13 @@ Use x86_64 preset cards only; infra currently supports amd64 and fixed 80 GiB ro
 ### Step 4: Review and deploy
 
 - Show summary of size, exposure/domain/DNS, and region.
-- OpenCode password is **always auto-generated** on first boot and stored in the Secrets parameter at `/opencode-bazook/opencode-bazook/secrets.env`; UI shows explanatory copy only. No password input, no password option, no password endpoint.
-- Submit builds `DeploymentRequest` with only chosen fields and the fixed stack id. No credentials or deprecated fields in the payload.
+- OpenCode password is **always auto-generated** on first boot and stored in the Secrets parameter at `/opencode-bazook/<deploymentId>/secrets.env`; UI shows explanatory copy only. No password input, no password option, no password endpoint.
+- Submit builds `DeploymentRequest` with only chosen fields; it sends neither `stackId` nor `deploymentId`. The connector generates a lowercase UUID `deploymentId` and exposes the generated `OpenCodeBazook-<deploymentId>` stack name as `stackId` on progress snapshots/summaries. No credentials or deprecated fields in the payload.
 - Handle validation errors, active deployment conflict (409), and connector errors inline.
 
 ### Progress page
 
-- `/deployments/$id` polls `getDeployment` (incremental `afterSeq`) and renders status, phase, events, error, and final outputs (including OpenCode URL).
+- `/deployments/$id` polls `getDeployment` (incremental `afterSeq`) and renders status, phase, generated `stackId` (`OpenCodeBazook-<deploymentId>`), events, error, and final outputs (including OpenCode URL).
 - Protected route guard reuses `RequireConnectorSession`; losing the connector session returns to Connect gate.
 - Expand `@opencode-bazook/client-runtime` connector client beyond `describe` to call existing endpoints: `awsIdentity`, `createDeployment`, `listDeployments`, `getDeployment`. Add matching client tests.
 
@@ -70,7 +72,7 @@ Use x86_64 preset cards only; infra currently supports amd64 and fixed 80 GiB ro
 Documented for future work, not implemented in this iteration:
 
 - Existing Tailscale contracts and infra remain usable through manual CDK context.
-- Discussed UI provisioning path: a separate authenticated connector secret endpoint accepting the Tailscale auth key, writing the SecureString at the derived path `/opencode-bazook/opencode-bazook/tailscale-auth-key` in the selected region with active identity credentials, then creating the deployment secret-first; key never enters `DeploymentRequest`, logs, or events.
+- Discussed UI provisioning path: a separate authenticated connector secret endpoint accepting the Tailscale auth key, writing the SecureString at the derived path `/opencode-bazook/<deploymentId>/tailscale-auth-key` in the selected region with active identity credentials, then creating the deployment secret-first; key never enters `DeploymentRequest`, logs, or events.
 - Preference is to revisit before enabling Tailscale UI and likely replace auth-key provisioning with Tailscale OAuth so prerequisites can be set up in the user's account on their behalf.
 
 ## Implementation slices
@@ -86,4 +88,4 @@ Documented for future work, not implemented in this iteration:
 - Tailscale exposure UI and OAuth vs auth-key provisioning.
 - Removal of deprecated fields and bootstrap "always latest" OpenCode version.
 - Arm64 presets, variable root disk, custom instance type picker, live regional pricing.
-- Deployment history/list UI and multi-stack support beyond the single `OpenCodeBazook` stack.
+- Deployment history/list UI and destroy/cancel UI; one-stack-per-Deployment is implemented per [ADR 0006](../adr/0006-one-stack-per-deployment.md).

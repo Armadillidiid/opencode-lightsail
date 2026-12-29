@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   BUCKET_NAME_PATTERN,
   DEFAULTS,
+  DEPLOYMENT_ID_PATTERN,
   DNS_MODES,
   EXPOSURE_MODES,
   HOSTED_ZONE_ID_PATTERN,
@@ -202,8 +203,18 @@ const tailscaleAuthKeyParameterNameSchema = z
   })
   .optional();
 
+const deploymentIdSchema = z
+  .string({ error: stringError("deploymentId") })
+  .regex(DEPLOYMENT_ID_PATTERN, {
+    error: invalidValue(
+      "deploymentId",
+      "must be a lowercase UUID (8-4-4-4-12 hex)",
+    ),
+  });
+
 /** Field schemas keyed by CDK context key. */
 export const configFields = {
+  deploymentId: deploymentIdSchema,
   hostname: hostnameSchema,
   instanceName: instanceNameSchema,
   instanceType: instanceTypeSchema,

@@ -35,7 +35,7 @@ export const createBackupBucket = (
   if (bucketResource instanceof CfnResource) {
     bucketResource.cfnOptions.updateReplacePolicy = CfnDeletionPolicy.RETAIN;
   }
-  for (const tag of stackTags()) {
+  for (const tag of stackTags(config.deploymentId)) {
     Tags.of(bucket).add(tag.key, tag.value);
   }
   return bucket;

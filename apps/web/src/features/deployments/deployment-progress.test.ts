@@ -31,11 +31,14 @@ const event = (
   message,
 });
 
+const testDeploymentId = "123e4567-e89b-12d3-a456-426614174000";
+const testStackId = "OpenCodeBazook-" + testDeploymentId;
+
 const snapshot = (
   overrides: Partial<DeploymentSnapshot> = {},
 ): DeploymentSnapshot => ({
-  id: "dep-1",
-  stackId: "OpenCodeBazook",
+  id: testDeploymentId,
+  stackId: testStackId,
   status: "running",
   phase: "synthesizing",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -432,6 +435,7 @@ describe("deployment progress rendering", () => {
     }
     expect(html).toContain("Public IP");
     expect(html).toContain("Bucket name");
+    expect(html).toContain(testStackId);
   });
 
   it("renders events in sequence order without duplicates", () => {

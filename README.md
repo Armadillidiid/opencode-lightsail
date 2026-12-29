@@ -2,7 +2,7 @@
 
 This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one Amazon EC2 instance in an existing IPv4 subnet with internet-gateway or NAT-gateway egress. Browser and terminal clients connect over HTTPS through Caddy or Tailscale Serve/Funnel. Sessions, tools, and shell commands keep running on the instance.
 
-The stack uses a OpenCodeBazook identity: project `opencode-bazook`, stack `OpenCodeBazook`, default instance name `opencode-bazook`, default backup bucket `opencode-bazook-<account>`, and Parameter Store paths under `/opencode-bazook/<instanceName>/`.
+Each Deployment creates its own CloudFormation stack named `OpenCodeBazook-<deploymentId>` (see [ADR 0006](docs/adr/0006-one-stack-per-deployment.md)). Every deployment path, including manual CDK CLI synthesis and deploy, requires `deploymentId` as a lowercase UUID (for example `123e4567-e89b-12d3-a456-426614174000`); there is no fixed-stack or legacy naming fallback. The Local connector generates the Deployment id and exposes the stack name as `stackId`. The OpenCodeBazook identity is project `opencode-bazook`, default display/tag `instanceName` `opencode-bazook`, default backup bucket `opencode-bazook-<deploymentId>`, Parameter Store paths under `/opencode-bazook/<deploymentId>/`, and tags `project=opencode-bazook`, `managed-by=cdk`, and `deployment=<deploymentId>`. The default EC2 key pair is `opencode-bazook-<deploymentId>-key`.
 
 ## Architecture
 
@@ -72,18 +72,21 @@ All modes open SSH 22 to IPv4 and allow IPv4 egress. IPv6 is not configured. `ex
 
 ## Deploy Tailscale Serve
 
+Replace `<deploymentId>` in the manual CDK commands with a lowercase UUID (for example `123e4567-e89b-12d3-a456-426614174000`). The stack is named `OpenCodeBazook-<deploymentId>` and derived resource names match that id. Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment; uniqueness is operator-owned and there is no cross-stack validation or DNS retain behavior.
+
 In the Tailscale admin console, enable MagicDNS and HTTPS Certificates. Define `tag:opencode-bazook` with access grants. Create a preauthorized tagged auth key. Keep the key secret. Never put it in CDK context or commit it.
 
-Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/opencode-bazook/<InstanceName>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
+Store the auth key in a Parameter Store SecureString that you manage before you deploy. The default parameter path is `/opencode-bazook/<deploymentId>/tailscale-auth-key`. Override the name or path with the optional `tailscaleAuthKeyParameterName` context key. Never put the value in context.
 
 ```bash
 chmod 0600 tailscale-auth.key
 aws ssm put-parameter \
-  --name /opencode-bazook/<InstanceName>/tailscale-auth-key \
+  --name /opencode-bazook/<deploymentId>/tailscale-auth-key \
   --type SecureString --value file://tailscale-auth.key --region <region>
 
 pnpm install
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net
 ```
 
@@ -93,13 +96,14 @@ First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CD
 
 To rotate the auth key, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` on the instance. A single-use key is consumed on enrollment, so store a fresh key before reauth or instance replacement.
 
-Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), and the Elastic IP (internet-gateway placement only) survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. NAT placement has no Elastic IP; changing placement between IGW and NAT creates or releases it. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
+Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, Secrets parameter (same Deployment id and stack), and the Elastic IP (internet-gateway placement only) survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. NAT placement has no Elastic IP; changing placement between IGW and NAT creates or releases it. Deploying with a different `deploymentId` creates an independent stack rather than replacing this Deployment. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
 
 The standalone render command is available for offline inspection. Deployment does not need it.
 
 ```bash
 CDK_DEFAULT_ACCOUNT=<account> CDK_DEFAULT_REGION=<region> \
   pnpm --filter @opencode-bazook/infra run render:tailscale-setup \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   > tailscale-setup.rendered.sh
 ```
@@ -112,6 +116,7 @@ Open `OpenCodeUrl` from a granted tailnet device. Only TCP 22 should be open.
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> \
   -c exposure=tailscale -c tailscaleHostname=<device>.<tailnet>.ts.net \
   -c tailscaleAccess=funnel -c tailscaleHttpsPort=8443
 ```
@@ -123,22 +128,23 @@ Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tai
 Omit `exposure` to use Caddy, the default. Caddy requires internet-gateway placement, so a NAT-only VPC or pinned NAT subnet is rejected for `exposure=caddy`.
 
 ```bash
-pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c hostname=<your-domain>
+pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
+  -c deploymentId=<deploymentId> -c hostname=<your-domain>
 ```
 
 Point DNS at `PublicIp` with an `A` record. For Cloudflare, use DNS only. Caddy obtains HTTPS certificates after DNS resolves. Use `dnsMode=route53` with `hostedZoneId` to create the record in Route 53. Use `tlsMode=http` only for plain HTTP testing. See [DNS and TLS modes](docs/runbook.md#dns-and-tls-modes-caddy-exposure-only).
 
 ## First login
 
-The stack creates an ED25519 key pair named `<InstanceName>-key`. EC2 stores the private key in the SSM SecureString parameter `/ec2/keypair/<key-pair-id>`. Retrieve it with:
+The stack creates an ED25519 key pair named `opencode-bazook-<deploymentId>-key`. EC2 stores the private key in the SSM SecureString parameter `/ec2/keypair/<key-pair-id>`. Retrieve it with:
 
 ```bash
-KEY_ID=$(aws ec2 describe-key-pairs --key-names <InstanceName>-key \
+KEY_ID=$(aws ec2 describe-key-pairs --key-names opencode-bazook-<deploymentId>-key \
   --region <region> --query 'KeyPairs[0].KeyPairId' --output text)
 aws ssm get-parameter --name "/ec2/keypair/$KEY_ID" --with-decryption \
-  --region <region> --query Parameter.Value --output text > <InstanceName>-key.pem
-chmod 400 <InstanceName>-key.pem
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
+  --region <region> --query Parameter.Value --output text > opencode-bazook-<deploymentId>-key.pem
+chmod 400 opencode-bazook-<deploymentId>-key.pem
+ssh -i opencode-bazook-<deploymentId>-key.pem ubuntu@<PublicIp>
 ```
 
 On internet-gateway placement, `<PublicIp>` is the Elastic IP. On NAT placement, `PublicIp` is an empty string and the instance has no public IPv4 address, so direct internet SSH is unavailable even though TCP 22 remains open in the security group. Use SSM Session Manager on NAT placement or whenever SSH is unavailable:
@@ -150,7 +156,7 @@ aws ssm start-session --target <InstanceId> --region <region>
 Read the generated password from the Secrets parameter or on the instance:
 
 ```bash
-aws ssm get-parameter --name /opencode-bazook/<InstanceName>/secrets.env \
+aws ssm get-parameter --name /opencode-bazook/<deploymentId>/secrets.env \
   --with-decryption --region <region> --query Parameter.Value --output text
 sudo cat /opt/opencode/secrets.env
 ```
@@ -182,7 +188,7 @@ It binds only to loopback `127.0.0.1`, prints the warning `This allows <web-orig
 
 After consent, startup resolves the AWS profile: `--profile <name>` or `--profile=<name>` wins; otherwise an interactive TTY prompts with `AWS profile (optional)` (blank keeps `AWS_PROFILE`/`AWS_DEFAULT_PROFILE` and the default credential chain, while an explicit `default` selects that AWS profile); non-interactive runs never prompt. `--yes` skips only consent and still prompts for a profile on a TTY unless `--profile` is given. Startup then verifies `aws sts get-caller-identity`; on an interactive TTY a `Checking AWS authentication...` spinner accompanies the check, and when unauthenticated an orange warning `Not logged in to AWS. Starting CLI login...` precedes `aws login` (or `aws sso login --profile <name>` for an IAM Identity Center profile detected in AWS config) with child output on stderr, one re-check, and `Authenticated as: <arn>` on success. Non-interactive terminals skip login and fail with guidance. An explicit profile missing from AWS config or credentials fails fast without creating it. Missing or unsupported AWS CLI v2 login support fails with upgrade guidance. Prompts and login output go to stderr; authentication failure exits non-zero before token generation, server start, or handoff with no stdout output.
 
-After the listener binds, an interactive TTY renders a stderr box titled `Click to connect` with `Open: <connect URL>` and `Or paste token manually: <token>`, then `➜ Listening on: http://127.0.0.1:<port>/` and `● Waiting for connection... (Press Ctrl+C to stop)`, with no raw stdout handoff; non-interactive runs print only the two-line `Connect URL:`/`Manual token:` handoff to stdout with no ANSI styling and no token on stderr. The connect URL is `<web-origin>/connect#token=<token>&port=<port>` using the selected port; the token appears on stderr only in the interactive TTY box when stderr is a TTY and never in structured logs, errors, or argv. Bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. The cached active identity is exposed to the authenticated frontend at `GET /aws/identity` as `{ profile, account, arn, defaultRegion }` (`profile` is `null` for the default chain; `defaultRegion` is `CDK_DEFAULT_REGION`, then `AWS_REGION`, then `eu-west-2`); `GET /health` remains unauthenticated. Authenticated `POST /deployments` starts one asynchronous Deployment at a time, `GET /deployments/:id?afterSeq=N` returns only events after a non-negative integer cursor with at most the last 1000 redacted and 4 KiB-truncated events, and `GET /deployments` lists recent summaries newest first; the connector retains the last 20 finished Deployments without evicting the active one. A Deployment checks CloudFormation for the `CDKToolkit` stack in its target account and region before synthesis; if missing, it enters the `bootstrapping` phase, runs Toolkit bootstrap with the active profile and region, then continues deploying in the same Deployment, while bootstrap check or bootstrap failures mark the Deployment failed in the `bootstrapping` phase without deploying. During `deploying`, CloudFormation waits for the Instance creation-policy bootstrap-readiness signal with a 10-minute timeout; failure or timeout rolls back and deletes the failed Instance and ends the Deployment failed. That snapshot carries non-secret `passwordReveal` state, and authenticated `POST /deployments/:id/password/reveal` returns a newly generated password once with `Cache-Control: no-store`; existing parameters are not revealed and SSM permission failures still let the Deployment succeed with reveal unavailable guidance. Auto-bootstrap requires standard CDK bootstrap permissions in the target account; see [deployment bootstrap](docs/runbook.md#deployment-bootstrap). The CLI version is derived from `apps/server/package.json`, and the Vite build externalizes every runtime dependency declared in that manifest while bundling the private contracts package. From the repository root, `pnpm test:bin:artifact` packs and scans the artifact without network access, and `pnpm test:bin` also installs the tarball and exercises the published bin.
+After the listener binds, an interactive TTY renders a stderr box titled `Click to connect` with `Open: <connect URL>` and `Or paste token manually: <token>`, then `➜ Listening on: http://127.0.0.1:<port>/` and `● Waiting for connection... (Press Ctrl+C to stop)`, with no raw stdout handoff; non-interactive runs print only the two-line `Connect URL:`/`Manual token:` handoff to stdout with no ANSI styling and no token on stderr. The connect URL is `<web-origin>/connect#token=<token>&port=<port>` using the selected port; the token appears on stderr only in the interactive TTY box when stderr is a TTY and never in structured logs, errors, or argv. Bind failures report to stderr and exit non-zero without a handoff. `--open` opens the bare hosted frontend origin without the token. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. The cached active identity is exposed to the authenticated frontend at `GET /aws/identity` as `{ profile, account, arn, defaultRegion }` (`profile` is `null` for the default chain; `defaultRegion` is `CDK_DEFAULT_REGION`, then `AWS_REGION`, then `eu-west-2`); `GET /health` remains unauthenticated. Authenticated `POST /deployments` starts one asynchronous Deployment at a time, `GET /deployments/:id?afterSeq=N` returns only events after a non-negative integer cursor with at most the last 1000 redacted and 4 KiB-truncated events, and `GET /deployments` lists recent summaries newest first; the connector retains the last 20 finished Deployments without evicting the active one. A Deployment checks CloudFormation for the `CDKToolkit` stack in its target account and region before synthesis; if missing, it enters the `bootstrapping` phase, runs Toolkit bootstrap with the active profile and region, then continues deploying in the same Deployment, while bootstrap check or bootstrap failures mark the Deployment failed in the `bootstrapping` phase without deploying. During `deploying`, CloudFormation waits for the Instance creation-policy bootstrap-readiness signal with a 10-minute timeout; failure or timeout rolls back and deletes the failed Instance and ends the Deployment failed. `POST /deployments` does not accept `deploymentId` or `stackId`; the connector generates a lowercase-UUID `deploymentId`, injects it into infra config, and reports the generated `OpenCodeBazook-<deploymentId>` stack name as `stackId` on snapshots and summaries. Each Deployment creates its own stack, so a failed create/rollback stack shell remains for diagnostics and manual cleanup but does not block the next Deployment; existing manually deployed legacy `OpenCodeBazook` stacks are left untouched. Single-flight concurrency and in-memory retention remain unchanged; connector destroy/cancel behavior, persistent Deployment history/restart discovery, and list/destroy UI are follow-up work. That snapshot carries non-secret `passwordReveal` state, and authenticated `POST /deployments/:id/password/reveal` returns a newly generated password once with `Cache-Control: no-store`; existing parameters are not revealed and SSM permission failures still let the Deployment succeed with reveal unavailable guidance. Auto-bootstrap requires standard CDK bootstrap permissions in the target account; see [deployment bootstrap](docs/runbook.md#deployment-bootstrap). The CLI version is derived from `apps/server/package.json`, and the Vite build externalizes every runtime dependency declared in that manifest while bundling the private contracts package. From the repository root, `pnpm test:bin:artifact` packs and scans the artifact without network access, and `pnpm test:bin` also installs the tarball and exercises the published bin.
 
 | Setting                 | Default                                                   | Purpose                                                                                                                                                                                                             |
 | ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -212,14 +218,15 @@ Without an argument, the script installs the latest release. The update restarts
 ## Teardown
 
 ```bash
-pnpm --filter @opencode-bazook/infra run destroy --profile <profile>
+pnpm --filter @opencode-bazook/infra run destroy --profile <profile> \
+  -c deploymentId=<deploymentId>
 ```
 
-The stack retains the private S3 backup bucket, which keeps billing until you delete it. DLM snapshots, SecureString parameters, and Tailscale devices are also outside the stack lifecycle. See [teardown and redeploy](docs/runbook.md#teardown-and-redeploy) for cleanup, snapshot retention, secret deletion, and bucket deletion.
+Destroying `OpenCodeBazook-<deploymentId>` affects only that Deployment's stack; legacy `OpenCodeBazook` stacks are left untouched. The stack retains the private S3 backup bucket, which keeps billing until you delete it. DLM snapshots, SecureString parameters, and Tailscale devices are also outside the stack lifecycle. A failed create/rollback stack shell is not cleaned up automatically; inspect it and delete it manually after collecting diagnostics (see [teardown and redeploy](docs/runbook.md#teardown-and-redeploy)). See the runbook for cleanup, snapshot retention, secret deletion, and bucket deletion.
 
 ## Configuration
 
-Override defaults with `-c key=value`. Common keys are `exposure`, `instanceType`, `subnetId`, `hostname`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, and the optional `tailscaleAuthKeyParameterName`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation. Removed legacy keys `bundleId`, `blueprintId`, and `availabilityZone` are ignored.
+Override defaults with `-c key=value`. Every manual CDK command requires `deploymentId` as a lowercase UUID (`-c deploymentId=<uuid>`), which derives the stack name and default resource names; there is no legacy fallback. Common optional keys are `exposure`, `instanceType`, `subnetId`, `hostname`, `tailscaleHostname`, `tailscaleAccess`, `tailscaleHttpsPort`, and `tailscaleAuthKeyParameterName`. See the [configuration reference](docs/runbook.md#configuration-reference) for all keys, defaults, and validation. Removed legacy keys `bundleId`, `blueprintId`, and `availabilityZone` are ignored.
 
 ## Cost breakdown
 
@@ -244,3 +251,4 @@ Elastic IPs are allocated only for internet-gateway placement and are released o
 - [ADR 0002: OpenCodeBazook on EC2](docs/adr/0002-opencode-bazook-on-ec2.md)
 - [ADR 0004: Existing-VPC network egress and NAT support](docs/adr/0004-existing-vpc-egress-and-nat.md)
 - [ADR 0005: Bootstrap readiness gate and one-time password reveal](docs/adr/0005-bootstrap-readiness-and-one-time-password-reveal.md)
+- [ADR 0006: One CloudFormation stack per Deployment](docs/adr/0006-one-stack-per-deployment.md)

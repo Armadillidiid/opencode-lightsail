@@ -114,7 +114,7 @@ describe("clack consent prompt", () => {
       { input, output: output.stream },
       async () => "default",
     );
-    assert.strictEqual(defaulted, undefined);
+    assert.strictEqual(defaulted, "default");
 
     const cancelled = await promptClackProfile(
       { input, output: output.stream },
@@ -126,8 +126,8 @@ describe("clack consent prompt", () => {
   it("normalizes AWS profile input", () => {
     assert.strictEqual(normalizeAwsProfile(" work "), "work");
     assert.strictEqual(normalizeAwsProfile(""), undefined);
-    assert.strictEqual(normalizeAwsProfile("default"), undefined);
-    assert.strictEqual(normalizeAwsProfile("DEFAULT"), undefined);
+    assert.strictEqual(normalizeAwsProfile("default"), "default");
+    assert.strictEqual(normalizeAwsProfile("DEFAULT"), "DEFAULT");
     assert.strictEqual(normalizeAwsProfile(undefined), undefined);
   });
 

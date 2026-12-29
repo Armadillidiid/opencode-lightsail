@@ -58,6 +58,41 @@ describe("deployment contracts", () => {
     ).toThrow();
   });
 
+  it("accepts numeric strings for integer fields like infra config", () => {
+    expect(
+      Schema.decodeUnknownSync(DeploymentRequest)({
+        backupRetentionDays: "30",
+        tailscaleHttpsPort: "443",
+      }),
+    ).toEqual({
+      backupRetentionDays: 30,
+      tailscaleHttpsPort: 443,
+      stackId: "OpenCodeBazook",
+    });
+    expect(
+      Schema.decodeUnknownSync(DeploymentRequest)({
+        backupRetentionDays: 30,
+        tailscaleHttpsPort: 8443,
+      }),
+    ).toEqual({
+      backupRetentionDays: 30,
+      tailscaleHttpsPort: 8443,
+      stackId: "OpenCodeBazook",
+    });
+    for (const invalid of [
+      { backupRetentionDays: "0" },
+      { backupRetentionDays: "3651" },
+      { backupRetentionDays: "1.5" },
+      { backupRetentionDays: " 30" },
+      { tailscaleHttpsPort: "444" },
+      { tailscaleHttpsPort: "443.0" },
+    ]) {
+      expect(() =>
+        Schema.decodeUnknownSync(DeploymentRequest)(invalid),
+      ).toThrow();
+    }
+  });
+
   it("rejects unknown request keys when strict parsing is requested", () => {
     expect(() =>
       Schema.decodeUnknownSync(DeploymentRequest, {

@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 
 const HostnamePattern =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -13,9 +13,40 @@ const TailscaleHostnamePattern =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
 const TailscaleAuthKeyParameterNamePattern =
   /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;
-const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+export const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 
 export const DeploymentStackId = "OpenCodeBazook" as const;
+
+const DigitStringPattern = /^[0-9]+$/;
+
+const DigitStringToNumber = Schema.String.check(
+  Schema.isPattern(DigitStringPattern),
+).pipe(
+  Schema.decodeTo(Schema.Number, {
+    decode: SchemaGetter.transform((value) => Number(value)),
+    encode: SchemaGetter.transform((value) => String(value)),
+  }),
+);
+
+const BackupRetentionDaysSchema = Schema.Union([
+  Schema.Int,
+  DigitStringToNumber,
+]).check(
+  Schema.makeFilter((value) => value >= 1 && value <= 3650, {
+    expected: "an integer from 1 to 3650",
+  }),
+);
+
+const TailscaleHttpsPortValues = new Set([443, 8443, 10000]);
+
+const TailscaleHttpsPortSchema = Schema.Union([
+  Schema.Int,
+  DigitStringToNumber,
+]).check(
+  Schema.makeFilter((value) => TailscaleHttpsPortValues.has(value), {
+    expected: "443, 8443, or 10000",
+  }),
+);
 
 export const DeploymentRequest = Schema.Struct({
   hostname: Schema.optional(
@@ -41,15 +72,13 @@ export const DeploymentRequest = Schema.Struct({
   bucketName: Schema.optional(
     Schema.String.check(Schema.isPattern(BucketNamePattern)),
   ),
-  backupRetentionDays: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
-  ),
+  backupRetentionDays: Schema.optional(BackupRetentionDaysSchema),
   exposure: Schema.optional(Schema.Literals(["caddy", "tailscale"])),
   tailscaleHostname: Schema.optional(
     Schema.String.check(Schema.isPattern(TailscaleHostnamePattern)),
   ),
   tailscaleAccess: Schema.optional(Schema.Literals(["serve", "funnel"])),
-  tailscaleHttpsPort: Schema.optional(Schema.Literals([443, 8443, 10000])),
+  tailscaleHttpsPort: Schema.optional(TailscaleHttpsPortSchema),
   tailscaleAuthKeyParameterName: Schema.optional(
     Schema.String.check(Schema.isPattern(TailscaleAuthKeyParameterNamePattern)),
   ),
@@ -99,9 +128,17 @@ export interface DeploymentEvent extends Schema.Schema.Type<
   typeof DeploymentEvent
 > {}
 
+export const DeploymentErrorKind = Schema.Literals([
+  "bootstrap",
+  "synth",
+  "deploy",
+  "outputs",
+]).annotate({ identifier: "Connector.DeploymentErrorKind" });
+export type DeploymentErrorKind = typeof DeploymentErrorKind.Type;
+
 export const DeploymentError = Schema.Struct({
   message: Schema.String,
-  kind: Schema.optional(Schema.String),
+  kind: Schema.optional(DeploymentErrorKind),
 }).annotate({ identifier: "Connector.DeploymentError" });
 export interface DeploymentError extends Schema.Schema.Type<
   typeof DeploymentError

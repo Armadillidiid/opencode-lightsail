@@ -1,15 +1,15 @@
 import { Result } from "effect";
-import type { AwsIdentity } from "@opencode-bazook/contracts";
+import {
+  DeploymentStackId,
+  RegionPattern,
+  type AwsIdentity,
+} from "@opencode-bazook/contracts";
 import {
   CONFIG_CONTEXT_KEYS,
   loadConfig,
   type ResolvedConfig,
 } from "@opencode-bazook/infra";
-
-const DefaultStackId = "OpenCodeBazook";
-const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
-const SecretLikeKeyPattern =
-  /(secret|token|password|credential|api[-_]?key|access[-_]?key|auth[-_]?key)/i;
+import { isSensitiveFieldName } from "../http/logging.ts";
 
 const allowedRequestKeys = new Set<string>([
   ...CONFIG_CONTEXT_KEYS,
@@ -47,7 +47,7 @@ export const validateDeploymentRequest = (
       continue;
     }
     return Result.fail(
-      SecretLikeKeyPattern.test(key)
+      isSensitiveFieldName(key)
         ? 'Deployment request field "' +
             key +
             '" is not allowed: secret-like fields are rejected'
@@ -56,13 +56,13 @@ export const validateDeploymentRequest = (
   }
 
   const stackId =
-    request.stackId === undefined ? DefaultStackId : request.stackId;
-  if (typeof stackId !== "string" || stackId !== DefaultStackId) {
+    request.stackId === undefined ? DeploymentStackId : request.stackId;
+  if (typeof stackId !== "string" || stackId !== DeploymentStackId) {
     return Result.fail(
       "Deployment stackId " +
         JSON.stringify(stackId) +
         ' is not supported; only "' +
-        DefaultStackId +
+        DeploymentStackId +
         '" is accepted',
     );
   }

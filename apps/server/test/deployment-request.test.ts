@@ -52,6 +52,17 @@ describe("deployment request validation", () => {
     expect(validated.context).toEqual({});
   });
 
+  it("accepts numeric-string fields accepted by the infra schema", () => {
+    const validated = success({
+      backupRetentionDays: "30",
+      exposure: "tailscale",
+      tailscaleHostname: "box.tail1234.ts.net",
+      tailscaleHttpsPort: "8443",
+    });
+    expect(validated.config.backupRetentionDays).toBe(30);
+    expect(validated.config.tailscale?.httpsPort).toBe(8443);
+  });
+
   it("maps explicit request fields, region override, and profile into context", () => {
     const validated = success({
       hostname: "oc.example.com",

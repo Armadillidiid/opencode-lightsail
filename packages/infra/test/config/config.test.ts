@@ -1,9 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_CONTEXT_KEYS } from "../../lib/config/constants.ts";
 import { ENVIRONMENT, envConfig } from "../../lib/config/environment.ts";
-import { loadConfig } from "../../lib/config/load-config.ts";
+import {
+  loadConfig as loadConfigWithEnvironment,
+  type ConfigEnvironment,
+  type ContextReader,
+} from "../../lib/config/load-config.ts";
 
 const TEST_ACCOUNT = "123456789012";
+
+const defaultEnvironment: ConfigEnvironment = {
+  CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
+};
+
+const loadConfig = (
+  read: ContextReader,
+  environment: ConfigEnvironment = defaultEnvironment,
+) => loadConfigWithEnvironment(read, environment);
 
 const reader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
@@ -18,11 +31,6 @@ const loadErrorMessage = (values: Record<string, unknown>): string => {
 };
 
 describe("loadConfig", () => {
-  beforeEach(() => {
-    vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
-    vi.stubEnv("CDK_DEFAULT_REGION", undefined);
-  });
-
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -48,6 +56,8 @@ describe("loadConfig", () => {
   });
 
   it("resolves the production environment from CDK environment variables", () => {
+    vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
+    vi.stubEnv("CDK_DEFAULT_REGION", undefined);
     expect(envConfig[ENVIRONMENT.PRODUCTION].env).toEqual({
       account: TEST_ACCOUNT,
       region: "eu-west-2",
@@ -61,24 +71,26 @@ describe("loadConfig", () => {
   });
 
   it("fails clearly when CDK_DEFAULT_ACCOUNT is missing or blank", () => {
+    expect(() => loadConfig(reader({}), {})).toThrow(/CDK_DEFAULT_ACCOUNT/);
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", undefined);
-    expect(() => loadConfig(reader({}))).toThrow(/CDK_DEFAULT_ACCOUNT/);
     expect(() => envConfig[ENVIRONMENT.PRODUCTION]).toThrow(
       /CDK_DEFAULT_ACCOUNT/,
     );
 
-    vi.stubEnv("CDK_DEFAULT_ACCOUNT", "   ");
-    expect(() => loadConfig(reader({}))).toThrow(/CDK_DEFAULT_ACCOUNT/);
+    expect(() =>
+      loadConfig(reader({}), { CDK_DEFAULT_ACCOUNT: "   " }),
+    ).toThrow(/CDK_DEFAULT_ACCOUNT/);
   });
 
   it("derives the default bucket name from project and CDK_DEFAULT_ACCOUNT", () => {
-    vi.stubEnv("CDK_DEFAULT_ACCOUNT", "987654321098");
-    expect(loadConfig(reader({})).bucketName).toBe(
+    const environment = { CDK_DEFAULT_ACCOUNT: "987654321098" };
+    expect(loadConfig(reader({}), environment).bucketName).toBe(
       "opencode-bazook-987654321098",
     );
-    expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      "opencode-bazook-987654321098",
-    );
+    expect(
+      loadConfig(reader({ instanceName: "custom-box" }), environment)
+        .bucketName,
+    ).toBe("opencode-bazook-987654321098");
   });
 
   it("derives the secrets parameter name from the instance name", () => {
@@ -360,10 +372,18 @@ describe("loadConfig", () => {
   });
 
   it("uses CDK_DEFAULT_REGION and falls back to eu-west-2 when unset or empty", () => {
-    vi.stubEnv("CDK_DEFAULT_REGION", "us-east-1");
-    expect(loadConfig(reader({})).region).toBe("us-east-1");
-    vi.stubEnv("CDK_DEFAULT_REGION", "   ");
-    expect(loadConfig(reader({})).region).toBe("eu-west-2");
+    expect(
+      loadConfig(reader({}), {
+        CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
+        CDK_DEFAULT_REGION: "us-east-1",
+      }).region,
+    ).toBe("us-east-1");
+    expect(
+      loadConfig(reader({}), {
+        CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
+        CDK_DEFAULT_REGION: "   ",
+      }).region,
+    ).toBe("eu-west-2");
   });
 
   it("accepts a valid bucket name override", () => {

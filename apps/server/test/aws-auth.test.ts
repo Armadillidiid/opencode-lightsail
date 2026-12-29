@@ -320,6 +320,108 @@ describe("resolveAwsIdentity", () => {
         }),
     ));
 
+  it("uses aws sso login for an SSO profile selected by AWS_PROFILE in the default chain", () =>
+    withAwsFiles(
+      {
+        config:
+          "[profile corp]\nsso_start_url = https://example.awsapps.com/start\n",
+      },
+      (env) =>
+        Effect.gen(function* () {
+          const fake = makeRunner((_args, _options, index) =>
+            index === 0 ? failed() : ok(),
+          );
+          const identity = yield* resolveAwsIdentity({
+            interactive: true,
+            env: { ...env, AWS_PROFILE: "corp" },
+            runAwsCli: fake.runner,
+          });
+          assert.strictEqual(identity.profile, null);
+          assert.deepStrictEqual(fake.calls[1]?.args, [
+            "sso",
+            "login",
+            "--profile",
+            "corp",
+          ]);
+        }),
+    ));
+
+  it("uses aws sso login for an SSO profile selected by AWS_DEFAULT_PROFILE", () =>
+    withAwsFiles(
+      {
+        config:
+          "[profile corp]\nsso_start_url = https://example.awsapps.com/start\n",
+      },
+      (env) =>
+        Effect.gen(function* () {
+          const fake = makeRunner((_args, _options, index) =>
+            index === 0 ? failed() : ok(),
+          );
+          yield* resolveAwsIdentity({
+            interactive: true,
+            env: { ...env, AWS_DEFAULT_PROFILE: "corp" },
+            runAwsCli: fake.runner,
+          });
+          assert.deepStrictEqual(fake.calls[1]?.args, [
+            "sso",
+            "login",
+            "--profile",
+            "corp",
+          ]);
+        }),
+    ));
+
+  it("uses aws sso login for an SSO default section in the default chain", () =>
+    withAwsFiles(
+      {
+        config: "[default]\nsso_account_id = 123456789012\n",
+      },
+      (env) =>
+        Effect.gen(function* () {
+          const fake = makeRunner((_args, _options, index) =>
+            index === 0 ? failed() : ok(),
+          );
+          yield* resolveAwsIdentity({
+            interactive: true,
+            env,
+            runAwsCli: fake.runner,
+          });
+          assert.deepStrictEqual(fake.calls[1]?.args, [
+            "sso",
+            "login",
+            "--profile",
+            "default",
+          ]);
+        }),
+    ));
+
+  it("selects the [default] profile for an explicit --profile default even when AWS_PROFILE is set", () =>
+    withAwsFiles(
+      {
+        config:
+          "[default]\nregion = eu-west-2\n[profile corp]\nregion = us-east-1\n",
+      },
+      (env) =>
+        Effect.gen(function* () {
+          const fake = makeRunner(() => ok());
+          const identity = yield* resolveAwsIdentity({
+            profile: "default",
+            interactive: false,
+            env: { ...env, AWS_PROFILE: "corp" },
+            runAwsCli: fake.runner,
+          });
+          assert.strictEqual(identity.profile, "default");
+          assert.deepStrictEqual(fake.calls[0]?.args, [
+            "sts",
+            "get-caller-identity",
+            "--output",
+            "json",
+            "--profile",
+            "default",
+          ]);
+        }),
+    ));
+
   it("runs aws login for the default chain when interactive", () =>
     withAwsFiles({}, (env) =>
       Effect.gen(function* () {
@@ -394,7 +496,11 @@ describe("resolveAwsIdentity", () => {
     withAwsFiles({ config: "[profile dev]\n" }, (env) =>
       Effect.gen(function* () {
         const fake = makeRunner(
-          () => new AwsCliError("unavailable", "spawn aws ENOENT"),
+          () =>
+            new AwsCliError({
+              kind: "unavailable",
+              message: "spawn aws ENOENT",
+            }),
         );
         yield* expectFailure(
           resolveAwsIdentity({

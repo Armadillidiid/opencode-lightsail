@@ -69,13 +69,7 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           ConnectorPrincipal | AwsIdentity
         > {
           yield* ConnectorPrincipal;
-          const identity = yield* AwsIdentity;
-          return {
-            profile: identity.profile,
-            account: identity.account,
-            arn: identity.arn,
-            defaultRegion: identity.defaultRegion,
-          };
+          return yield* AwsIdentity;
         },
       ),
       createDeployment: Effect.fn("ConnectorHandlers.createDeployment")(

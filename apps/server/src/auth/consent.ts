@@ -140,7 +140,7 @@ export const normalizeAwsProfile = (
     return undefined;
   }
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.toLowerCase() === "default") {
+  if (trimmed.length === 0) {
     return undefined;
   }
   return trimmed;
@@ -174,8 +174,9 @@ export interface ClackProfileOptions {
 }
 
 /**
- * Interactive profile prompt written to stderr. Blank, "default", and clack
- * cancellation all resolve to the default credential chain.
+ * Interactive profile prompt written to stderr. Blank input and clack
+ * cancellation resolve to the default credential chain; an explicit profile
+ * name such as "default" selects that profile.
  */
 export const promptClackProfile = async (
   { input, output, message = clackProfileMessage }: ClackProfileOptions,

@@ -1,19 +1,18 @@
-import { Effect, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import type { Writable } from "node:stream";
 
-export type AwsCliErrorKind = "unavailable" | "failed";
+export const AwsCliErrorKind = Schema.Literals(["unavailable", "failed"]);
+export type AwsCliErrorKind = typeof AwsCliErrorKind.Type;
 
-export class AwsCliError extends Error {
-  readonly kind: AwsCliErrorKind;
-
-  constructor(kind: AwsCliErrorKind, message: string) {
-    super(message);
-    this.name = "AwsCliError";
-    this.kind = kind;
-  }
-}
+export class AwsCliError extends Schema.TaggedError<AwsCliError>()(
+  "AwsCliError",
+  {
+    kind: AwsCliErrorKind,
+    message: Schema.String,
+  },
+) {}
 
 export interface AwsCliResult {
   readonly exitCode: number;
@@ -47,17 +46,15 @@ export const runAwsCliWithSpawner = (
         ? {}
         : { env: options.env, extendEnv: false }),
     });
-    const handle = yield* spawner
-      .spawn(command)
-      .pipe(
-        Effect.mapError(
-          (error) =>
-            new AwsCliError(
-              error.reason._tag === "NotFound" ? "unavailable" : "failed",
-              error.message,
-            ),
-        ),
-      );
+    const handle = yield* spawner.spawn(command).pipe(
+      Effect.mapError(
+        (error) =>
+          new AwsCliError({
+            kind: error.reason._tag === "NotFound" ? "unavailable" : "failed",
+            message: error.message,
+          }),
+      ),
+    );
 
     const consume = (
       stream: Stream.Stream<
@@ -75,7 +72,10 @@ export const runAwsCliWithSpawner = (
               options.forwardTo?.write(chunk);
             }),
           ),
-          Effect.mapError((error) => new AwsCliError("failed", error.message)),
+          Effect.mapError(
+            (error) =>
+              new AwsCliError({ kind: "failed", message: error.message }),
+          ),
         );
         return text;
       });
@@ -85,7 +85,10 @@ export const runAwsCliWithSpawner = (
         consume(handle.stdout),
         consume(handle.stderr),
         handle.exitStatus.pipe(
-          Effect.mapError((error) => new AwsCliError("failed", error.message)),
+          Effect.mapError(
+            (error) =>
+              new AwsCliError({ kind: "failed", message: error.message }),
+          ),
         ),
       ],
       { concurrency: "unbounded" },

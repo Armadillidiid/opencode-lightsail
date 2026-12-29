@@ -58,8 +58,12 @@ export const RedactedHeaderNames: ReadonlyArray<string | RegExp> = [
 export const RedactedLogFieldNames: ReadonlyArray<string | RegExp> = [
   "key",
   "sig",
-  /authorization|cookie|token|secret|password|credential|api[-_]?key|signature/i,
+  /authorization|cookie|token|secret|password|credential|api[-_]?key|auth[-_]?key|access[-_]?key|private[-_]?key|signature/i,
 ];
+
+/** Whether a field name looks credential- or secret-like. */
+export const isSensitiveFieldName = (name: string): boolean =>
+  Headers.isRedactedName(name, RedactedLogFieldNames);
 
 const RedactedValue = "REDACTED";
 

@@ -5,6 +5,7 @@ import { Effect, Redacted, Result } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { createServer, type Server } from "node:net";
 import { PassThrough, Writable } from "node:stream";
+import { AwsAuthError } from "../src/aws/auth.ts";
 import {
   clackIntroTitle,
   consentWarning,
@@ -1008,7 +1009,7 @@ describe("AWS profile and auth gate", () => {
     assert.lengthOf(harness.started, 1);
   });
 
-  it("treats --profile=default as the default chain and skips the prompt", async () => {
+  it("passes an explicit --profile=default as the default profile and skips the prompt", async () => {
     let promptCalls = 0;
     let authProfile: string | undefined = "unexpected";
     const harness = makeDeps({
@@ -1019,7 +1020,7 @@ describe("AWS profile and auth gate", () => {
       },
       authenticate: (options) => {
         authProfile = options.profile;
-        return Effect.succeed(defaultIdentity);
+        return Effect.succeed({ ...defaultIdentity, profile: "default" });
       },
     });
 
@@ -1027,13 +1028,16 @@ describe("AWS profile and auth gate", () => {
 
     assert.strictEqual(exitCode, 0);
     assert.strictEqual(promptCalls, 0);
-    assert.strictEqual(authProfile, undefined);
+    assert.strictEqual(authProfile, "default");
+    assert.strictEqual(harness.started[0]?.identity.profile, "default");
   });
 
   it("aborts on auth failure before token, server, or handoff", async () => {
     const harness = makeDeps({
       authenticate: () =>
-        Effect.fail(new Error("AWS profile missing was not found")),
+        Effect.fail(
+          new AwsAuthError({ message: "AWS profile missing was not found" }),
+        ),
     });
 
     const exitCode = await runCli(["--yes", "--open"], harness.deps);

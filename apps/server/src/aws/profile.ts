@@ -62,6 +62,16 @@ export const parseAwsIni = (text: string): AwsIniSections => {
 const nonEmpty = (value: string | undefined): string | undefined =>
   value !== undefined && value.length > 0 ? value : undefined;
 
+/** Effective profile used to interpret AWS config and SSO settings. */
+export const resolveEffectiveAwsProfile = (
+  profile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string =>
+  profile ??
+  nonEmpty(env.AWS_PROFILE) ??
+  nonEmpty(env.AWS_DEFAULT_PROFILE) ??
+  "default";
+
 const profileConfigSection = (profile: string): string =>
   profile === "default" ? "default" : `profile ${profile}`;
 

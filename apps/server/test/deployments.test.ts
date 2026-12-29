@@ -344,10 +344,10 @@ describe("deployment HTTP API", () => {
             yield* input.onPhase("synthesizing");
             yield* input.onPhase("deploying");
             return yield* Effect.fail(
-              new CdkToolkitError(
-                "deploy",
-                "Deployment failed: stack rollback",
-              ),
+              new CdkToolkitError({
+                kind: "deploy",
+                message: "Deployment failed: stack rollback",
+              }),
             );
           }),
       },

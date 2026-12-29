@@ -127,12 +127,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       previous,
     );
     // A rejected candidate is discarded without touching any previously
-    // verified session. A stored session or manual attempt that the connector
-    // rejects with 401 is cleared; fragment 401 keeps the prior session.
-    if (
-      outcome.clearCredentials &&
-      (origin === "stored" || origin === "manual")
-    ) {
+    // verified session. Only a stored session that the connector rejects with
+    // 401 is cleared; fragment and manual 401 keep the prior session.
+    if (outcome.clearCredentials && origin === "stored") {
       yield* connection.clear();
     }
     // Keep validated clients for transport retries, but drop a rejected

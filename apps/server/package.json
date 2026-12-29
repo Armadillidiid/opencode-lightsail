@@ -32,6 +32,7 @@
     "@aws-cdk/toolkit-lib": "catalog:",
     "@aws-sdk/client-cloudformation": "catalog:",
     "@aws-sdk/client-ec2": "catalog:",
+    "@aws-sdk/client-ssm": "catalog:",
     "@aws-sdk/credential-providers": "catalog:",
     "@clack/prompts": "catalog:",
     "@effect/platform-node": "catalog:",

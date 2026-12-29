@@ -1,4 +1,7 @@
-import type { DeploymentSnapshot } from "@opencode-bazook/contracts";
+import type {
+  DeploymentPasswordRevealResponse,
+  DeploymentSnapshot,
+} from "@opencode-bazook/contracts";
 import { ArrowLeft, RefreshCw, Rocket } from "lucide-react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -24,6 +27,9 @@ export interface DeploymentProgressViewProps {
   readonly progress: DeploymentProgressState;
   readonly onRetry: () => void;
   readonly onNewDeployment: () => void;
+  readonly onRevealPassword: (
+    id: string,
+  ) => Promise<DeploymentPasswordRevealResponse>;
 }
 
 const statusVariant: Record<
@@ -41,6 +47,7 @@ export function DeploymentProgressView({
   progress,
   onRetry,
   onNewDeployment,
+  onRevealPassword,
 }: DeploymentProgressViewProps) {
   const { snapshot, loading, polling, requestError } = progress;
   const terminal =
@@ -111,6 +118,7 @@ export function DeploymentProgressView({
               snapshot={snapshot}
               requestError={requestError}
               onRetry={onRetry}
+              onRevealPassword={onRevealPassword}
             />
           ) : null}
         </CardContent>

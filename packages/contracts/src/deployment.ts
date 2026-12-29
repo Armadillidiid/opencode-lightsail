@@ -191,6 +191,39 @@ export interface DeploymentCreated extends Schema.Schema.Type<
   typeof DeploymentCreated
 > {}
 
+export const PasswordRevealUnavailableReason = Schema.Literals([
+  "not_succeeded",
+  "existing_parameter",
+  "permission_denied",
+  "unavailable",
+  "already_revealed",
+]).annotate({ identifier: "Connector.PasswordRevealUnavailableReason" });
+export type PasswordRevealUnavailableReason =
+  typeof PasswordRevealUnavailableReason.Type;
+
+export const DeploymentPasswordReveal = Schema.Union([
+  Schema.Struct({
+    available: Schema.Literal(true),
+  }),
+  Schema.Struct({
+    available: Schema.Literal(false),
+    reason: PasswordRevealUnavailableReason,
+  }),
+]).annotate({ identifier: "Connector.DeploymentPasswordReveal" });
+export type DeploymentPasswordReveal = Schema.Schema.Type<
+  typeof DeploymentPasswordReveal
+>;
+
+export const PasswordRevealPermissionGuidance =
+  "Check operator AWS permissions for ssm:GetParameter on the Secrets parameter and decrypt with the default aws/ssm key. SSM and MOTD remain available for break-glass access.";
+
+export const DeploymentPasswordRevealResponse = Schema.Struct({
+  password: Schema.String,
+}).annotate({ identifier: "Connector.DeploymentPasswordRevealResponse" });
+export interface DeploymentPasswordRevealResponse extends Schema.Schema.Type<
+  typeof DeploymentPasswordRevealResponse
+> {}
+
 export const DeploymentSnapshot = Schema.Struct({
   id: Schema.String,
   stackId: Schema.String,
@@ -204,6 +237,7 @@ export const DeploymentSnapshot = Schema.Struct({
   events: Schema.Array(DeploymentEvent),
   outputs: Schema.optional(DeploymentOutputs),
   error: Schema.optional(DeploymentError),
+  passwordReveal: DeploymentPasswordReveal,
 }).annotate({ identifier: "Connector.DeploymentSnapshot" });
 export interface DeploymentSnapshot extends Schema.Schema.Type<
   typeof DeploymentSnapshot

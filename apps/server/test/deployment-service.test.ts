@@ -1,13 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Context, Deferred, Effect, Layer, Schema } from "effect";
+import { Context, Deferred, Effect, Layer } from "effect";
 import {
   ConnectorConflict,
   ConnectorInvalidRequest,
   ConnectorNotFound,
-  DeploymentRequest,
-  type AwsIdentity,
-  type DeploymentOutputs,
-  type DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
 import {
   CdkToolkit,
@@ -18,79 +14,18 @@ import {
 import {
   DeploymentService,
   DeploymentServiceLive,
-  makeDeploymentServiceLive,
-  type DeploymentServiceOptions,
-  type DeploymentServiceService,
 } from "../src/deployments/service.ts";
-
-const identity: AwsIdentity = {
-  profile: "dev",
-  account: "123456789012",
-  arn: "arn:aws:iam::123456789012:user/operator",
-  defaultRegion: "eu-west-2",
-};
-
-const outputs: DeploymentOutputs = {
-  PublicIp: "203.0.113.10",
-  BucketName: "opencode-bazook-123456789012",
-  Hostname: "opencode.example.com",
-  InstanceName: "opencode-bazook",
-  OpenCodeUrl: "https://opencode.example.com",
-};
-
-const makeRequest = (input: unknown = {}): DeploymentRequest =>
-  Schema.decodeUnknownSync(DeploymentRequest)(input);
-
-const withService = <A, E>(
-  adapter: CdkToolkitAdapter,
-  f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
-  options: DeploymentServiceOptions = {},
-) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const context = yield* Layer.build(
-        makeDeploymentServiceLive(options).pipe(
-          Layer.provide(Layer.succeed(CdkToolkit, adapter)),
-        ),
-      );
-      return yield* f(Context.get(context, DeploymentService));
-    }),
-  );
-
-const waitForSnapshot = (
-  service: DeploymentServiceService,
-  id: string,
-  predicate: (snapshot: DeploymentSnapshot) => boolean,
-) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const snapshot = yield* service.get(id);
-      if (predicate(snapshot)) {
-        return snapshot;
-      }
-      yield* Effect.sleep("10 millis");
-    }
-    return yield* Effect.die(new Error("timed out waiting for snapshot"));
-  });
-
-const required = <T>(value: T | undefined, label: string): T => {
-  if (value === undefined) {
-    throw new Error("missing " + label);
-  }
-  return value;
-};
-
-const assertOrderedEvents = (snapshot: DeploymentSnapshot) => {
-  let expected = 1;
-  for (const event of snapshot.events) {
-    assert.strictEqual(event.seq, expected);
-    expected += 1;
-    assert.isString(event.timestamp);
-    assert.include(["info", "warn", "error"], event.level);
-    assert.isString(event.message);
-  }
-  assert.strictEqual(snapshot.lastSeq, snapshot.events.length);
-};
+import { SsmSecrets } from "../src/deployments/ssm.ts";
+import {
+  assertOrderedEvents,
+  existingSecrets,
+  identity,
+  makeRequest,
+  outputs,
+  required,
+  waitForSnapshot,
+  withService,
+} from "./helpers/deployment.ts";
 
 describe("DeploymentService", () => {
   it.live(
@@ -456,7 +391,12 @@ describe("DeploymentService", () => {
         };
         const context = yield* Layer.build(
           DeploymentServiceLive.pipe(
-            Layer.provide(Layer.succeed(CdkToolkit, adapter)),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(CdkToolkit, adapter),
+                Layer.succeed(SsmSecrets, existingSecrets),
+              ),
+            ),
           ),
         );
         const service = Context.get(context, DeploymentService);
@@ -798,48 +738,5 @@ describe("DeploymentService", () => {
             }),
         );
       }),
-  );
-
-  it.live(
-    "releases single-flight after failure so a later deployment can run",
-    () => {
-      let attempts = 0;
-      return withService(
-        {
-          deploy: (input) =>
-            Effect.gen(function* () {
-              attempts += 1;
-              yield* input.onPhase("synthesizing");
-              if (attempts === 1) {
-                return yield* Effect.fail(
-                  new CdkToolkitError({
-                    kind: "deploy",
-                    message: "Deployment failed: first",
-                  }),
-                );
-              }
-              return outputs;
-            }),
-        },
-        (service) =>
-          Effect.gen(function* () {
-            const first = yield* service.create(makeRequest(), identity);
-            const failed = yield* waitForSnapshot(
-              service,
-              first.id,
-              (snapshot) => snapshot.status === "failed",
-            );
-            assert.strictEqual(failed.status, "failed");
-
-            const second = yield* service.create(makeRequest(), identity);
-            const succeeded = yield* waitForSnapshot(
-              service,
-              second.id,
-              (snapshot) => snapshot.status === "succeeded",
-            );
-            assert.deepStrictEqual(succeeded.outputs, outputs);
-          }),
-      );
-    },
   );
 });

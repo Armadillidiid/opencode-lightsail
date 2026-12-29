@@ -1,9 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Logger, References } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { ConnectorPasswordRevealUnavailable } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
-import { DeploymentService } from "../src/deployments/service.ts";
+import {
+  DeploymentService,
+  type DeploymentServiceService,
+} from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
 import {
@@ -49,7 +53,10 @@ const makeLogCollector = () => {
   return { logs, layer: Logger.layer([logger]) };
 };
 
-const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
+const makeAppLayer = (
+  loggerLayer: Layer.Layer<never>,
+  service: DeploymentServiceService = UnusedDeploymentService,
+) =>
   Layer.mergeAll(
     ApiLive,
     makeConnectorSecurityLayer(
@@ -66,7 +73,7 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     HttpRouter.provideRequest(
       Layer.mergeAll(
         AwsIdentity.layerOf(TestIdentity),
-        DeploymentService.layerOf(UnusedDeploymentService),
+        DeploymentService.layerOf(service),
       ),
     ),
     Layer.provide(ConnectorToken.layerOf(TestToken)),
@@ -197,6 +204,68 @@ describe("Error-response request logging", () => {
       }),
     );
   });
+
+  it.effect(
+    "never logs revealed passwords or response bodies for reveal requests",
+    () => {
+      const collector = makeLogCollector();
+      const secret = "reveal-response-secret-value";
+      let calls = 0;
+      const service: DeploymentServiceService = {
+        ...UnusedDeploymentService,
+        revealPassword: () => {
+          calls += 1;
+          if (calls === 1) {
+            return Effect.succeed({ password: secret });
+          }
+          return Effect.fail(
+            new ConnectorPasswordRevealUnavailable({
+              message: "Password reveal is no longer available",
+              reason: "already_revealed",
+            }),
+          );
+        },
+      };
+      return withHandler(makeAppLayer(collector.layer, service), (handler) =>
+        Effect.gen(function* () {
+          const revealRequest = () =>
+            request("/deployments/dep-1/password/reveal", {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin: HostedWebOrigin,
+              },
+            });
+
+          const first = yield* Effect.tryPromise(() =>
+            handler(revealRequest()),
+          );
+          assert.strictEqual(first.status, 200);
+          const body: unknown = yield* Effect.tryPromise(() => first.json());
+          assert.deepStrictEqual(body, { password: secret });
+          assert.strictEqual(collector.logs.length, 0);
+
+          const second = yield* Effect.tryPromise(() =>
+            handler(revealRequest()),
+          );
+          assert.strictEqual(second.status, 409);
+          assert.strictEqual(collector.logs.length, 1);
+          const log = collector.logs[0];
+          assert.strictEqual(log.level, "Error");
+          assert.strictEqual(log.annotations["http.method"], "POST");
+          assert.strictEqual(
+            log.annotations["http.url"],
+            "/deployments/dep-1/password/reveal",
+          );
+          assert.strictEqual(log.annotations["http.status"], 409);
+          const serializedLogs = JSON.stringify(collector.logs);
+          assert.notInclude(serializedLogs, secret);
+          assert.notInclude(serializedLogs, "already revealed");
+          assert.notInclude(serializedLogs, TestToken);
+        }),
+      );
+    },
+  );
 
   it.effect("logs route-not-found responses with redacted URLs", () => {
     const collector = makeLogCollector();

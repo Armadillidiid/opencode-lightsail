@@ -53,6 +53,7 @@ export const mergeDeploymentSnapshot = (
     events,
     ...(outputs === undefined ? {} : { outputs }),
     ...(error === undefined ? {} : { error }),
+    passwordReveal: incoming.passwordReveal,
   };
 };
 

@@ -1,7 +1,7 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 import { createServer } from "node:http";
 import {
   Api,
@@ -11,9 +11,11 @@ import {
   type ConnectorDescriptor,
   type ConnectorInvalidRequest,
   type ConnectorNotFound,
+  type ConnectorPasswordRevealUnavailable,
   type DeploymentCreated,
   type DeploymentSnapshot,
   type DeploymentSummary,
+  type RevealDeploymentPasswordSuccess,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
@@ -24,6 +26,7 @@ import {
   DeploymentService,
   DeploymentServiceLive,
 } from "./deployments/service.ts";
+import { SsmSecretsLive } from "./deployments/ssm.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
 import {
@@ -112,6 +115,23 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
         });
       }),
+      revealDeploymentPassword: Effect.fn(
+        "ConnectorHandlers.revealDeploymentPassword",
+      )(function* ({
+        params,
+      }): Effect.fn.Return<
+        RevealDeploymentPasswordSuccess,
+        ConnectorNotFound | ConnectorPasswordRevealUnavailable,
+        ConnectorPrincipal | DeploymentService
+      > {
+        yield* ConnectorPrincipal;
+        const deployments = yield* DeploymentService;
+        const body = yield* deployments.revealPassword(params.id);
+        return HttpApiSchema.withHeaders({
+          body,
+          headers: { "cache-control": "no-store" },
+        });
+      }),
     }),
 );
 
@@ -152,7 +172,11 @@ export const makeServerLiveForToken = (
   identity: AwsIdentityService,
 ) =>
   HttpRouter.serve(AppLive).pipe(
-    Layer.provide(DeploymentServiceLive.pipe(Layer.provide(CdkToolkitLive))),
+    Layer.provide(
+      DeploymentServiceLive.pipe(
+        Layer.provide(Layer.mergeAll(CdkToolkitLive, SsmSecretsLive)),
+      ),
+    ),
     Layer.provide(AwsIdentity.layerOf(identity)),
     Layer.provide(ConnectorToken.layerOf(token)),
     Layer.provide(Layer.succeed(ConnectorConfig, config)),

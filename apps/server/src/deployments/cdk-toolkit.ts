@@ -23,12 +23,6 @@ import {
 } from "@aws-sdk/client-cloudformation";
 import { EC2Client } from "@aws-sdk/client-ec2";
 import {
-  createCredentialChain,
-  fromEnv,
-  fromIni,
-  fromNodeProviderChain,
-} from "@aws-sdk/credential-providers";
-import {
   buildOpenCodeBazookApp,
   type BuildOpenCodeBazookAppInput,
   type BuiltOpenCodeBazookApp,
@@ -41,6 +35,11 @@ import {
   type DeploymentEventLevel,
   type DeploymentPhase,
 } from "@opencode-bazook/contracts";
+import { errorMessage, errorName } from "../aws/client.ts";
+import {
+  createCredentialsProvider,
+  type AwsClientConfig,
+} from "../aws/client.ts";
 import { resolveInfraAssetsDir } from "./assets.ts";
 
 export class CdkToolkitError extends Schema.TaggedError<CdkToolkitError>()(
@@ -97,11 +96,6 @@ export type OpenCodeBazookAppBuilder = (
   input: BuildOpenCodeBazookAppInput,
 ) => Promise<Pick<BuiltOpenCodeBazookApp, "app" | "stack">>;
 
-export interface AwsClientConfig {
-  readonly region: string;
-  readonly profile: string | null;
-}
-
 export interface CloudFormationOutputLike {
   readonly OutputKey?: string | undefined;
   readonly OutputValue?: string | undefined;
@@ -131,20 +125,6 @@ export interface CdkToolkitAdapterDeps {
   ) => BootstrapEnvironments;
   readonly resolveAssetsDir?: () => string;
 }
-
-export const createCredentialsProvider = (profile: string | null) => {
-  if (profile !== null) {
-    return fromIni({ profile, ignoreCache: true });
-  }
-  const envProfile = process.env.AWS_PROFILE || process.env.AWS_DEFAULT_PROFILE;
-  if (envProfile === undefined || envProfile.length === 0) {
-    return fromNodeProviderChain();
-  }
-  return createCredentialChain(
-    fromEnv(),
-    fromNodeProviderChain({ profile: envProfile }),
-  );
-};
 
 export const createDefaultEc2Client = ({
   region,
@@ -233,16 +213,6 @@ const SYNTH_ERROR_PREFIX = "Synthesis failed: ";
 const DEPLOY_ERROR_PREFIX = "Deployment failed: ";
 const OUTPUTS_ERROR_PREFIX =
   "The stack may have deployed successfully, but its outputs are unavailable: ";
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
-const errorName = (error: unknown): string => {
-  if (typeof error !== "object" || error === null || !("name" in error)) {
-    return "";
-  }
-  return typeof error.name === "string" ? error.name : "";
-};
 
 const isMissingBootstrapStack = (error: unknown): boolean => {
   const name = errorName(error);

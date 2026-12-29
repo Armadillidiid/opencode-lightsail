@@ -190,6 +190,16 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     }),
   );
 
+  const revealDeploymentPasswordAtom = runtime.fn<GetDeploymentArg>()(
+    Effect.fn("revealDeploymentPasswordAtom")(function* (
+      args: GetDeploymentArg,
+      _get: Atom.FnContext,
+    ) {
+      const http = yield* activeConnectorHttp();
+      return yield* http.revealDeploymentPassword(args.id);
+    }),
+  );
+
   let latestOperation = 0;
   let activeExplicitOperation: number | undefined;
   const beginExplicitOperation = () => {
@@ -626,6 +636,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     awsIdentityAtom,
     createDeploymentAtom,
     getDeploymentAtom,
+    revealDeploymentPasswordAtom,
     initializeAtom,
     authenticateAtom,
     probeHealthAtom,
@@ -646,6 +657,8 @@ export const connectorRetryAttemptsAtom = defaultAtoms.retryAttemptsAtom;
 export const connectorAwsIdentityAtom = defaultAtoms.awsIdentityAtom;
 export const createDeploymentAtom = defaultAtoms.createDeploymentAtom;
 export const getDeploymentAtom = defaultAtoms.getDeploymentAtom;
+export const revealDeploymentPasswordAtom =
+  defaultAtoms.revealDeploymentPasswordAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;
 export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
 export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;

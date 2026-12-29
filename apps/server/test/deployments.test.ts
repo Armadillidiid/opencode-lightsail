@@ -5,12 +5,12 @@ import {
   ConnectorConflict,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   ConnectorUnauthorized,
   DeploymentCreated,
+  DeploymentPasswordRevealResponse,
   DeploymentSnapshot,
   DeploymentSummary,
-  type AwsIdentity,
-  type DeploymentOutputs,
 } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity as AwsIdentityService } from "../src/aws/identity.ts";
@@ -25,29 +25,26 @@ import {
   makeDeploymentServiceLive,
   type DeploymentServiceService,
 } from "../src/deployments/service.ts";
+import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
 import { ApiLive } from "../src/server.ts";
+import { existingSecrets, identity, outputs } from "./helpers/deployment.ts";
 
 const testToken = "test-connector-token";
 const baseUrl = "http://127.0.0.1:48456";
-const identity: AwsIdentity = {
-  profile: "dev",
-  account: "123456789012",
-  arn: "arn:aws:iam::123456789012:user/operator",
-  defaultRegion: "eu-west-2",
-};
-const outputs: DeploymentOutputs = {
-  PublicIp: "203.0.113.10",
-  BucketName: "opencode-bazook-123456789012",
-  Hostname: "opencode.example.com",
-  InstanceName: "opencode-bazook",
-  OpenCodeUrl: "https://opencode.example.com",
-};
 
 type Handler = (request: Request) => Promise<Response>;
 
-const makeServiceLayer = (adapter: CdkToolkitAdapter) =>
+const makeServiceLayer = (
+  adapter: CdkToolkitAdapter,
+  ssm: SsmSecretsAdapter = existingSecrets,
+) =>
   makeDeploymentServiceLive().pipe(
-    Layer.provide(Layer.succeed(CdkToolkit, adapter)),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(CdkToolkit, adapter),
+        Layer.succeed(SsmSecrets, ssm),
+      ),
+    ),
   );
 
 const makeRawLayer = (service: DeploymentServiceService) =>
@@ -68,10 +65,11 @@ const withHttp = <A, E>(
     handler: Handler,
     service: DeploymentServiceService,
   ) => Effect.Effect<A, E>,
+  ssm: SsmSecretsAdapter = existingSecrets,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const context = yield* Layer.build(makeServiceLayer(adapter));
+      const context = yield* Layer.build(makeServiceLayer(adapter, ssm));
       const service = Context.get(context, DeploymentService);
       return yield* Effect.acquireUseRelease(
         Effect.sync(() =>
@@ -601,6 +599,142 @@ describe("deployment HTTP API", () => {
             }
           }),
       ),
+  );
+
+  it.live(
+    "reveals a newly generated password once over HTTP with no-store headers",
+    () => {
+      const secret = "http-revealed-password-secret";
+      const ssm: SsmSecretsAdapter = {
+        getSecretsParameter: (input) =>
+          Effect.succeed(
+            input.withDecryption
+              ? {
+                  status: "found",
+                  value:
+                    "PROVIDER_KEY=provider\nOPENCODE_PASSWORD=" + secret + "\n",
+                }
+              : { status: "not_found" },
+          ),
+      };
+      return withHttp(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("deploying");
+              return outputs;
+            }),
+        },
+        (handler) =>
+          Effect.gen(function* () {
+            const unauth = yield* sendJson(
+              handler,
+              "/deployments/missing/password/reveal",
+              { method: "POST", token: null },
+            );
+            assert.strictEqual(unauth.status, 401);
+
+            const createdResponse = yield* sendJson(handler, "/deployments", {
+              method: "POST",
+              body: {},
+            });
+            assert.strictEqual(createdResponse.status, 202);
+            const created = Schema.decodeUnknownSync(DeploymentCreated)(
+              yield* readJson(createdResponse),
+            );
+            const final = yield* waitForTerminal(handler, created.id);
+            assert.strictEqual(final.status, "succeeded");
+            assert.deepStrictEqual(final.passwordReveal, { available: true });
+            assert.notInclude(JSON.stringify(final), secret);
+
+            const revealPath =
+              "/deployments/" + created.id + "/password/reveal";
+            const revealedResponse = yield* sendJson(handler, revealPath, {
+              method: "POST",
+            });
+            assert.strictEqual(revealedResponse.status, 200);
+            assert.strictEqual(
+              revealedResponse.headers.get("cache-control"),
+              "no-store",
+            );
+            const revealed = Schema.decodeUnknownSync(
+              DeploymentPasswordRevealResponse,
+            )(yield* readJson(revealedResponse));
+            assert.strictEqual(revealed.password, secret);
+
+            const second = yield* sendJson(handler, revealPath, {
+              method: "POST",
+            });
+            assert.strictEqual(second.status, 409);
+            const unavailable = Schema.decodeUnknownSync(
+              ConnectorPasswordRevealUnavailable,
+            )(yield* readJson(second));
+            assert.strictEqual(unavailable.reason, "already_revealed");
+            assert.notInclude(unavailable.message, secret);
+
+            const after = yield* sendJson(
+              handler,
+              "/deployments/" + created.id,
+            );
+            assert.strictEqual(after.status, 200);
+            const snapshot = yield* readSnapshot(after);
+            assert.deepStrictEqual(snapshot.passwordReveal, {
+              available: false,
+              reason: "already_revealed",
+            });
+            assert.notInclude(JSON.stringify(snapshot), secret);
+
+            const missing = yield* sendJson(
+              handler,
+              "/deployments/unknown-id/password/reveal",
+              { method: "POST" },
+            );
+            assert.strictEqual(missing.status, 404);
+            const missingError = Schema.decodeUnknownSync(ConnectorNotFound)(
+              yield* readJson(missing),
+            );
+            assert.strictEqual(missingError.kind, "deployment");
+          }),
+        ssm,
+      );
+    },
+  );
+
+  it.live("does not reveal an existing Secrets parameter over HTTP", () =>
+    withHttp(
+      {
+        deploy: (input) =>
+          Effect.gen(function* () {
+            yield* input.onPhase("deploying");
+            return outputs;
+          }),
+      },
+      (handler) =>
+        Effect.gen(function* () {
+          const createdResponse = yield* sendJson(handler, "/deployments", {
+            method: "POST",
+            body: {},
+          });
+          const created = Schema.decodeUnknownSync(DeploymentCreated)(
+            yield* readJson(createdResponse),
+          );
+          const final = yield* waitForTerminal(handler, created.id);
+          assert.deepStrictEqual(final.passwordReveal, {
+            available: false,
+            reason: "existing_parameter",
+          });
+          const reveal = yield* sendJson(
+            handler,
+            "/deployments/" + created.id + "/password/reveal",
+            { method: "POST" },
+          );
+          assert.strictEqual(reveal.status, 409);
+          const unavailable = Schema.decodeUnknownSync(
+            ConnectorPasswordRevealUnavailable,
+          )(yield* readJson(reveal));
+          assert.strictEqual(unavailable.reason, "existing_parameter");
+        }),
+    ),
   );
 
   it.live("returns truncated and redacted events over HTTP", () =>

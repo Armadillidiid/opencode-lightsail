@@ -31,6 +31,7 @@ const snapshot = (
       message: "Deploying stack",
     },
   ],
+  passwordReveal: { available: false, reason: "not_succeeded" },
   ...overrides,
 });
 
@@ -168,6 +169,7 @@ describe("deployment progress view error states", () => {
         },
         onRetry: noop,
         onNewDeployment: noop,
+        onRevealPassword: async () => ({ password: "revealed-secret" }),
       }),
     );
 
@@ -188,6 +190,7 @@ describe("deployment progress view error states", () => {
         },
         onRetry: noop,
         onNewDeployment: noop,
+        onRevealPassword: async () => ({ password: "revealed-secret" }),
       }),
     );
 

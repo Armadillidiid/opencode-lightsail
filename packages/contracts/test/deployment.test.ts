@@ -4,12 +4,16 @@ import {
   Api,
   ConnectorConflict,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   DeploymentOutputs,
+  DeploymentPasswordReveal,
+  DeploymentPasswordRevealResponse,
   DeploymentQuery,
   DeploymentRequest,
   DeploymentSnapshot,
   DeploymentStatus,
   DeploymentSummary,
+  RevealDeploymentPasswordSuccess,
 } from "../src/index.ts";
 
 describe("deployment contracts", () => {
@@ -138,8 +142,13 @@ describe("deployment contracts", () => {
           },
         ],
         outputs,
+        passwordReveal: { available: true },
       }),
-    ).toMatchObject({ status: "succeeded", outputs });
+    ).toMatchObject({
+      status: "succeeded",
+      outputs,
+      passwordReveal: { available: true },
+    });
     expect(
       Schema.decodeUnknownSync(DeploymentSnapshot)({
         id: "123e4567-e89b-12d3-a456-426614174000",
@@ -153,8 +162,13 @@ describe("deployment contracts", () => {
         truncated: false,
         events: [],
         error: { message: "deploy failed", kind: "deploy" },
+        passwordReveal: { available: false, reason: "not_succeeded" },
       }),
-    ).toMatchObject({ status: "failed", error: { message: "deploy failed" } });
+    ).toMatchObject({
+      status: "failed",
+      error: { message: "deploy failed" },
+      passwordReveal: { available: false, reason: "not_succeeded" },
+    });
   });
 
   it("exposes 404 and 409 typed errors and deployment endpoints", () => {
@@ -164,6 +178,12 @@ describe("deployment contracts", () => {
     expect(new ConnectorConflict({ message: "busy" })._tag).toBe(
       "ConnectorConflict",
     );
+    const unavailable = new ConnectorPasswordRevealUnavailable({
+      message: "reveal unavailable",
+      reason: "already_revealed",
+    });
+    expect(unavailable._tag).toBe("ConnectorPasswordRevealUnavailable");
+    expect(unavailable.reason).toBe("already_revealed");
     const endpoints = Api.groups.connector.endpoints;
     const create = endpoints.createDeployment;
     expect(create.path).toBe("/deployments");
@@ -180,6 +200,17 @@ describe("deployment contracts", () => {
     expect(list.path).toBe("/deployments");
     expect(list.method).toBe("GET");
     expect([...list.success]).toHaveLength(1);
+    const reveal = endpoints.revealDeploymentPassword;
+    expect(reveal.path).toBe("/deployments/:id/password/reveal");
+    expect(reveal.method).toBe("POST");
+    expect(
+      [...reveal.error].map((schema) => schema.ast.annotations?.identifier),
+    ).toEqual([
+      "ConnectorUnauthorized",
+      "ConnectorForbidden",
+      "ConnectorNotFound",
+      "ConnectorPasswordRevealUnavailable",
+    ]);
     expect(DeploymentStatus.literals).toEqual([
       "queued",
       "running",
@@ -205,6 +236,44 @@ describe("deployment contracts", () => {
     expect(() =>
       Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: Number.NaN }),
     ).toThrow();
+  });
+
+  it("models non-secret password reveal state and the reveal response", () => {
+    expect(
+      Schema.decodeUnknownSync(DeploymentPasswordReveal)({
+        available: true,
+      }),
+    ).toEqual({ available: true });
+    for (const reason of [
+      "not_succeeded",
+      "existing_parameter",
+      "permission_denied",
+      "unavailable",
+      "already_revealed",
+    ]) {
+      expect(
+        Schema.decodeUnknownSync(DeploymentPasswordReveal)({
+          available: false,
+          reason,
+        }),
+      ).toEqual({ available: false, reason });
+    }
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentPasswordReveal)({
+        available: false,
+        reason: "other",
+      }),
+    ).toThrow();
+    expect(
+      Schema.decodeUnknownSync(DeploymentPasswordRevealResponse)({
+        password: "generated-secret",
+      }),
+    ).toEqual({ password: "generated-secret" });
+    expect(
+      Schema.decodeUnknownSync(RevealDeploymentPasswordSuccess.headers)({
+        "cache-control": "no-store",
+      }),
+    ).toEqual({ "cache-control": "no-store" });
   });
 
   it("models deployment summaries without events or outputs", () => {

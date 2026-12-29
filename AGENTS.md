@@ -1,3 +1,27 @@
+Deploys OpenCode to a remote AWS instance, plus a local connector CLI and hosted web app.
+
+## Workspace boundaries
+
+- Dependency direction: `packages/contracts` <- `packages/client-runtime` <- `apps/web`; `packages/contracts` -> `apps/server`; `packages/infra` -> `apps/server` build. `packages/infra` imports no workspace package; `apps/web` never imports `apps/server`; `apps/server` never imports `apps/web` or `client-runtime`.
+- `packages/contracts/test/import-boundaries.test.ts` hardcodes allowed source imports and exact workspace dependency sections per package. Update it when changing package imports/dependencies.
+- Add new third-party dependencies to the root `pnpm-workspace.yaml` catalog and reference them as `catalog:`.
+
+## Toolchain quirks
+
+- Effect v4 is used throughout. `.opencode/skills/effect/SKILL.md` is the repo convention skill; `.opencode/references/effect` is a gitignored Effect source clone — verify Effect APIs there, not memory. Tests use `@effect/vitest` `layer`/`it.effect`/`it.live` with explicit layers.
+- Imports must include explicit file extensions: `.ts`/`.tsx` (e.g. `#/components/ui/button.tsx`). `tsconfig.base.json` enables `verbatimModuleSyntax`, `erasableSyntaxOnly`, strict checks. `oxlint --type-aware` forbids `any` and all type assertions (`as`), unchecked casts, and floating promises. Format with `oxfmt` (double quotes, 80 cols, trailing commas); `AGENTS.md` is format-ignored.
+- Web uses only the `#/*` alias (no `@/*`) and `#/` imports resolve to `apps/web/src`. `apps/web/src/routeTree.gen.ts` is generated and committed: edit routes in `src/routes/`, then run `generate-routes`; never hand-edit it.
+- Web security headers have one source of truth: `apps/web/src/lib/security-headers.ts` (also fed by `CONNECTOR_DEV_ORIGINS` via `apps/web/web-security-config.ts`). CSP changes must stay compatible with the build's inline-script/header verification tests; production hosts must emit the same headers from that function.
+- Server build externalizes every runtime dependency from `apps/server/package.json` and bundles private workspace packages (`contracts`, `infra`) from devDependencies. Declare anything imported at runtime in `dependencies`; the build copies `packages/infra/assets` to `dist/infra/assets`, and the CLI version comes from `apps/server/package.json`.
+- Keep `DeploymentRequest` in `packages/contracts` and infra's `configSchema`/`loadConfig` (`packages/infra/lib/config/`) in parity: `apps/server/test/deployment-contract-parity.test.ts` asserts identical accept/reject behavior. Cross-field rules (e.g. tailscale requires `tailscaleHostname`, rejects `tlsMode=http`/`dnsMode=route53`) live in infra config, not the contract.
+- CDK synth runs an EC2 network resolver and SSM AMI lookup at synthesis time (requires AWS credentials in real `synth`/`deploy`; tests mock them). Stack creates no VPC resources. Changing anything that alters rendered bootstrap asset/UserData replaces the EC2 instance; `packages/infra/assets/*` are embedded into the bootstrap by `packages/infra/lib/user-data/render.ts` and shell-tested.
+- Local connector binds `127.0.0.1` only and enforces exact Origin allowlists; `CONNECTOR_WEB_ORIGIN`/`CONNECTOR_DEV_ORIGINS` are shared with web CSP. Keep secrets out of CDK context, templates, user data, outputs, deployment events, and logs (connector redacts tokens/AWS keys; deployment POST never accepts credentials).
+
+## Docs and domain
+
+- Deployment/architecture reference: `docs/architecture.md`, `docs/runbook.md`, `README.md`; use `docs/agents/domain.md` for glossary/ADR workflow.
+- Web package specifics (aliases, shadcn/Base UI structure, header verification): `apps/web/README.md`.
+
 ## Agent skills
 
 ### Issue tracker

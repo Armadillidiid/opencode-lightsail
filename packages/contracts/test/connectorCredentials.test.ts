@@ -5,6 +5,7 @@ import {
   decodeConnectorFragment,
   encodeConnectorFragment,
   normalizeOrigin,
+  parseConnectorPortInput,
   parseConnectorPortString,
   parseConnectorTokenString,
   parseOriginList,
@@ -84,6 +85,45 @@ describe("connector credential codec", () => {
     ]) {
       const result = parseOriginList(invalid);
       expect(Result.isFailure(result)).toBe(true);
+    }
+  });
+
+  it("parses shared operator port input canonically", () => {
+    for (const [value, expected] of [
+      ["1", 1],
+      [" 65535 ", 65535],
+      ["48456", 48456],
+    ] as const) {
+      const parsed = parseConnectorPortInput(value);
+      expect(Result.isSuccess(parsed)).toBe(true);
+      if (Result.isSuccess(parsed)) {
+        expect(parsed.success).toBe(expected);
+      }
+    }
+
+    const empty = parseConnectorPortInput("  ");
+    expect(Result.isFailure(empty)).toBe(true);
+    if (Result.isFailure(empty)) {
+      expect(empty.failure.reason).toBe("empty");
+    }
+
+    for (const value of [
+      "0",
+      "00",
+      "080",
+      "048456",
+      "65536",
+      "-1",
+      "12.5",
+      "abc",
+      "12e3",
+    ]) {
+      const parsed = parseConnectorPortInput(value);
+      expect(Result.isFailure(parsed)).toBe(true);
+      if (Result.isFailure(parsed)) {
+        expect(parsed.failure.reason).toBe("invalid");
+        expect(parsed.failure.message).toContain("1 and 65535");
+      }
     }
   });
 

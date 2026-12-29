@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Result } from "effect";
 import {
   clearPortInputError,
   changePortInput,
@@ -7,7 +8,10 @@ import {
   syncPortInputWithActivePort,
   type PortInputState,
 } from "./port-input-state.ts";
-import { parseConnectorPortInput, type PortInputResult } from "./commands.ts";
+import type { ConnectorPortInputResult } from "@opencode-bazook/client-runtime";
+import { parseConnectorPortInput } from "./commands.ts";
+
+export type PortInputResult = ConnectorPortInputResult;
 
 export interface UsePortInputController {
   readonly portInput: string;
@@ -36,8 +40,10 @@ export function usePortInput(): UsePortInputController {
   };
 
   const validate = (): PortInputResult => {
-    if (!parsedPort.ok) {
-      setState((current) => rejectPortInput(current, parsedPort.message));
+    if (Result.isFailure(parsedPort)) {
+      setState((current) =>
+        rejectPortInput(current, parsedPort.failure.message),
+      );
       return parsedPort;
     }
     setState(clearPortInputError);

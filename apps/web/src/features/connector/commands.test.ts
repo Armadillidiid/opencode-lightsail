@@ -1,3 +1,4 @@
+import { Result } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   buildConnectorCommand,
@@ -53,12 +54,17 @@ describe("package manager commands", () => {
 
 describe("parseConnectorPortInput", () => {
   it("accepts ports 1 through 65535 and trims surrounding whitespace", () => {
-    expect(parseConnectorPortInput("1")).toEqual({ ok: true, port: 1 });
-    expect(parseConnectorPortInput("48456")).toEqual({ ok: true, port: 48456 });
-    expect(parseConnectorPortInput(" 65535 ")).toEqual({
-      ok: true,
-      port: 65535,
-    });
+    for (const [value, port] of [
+      ["1", 1],
+      ["48456", 48456],
+      [" 65535 ", 65535],
+    ] as const) {
+      const result = parseConnectorPortInput(value);
+      expect(Result.isSuccess(result)).toBe(true);
+      if (Result.isSuccess(result)) {
+        expect(result.success).toBe(port);
+      }
+    }
   });
 
   it("rejects empty, non-numeric, out-of-range, and non-canonical input", () => {
@@ -67,6 +73,7 @@ describe("parseConnectorPortInput", () => {
       "   ",
       "0",
       "00",
+      "080",
       "048456",
       "65536",
       "999999",
@@ -76,9 +83,9 @@ describe("parseConnectorPortInput", () => {
       "12e3",
     ]) {
       const result = parseConnectorPortInput(value);
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.message).toContain("1 and 65535");
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure.message).toContain("1 and 65535");
       }
     }
   });

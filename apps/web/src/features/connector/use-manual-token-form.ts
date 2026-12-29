@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { SubmitEvent } from "react";
 import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
-import { Redacted } from "effect";
+import { Redacted, Result } from "effect";
 import { parseConnectorTokenInput } from "./commands.ts";
 import type { UsePortInputController } from "./use-port-input.ts";
 
@@ -31,7 +31,7 @@ export function useManualTokenForm(options: UseManualTokenFormOptions) {
   const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsedPort = portInput.validate();
-    if (!parsedPort.ok) {
+    if (Result.isFailure(parsedPort)) {
       return;
     }
     const parsedToken = parseConnectorTokenInput(tokenInput);
@@ -42,7 +42,7 @@ export function useManualTokenForm(options: UseManualTokenFormOptions) {
     setTokenError(undefined);
     authenticate({
       token: Redacted.make(parsedToken.token),
-      port: parsedPort.port,
+      port: parsedPort.success,
     });
   };
 

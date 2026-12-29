@@ -1,9 +1,11 @@
 import {
   DefaultConnectorPort,
-  parseConnectorPortString,
+  parseConnectorPortInput,
   parseConnectorTokenString,
 } from "@opencode-bazook/client-runtime";
 import { Option } from "effect";
+
+export { parseConnectorPortInput };
 
 export type PackageManagerId = "npm" | "pnpm" | "yarn" | "bun" | "nub" | "vp";
 
@@ -44,25 +46,6 @@ export const buildConnectorCommand = (
 ): string => {
   const base = packageManagerCommands[manager];
   return port === defaultConnectorPort ? base : `${base} --port ${port}`;
-};
-
-export type PortInputResult =
-  | { readonly ok: true; readonly port: number }
-  | { readonly ok: false; readonly message: string };
-
-export const parseConnectorPortInput = (value: string): PortInputResult => {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return { ok: false, message: "Enter a port between 1 and 65535." };
-  }
-  const port = Option.getOrUndefined(parseConnectorPortString(trimmed));
-  if (port === undefined) {
-    return {
-      ok: false,
-      message: "Port must be a whole number between 1 and 65535.",
-    };
-  }
-  return { ok: true, port };
 };
 
 export type TokenInputResult =

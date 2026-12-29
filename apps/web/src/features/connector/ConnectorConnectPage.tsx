@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Result } from "effect";
 import { ShieldCheck, Terminal } from "lucide-react";
 import {
   Card,
@@ -30,7 +31,9 @@ export function ConnectorConnectPage() {
   );
   const portInput = usePortInput();
   const parsedPort = portInput.parsedPort;
-  const healthPort = parsedPort.ok ? parsedPort.port : undefined;
+  const healthPort = Result.isSuccess(parsedPort)
+    ? parsedPort.success
+    : undefined;
   const connector = useConnector();
   const { state, healthState, attempts, setHealthPort } = connector;
 
@@ -50,7 +53,7 @@ export function ConnectorConnectPage() {
 
   const command = buildConnectorCommand(
     packageManager,
-    parsedPort.ok ? parsedPort.port : defaultConnectorPort,
+    Result.isSuccess(parsedPort) ? parsedPort.success : defaultConnectorPort,
   );
   const { copyOutcome, copy } = useCommandCopy(command);
   const form = useManualTokenForm({

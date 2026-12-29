@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CONFIG_CONTEXT_KEYS } from "../../lib/config/constants.ts";
-import { ENVIRONMENT, envConfig } from "../../lib/config/environment.ts";
+import { CONFIG_CONTEXT_KEYS } from "./constants.ts";
+import { ENVIRONMENT, envConfig } from "./environment.ts";
 import {
   loadConfig as loadConfigWithEnvironment,
   type ConfigEnvironment,
   type ContextReader,
-} from "../../lib/config/load-config.ts";
+} from "./load-config.ts";
 import {
   TEST_BUCKET_NAME,
   TEST_DEPLOYMENT_ID,
   TEST_SECRETS_PARAMETER_NAME,
   TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
   testBucketName,
-} from "../helpers.ts";
+} from "../../test/helpers.ts";
 
 const TEST_ACCOUNT = "123456789012";
 

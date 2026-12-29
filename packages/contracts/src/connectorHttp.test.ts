@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  Api,
-  ConnectorApi,
-  ConnectorDescriptor,
-  Health,
-} from "../src/index.ts";
+import { Api, ConnectorApi, ConnectorDescriptor, Health } from "./index.ts";
 
 describe("connector HTTP contract", () => {
   it("exports stable domain-qualified schema identifiers", () => {

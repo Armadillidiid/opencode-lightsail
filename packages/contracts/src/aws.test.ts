@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { Api, AwsIdentity } from "../src/index.ts";
+import { Api, AwsIdentity } from "./index.ts";
 
 describe("AWS identity contract", () => {
   it("exports a domain-qualified AwsIdentity schema", () => {

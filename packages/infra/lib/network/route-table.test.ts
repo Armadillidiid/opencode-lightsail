@@ -8,7 +8,7 @@ import {
   type RouteRecord,
   type RouteTableRecord,
   type RouteTarget,
-} from "../../lib/network/route-table.ts";
+} from "./route-table.ts";
 
 const IGW_ID = "igw-0123456789abcdef0";
 const NAT_ID = "nat-0123456789abcdef0";

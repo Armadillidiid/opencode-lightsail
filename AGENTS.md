@@ -3,7 +3,7 @@ Deploys OpenCode to a remote AWS instance, plus a local connector CLI and hosted
 ## Workspace boundaries
 
 - Dependency direction: `packages/contracts` <- `packages/client-runtime` <- `apps/web`; `packages/contracts` -> `apps/server`; `packages/infra` -> `apps/server` build. `packages/infra` imports no workspace package; `apps/web` never imports `apps/server`; `apps/server` never imports `apps/web` or `client-runtime`.
-- `packages/contracts/test/import-boundaries.test.ts` hardcodes allowed source imports and exact workspace dependency sections per package. Update it when changing package imports/dependencies.
+- `packages/contracts/test/import-boundaries.test.ts` hardcodes allowed source imports and exact workspace dependency sections per package. Pure unit tests for pure modules live beside their source as `*.test.ts` and are scanned with explicit test-only import allowances; integration, HTTP, CDK, fixture, and helper tests stay under package `test/` directories. Update it when changing package imports/dependencies.
 - Add new third-party dependencies to the root `pnpm-workspace.yaml` catalog and reference them as `catalog:`.
 
 ## Toolchain quirks

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadConfig } from "../../lib/config/load-config.ts";
-import { TEST_BUCKET_NAME, TEST_DEPLOYMENT_ID } from "../helpers.ts";
+import { loadConfig } from "./load-config.ts";
+import { TEST_BUCKET_NAME, TEST_DEPLOYMENT_ID } from "../../test/helpers.ts";
 
 const reader = (values: Record<string, unknown>) => (key: string) =>
   values[key];

@@ -18,9 +18,11 @@ import { Duration, Effect, Layer, Option, Result } from "effect";
 import { Atom } from "effect/reactivity";
 import {
   ConnectorHealthIntervalMs,
+  ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
   connectorStatePort,
   healthProbePort,
+  monitorRevalidateArg,
   retryRevalidateArg,
   shouldAutoRetry,
   shouldResetRetryAttempts,
@@ -61,6 +63,7 @@ export interface ConnectorAtomsOptions {
   readonly timeout?: Duration.Input;
   readonly retryInterval?: Duration.Input;
   readonly healthInterval?: Duration.Input;
+  readonly monitorInterval?: Duration.Input;
 }
 
 export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
@@ -68,6 +71,8 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     options.retryInterval ?? Duration.millis(ConnectorRetryIntervalMs);
   const healthInterval =
     options.healthInterval ?? Duration.millis(ConnectorHealthIntervalMs);
+  const monitorInterval =
+    options.monitorInterval ?? Duration.millis(ConnectorMonitorIntervalMs);
   const sessionStorage =
     options.sessionStorage === undefined
       ? browserSessionStorage()
@@ -369,8 +374,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
   const probeHealthAtom = runtime.fn<number>()(probeConnectorHealth);
 
-  const revalidateConnector = Effect.fn("revalidateConnector")(function* (
+  const revalidateStored = Effect.fn("revalidateStored")(function* (
     previous: RevalidateConnectorArg,
+    background: boolean,
     get: Atom.FnContext,
   ) {
     const operation = beginRevalidateOperation();
@@ -389,7 +395,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       }
       if (Option.isNone(stored)) {
         yield* httpCache.invalidate();
-        get.set(stateAtom, { status: "disconnected" });
+        if (!background || get(stateAtom).status === "connected") {
+          get.set(stateAtom, { status: "disconnected" });
+        }
         return;
       }
       candidate = { origin: "stored", credentials: stored.value };
@@ -398,19 +406,54 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       return;
     }
     const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
-    get.set(stateAtom, {
-      status: "connecting",
-      port: candidate.credentials.port,
-      ...(snapshot === undefined ? {} : { previous: snapshot }),
-    });
-    const next = yield* attemptCandidate(operation, candidate, snapshot);
-    if (next !== undefined) {
-      get.set(stateAtom, next);
+
+    if (!background) {
+      get.set(stateAtom, {
+        status: "connecting",
+        port: candidate.credentials.port,
+        ...(snapshot === undefined ? {} : { previous: snapshot }),
+      });
     }
+    const next = yield* attemptCandidate(operation, candidate, snapshot);
+    if (next === undefined) {
+      return;
+    }
+    if (background) {
+      const current = get(stateAtom);
+      if (
+        current.status !== "connected" ||
+        current.port !== candidate.credentials.port
+      ) {
+        return;
+      }
+    }
+    get.set(stateAtom, next);
+  });
+
+  const revalidateConnector = Effect.fn("revalidateConnector")(function* (
+    previous: RevalidateConnectorArg,
+    get: Atom.FnContext,
+  ) {
+    yield* revalidateStored(previous, false, get);
   });
 
   const revalidateAtom =
     runtime.fn<RevalidateConnectorArg>()(revalidateConnector);
+
+  /**
+   * Background revalidation while connected: stays in the connected state
+   * until the check resolves, then applies the result (connection-lost on a
+   * failed check) unless the session changed while the request was in flight.
+   */
+  const monitorConnector = Effect.fn("monitorConnector")(function* (
+    snapshot: ConnectorConnectedSnapshot,
+    get: Atom.FnContext,
+  ) {
+    yield* revalidateStored(snapshot, true, get);
+  });
+
+  const monitorAtom =
+    runtime.fn<ConnectorConnectedSnapshot>()(monitorConnector);
 
   const disconnectConnector = Effect.fn("disconnectConnector")(function* (
     _arg: void,
@@ -489,6 +532,22 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     })
     .pipe(Atom.withLabel("web:connector:health-schedule"));
 
+  // While connected, quietly revalidate about every five seconds. The effect
+  // is interrupted and restarts when the connector session changes, and the
+  // controller's focus/visibility listeners trigger the same monitor atom.
+  const monitorScheduleAtom = runtime
+    .atom((get) => {
+      const snapshot = monitorRevalidateArg(get(stateAtom));
+      if (snapshot === undefined) {
+        return Effect.void;
+      }
+      return Effect.gen(function* () {
+        yield* Effect.sleep(monitorInterval);
+        get.registry.set(monitorAtom, snapshot);
+      });
+    })
+    .pipe(Atom.withLabel("web:connector:monitor-schedule"));
+
   const controllerAtom = Atom.make((get) => {
     get.mount(initializeAtom);
     get.mount(authenticateAtom);
@@ -497,6 +556,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     get.mount(disconnectAtom);
     get.mount(retryScheduleAtom);
     get.mount(healthScheduleAtom);
+    get.mount(monitorScheduleAtom);
     return undefined;
   }).pipe(Atom.withLabel("web:connector:controller"));
 
@@ -510,6 +570,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     authenticateAtom,
     probeHealthAtom,
     revalidateAtom,
+    monitorAtom,
     disconnectAtom,
     controllerAtom,
   };
@@ -526,5 +587,6 @@ export const initializeConnectorAtom = defaultAtoms.initializeAtom;
 export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
 export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;
 export const revalidateConnectorAtom = defaultAtoms.revalidateAtom;
+export const monitorConnectorAtom = defaultAtoms.monitorAtom;
 export const disconnectConnectorAtom = defaultAtoms.disconnectAtom;
 export const connectorControllerAtom = defaultAtoms.controllerAtom;

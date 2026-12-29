@@ -2243,3 +2243,114 @@ describe("web connector scheduling", () => {
     }
   });
 });
+
+describe("web connector connection monitoring", () => {
+  it("moves a connected session to connection-lost when a background check fails", () => {
+    let attempts = 0;
+    const handler: FetchHandler = () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return descriptorResponse();
+      }
+      throw new TypeError("fetch failed");
+    };
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 48456 },
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+        registry.mount(atoms.monitorAtom);
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 48456,
+          descriptor,
+        });
+
+        const observed = observeStates(registry, atoms.stateAtom);
+        const lost = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connection-lost",
+          () => {
+            registry.set(atoms.monitorAtom, {
+              descriptor,
+              port: 48456,
+            });
+          },
+        );
+        expect(lost).toEqual({
+          status: "connection-lost",
+          port: 48456,
+          descriptor,
+        });
+        expect(observed.map((state) => state.status)).toEqual([
+          "connected",
+          "connection-lost",
+        ]);
+        expect(requests).toHaveLength(2);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 48456 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 48456,
+        });
+      },
+    );
+  });
+
+  it("refreshes a connected session without a connecting transition when a background check succeeds", () =>
+    withHarness(
+      {
+        stored: { token: tokenA, port: 48456 },
+        handler: () => descriptorResponse(),
+      },
+      async ({ atoms, registry, requests }) => {
+        registry.mount(atoms.revalidateAtom);
+        registry.mount(atoms.monitorAtom);
+
+        await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+
+        const observed = observeStates(registry, atoms.stateAtom);
+        const refreshed = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.monitorAtom, {
+              descriptor,
+              port: 48456,
+            });
+          },
+        );
+        expect(refreshed).toEqual({
+          status: "connected",
+          port: 48456,
+          descriptor,
+        });
+        expect(observed.map((state) => state.status)).toEqual([
+          "connected",
+          "connected",
+        ]);
+        expect(requests).toHaveLength(2);
+      },
+    ));
+});

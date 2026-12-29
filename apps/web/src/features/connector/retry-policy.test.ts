@@ -71,9 +71,34 @@ describe("retry policy", () => {
 });
 
 describe("health probe policy", () => {
-  it("probes only while disconnected and only for a valid port", () => {
+  it("probes when no usable session is known and only for a valid port", () => {
     expect(shouldProbeHealth({ status: "disconnected" })).toBe(true);
     expect(shouldProbeHealth({ status: "invalid-token", port: 48456 })).toBe(
+      true,
+    );
+    expect(shouldProbeHealth({ status: "forbidden", port: 48456 })).toBe(true);
+    expect(shouldProbeHealth({ status: "initializing" })).toBe(false);
+    expect(shouldProbeHealth({ status: "connecting", port: 48456 })).toBe(
+      false,
+    );
+    expect(
+      shouldProbeHealth({ status: "connected", port: 48456, descriptor }),
+    ).toBe(false);
+    expect(
+      shouldProbeHealth({
+        status: "unreachable",
+        port: 48456,
+        reason: "unreachable",
+      }),
+    ).toBe(false);
+    expect(
+      shouldProbeHealth({
+        status: "connection-lost",
+        port: 48456,
+        descriptor,
+      }),
+    ).toBe(false);
+    expect(shouldProbeHealth({ status: "protocol-error", port: 48456 })).toBe(
       false,
     );
     expect(healthProbePort({ status: "disconnected" }, 48456)).toBe(48456);
@@ -81,6 +106,15 @@ describe("health probe policy", () => {
       healthProbePort({ status: "disconnected" }, undefined),
     ).toBeUndefined();
     expect(healthProbePort({ status: "disconnected" }, 0)).toBeUndefined();
+    expect(
+      healthProbePort({ status: "invalid-token", port: 48456 }, 48457),
+    ).toBe(48457);
+    expect(
+      healthProbePort({ status: "forbidden", port: 48456 }, 48456),
+    ).toBe(48456);
+    expect(
+      healthProbePort({ status: "forbidden", port: 48456 }, undefined),
+    ).toBeUndefined();
     expect(
       healthProbePort({ status: "connected", port: 48456, descriptor }, 48456),
     ).toBeUndefined();

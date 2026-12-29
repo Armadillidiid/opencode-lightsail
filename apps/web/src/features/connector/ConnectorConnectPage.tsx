@@ -65,6 +65,7 @@ import {
 import {
   connectorStatePort,
   shouldAutoRetry,
+  shouldProbeHealth,
   visibleHealthState,
 } from "./retry-policy.ts";
 import { useConnector } from "./use-connector.ts";
@@ -419,7 +420,7 @@ export function ConnectorConnectPage() {
                 </div>
               )}
 
-              {state.status === "disconnected" && (
+              {shouldProbeHealth(state) && (
                 <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/35 px-3 py-2">
                   <HealthGlyph health={visibleHealth} />
                   <div className="min-w-0 flex-1 text-sm">

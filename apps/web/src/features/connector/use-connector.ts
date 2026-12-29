@@ -25,7 +25,8 @@ import {
 export interface UseConnectorOptions {
   /**
    * The port currently entered on the Connect gate. Valid ports are probed
-   * through the unauthenticated health endpoint while disconnected.
+   * through the unauthenticated health endpoint while no usable token is
+   * known.
    */
   readonly healthPort?: number;
 }
@@ -83,8 +84,9 @@ export function useConnector(options: UseConnectorOptions = {}) {
     return () => clearInterval(timer);
   }, [state, revalidateConnector]);
 
-  // While disconnected, probe the unauthenticated health endpoint immediately
-  // and on port changes, then poll until a token is supplied or state changes.
+  // When no usable token is known, probe the unauthenticated health endpoint
+  // immediately and on port changes, then poll until a token is supplied or
+  // the state changes.
   const probePort = healthProbePort(state, options.healthPort);
   useEffect(() => {
     if (probePort === undefined) {

@@ -7,6 +7,7 @@ import {
   type AssemblyBuilder,
   type AssemblyBuilderProps,
   type BootstrapOptions,
+  type CachedCloudAssembly,
   type DeployOptions,
   type FromAssemblyBuilderOptions,
   type ICloudAssemblySource,
@@ -21,18 +22,23 @@ import {
   DescribeStacksCommand,
 } from "@aws-sdk/client-cloudformation";
 import { EC2Client } from "@aws-sdk/client-ec2";
-import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
-import { Construct } from "constructs";
+import {
+  createCredentialChain,
+  fromEnv,
+  fromIni,
+  fromNodeProviderChain,
+} from "@aws-sdk/credential-providers";
 import {
   buildOpenCodeBazookApp,
   type BuildOpenCodeBazookAppInput,
+  type BuiltOpenCodeBazookApp,
   type Ec2ClientLike,
   type ResolvedConfig,
 } from "@opencode-bazook/infra";
 import {
   DeploymentErrorKind,
+  DeploymentOutputs,
   type DeploymentEventLevel,
-  type DeploymentOutputs,
   type DeploymentPhase,
 } from "@opencode-bazook/contracts";
 import { resolveInfraAssetsDir } from "./assets.ts";
@@ -83,18 +89,13 @@ export interface ToolkitClient {
   synth(
     cx: ICloudAssemblySource,
     options?: SynthOptions,
-  ): Promise<ICloudAssemblySource & { dispose(): Promise<void> }>;
+  ): Promise<CachedCloudAssembly>;
   deploy(cx: ICloudAssemblySource, options?: DeployOptions): Promise<unknown>;
-}
-
-export interface InfraAppLike {
-  readonly app: { synth(): { readonly directory: string } };
-  readonly stack: Construct;
 }
 
 export type OpenCodeBazookAppBuilder = (
   input: BuildOpenCodeBazookAppInput,
-) => Promise<InfraAppLike>;
+) => Promise<Pick<BuiltOpenCodeBazookApp, "app" | "stack">>;
 
 export interface AwsClientConfig {
   readonly region: string;
@@ -131,10 +132,19 @@ export interface CdkToolkitAdapterDeps {
   readonly resolveAssetsDir?: () => string;
 }
 
-export const createCredentialsProvider = (profile: string | null) =>
-  profile === null
-    ? fromNodeProviderChain()
-    : fromNodeProviderChain({ profile });
+export const createCredentialsProvider = (profile: string | null) => {
+  if (profile !== null) {
+    return fromIni({ profile, ignoreCache: true });
+  }
+  const envProfile = process.env.AWS_PROFILE || process.env.AWS_DEFAULT_PROFILE;
+  if (envProfile === undefined || envProfile.length === 0) {
+    return fromNodeProviderChain();
+  }
+  return createCredentialChain(
+    fromEnv(),
+    fromNodeProviderChain({ profile: envProfile }),
+  );
+};
 
 export const createDefaultEc2Client = ({
   region,
@@ -217,6 +227,15 @@ export const createToolkitIoHost = (
 };
 
 const CDK_BOOTSTRAP_STACK_NAME = "CDKToolkit";
+const BOOTSTRAP_CHECK_ERROR_PREFIX = "Unable to check CDK bootstrap stack: ";
+const BOOTSTRAP_ERROR_PREFIX = "CDK bootstrap failed: ";
+const SYNTH_ERROR_PREFIX = "Synthesis failed: ";
+const DEPLOY_ERROR_PREFIX = "Deployment failed: ";
+const OUTPUTS_ERROR_PREFIX =
+  "The stack may have deployed successfully, but its outputs are unavailable: ";
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 const errorName = (error: unknown): string => {
   if (typeof error !== "object" || error === null || !("name" in error)) {
@@ -234,33 +253,38 @@ const isMissingBootstrapStack = (error: unknown): boolean => {
   return name === "ValidationError" && /does not exist/i.test(message);
 };
 
-const toolkitError = (
-  kind: DeploymentErrorKind,
-  prefix: string,
-  error: unknown,
-  preserveExisting = true,
-): CdkToolkitError => {
-  if (preserveExisting && error instanceof CdkToolkitError) return error;
-  return new CdkToolkitError({
-    kind,
-    message: prefix + errorMessage(error),
-    cause: error,
-  });
-};
+const mapToolkitError =
+  (kind: DeploymentErrorKind, prefix: string, preserveExisting = true) =>
+  (error: unknown): CdkToolkitError =>
+    preserveExisting && error instanceof CdkToolkitError
+      ? error
+      : new CdkToolkitError({
+          kind,
+          message: prefix + errorMessage(error),
+          cause: error,
+        });
 
-const bootstrapCheckError = (error: unknown): CdkToolkitError =>
-  toolkitError("bootstrap", "Unable to check CDK bootstrap stack: ", error);
-
-const bootstrapError = (error: unknown): CdkToolkitError =>
-  toolkitError("bootstrap", "CDK bootstrap failed: ", error);
-
-const requiredOutputs = [
-  "PublicIp",
-  "BucketName",
-  "Hostname",
-  "InstanceName",
-  "OpenCodeUrl",
-] as const;
+const checkBootstrapStack = (
+  cloudFormation: CloudFormationClientLike,
+): Effect.Effect<"present" | "missing", CdkToolkitError> =>
+  Effect.tryPromise({
+    try: () =>
+      cloudFormation.send(
+        new DescribeStacksCommand({ StackName: CDK_BOOTSTRAP_STACK_NAME }),
+      ),
+    catch: (error) => ({ error }),
+  }).pipe(
+    Effect.map((response): "present" | "missing" =>
+      (response.Stacks?.length ?? 0) > 0 ? "present" : "missing",
+    ),
+    Effect.catch(({ error }) =>
+      isMissingBootstrapStack(error)
+        ? Effect.succeed("missing" as const)
+        : Effect.fail(
+            mapToolkitError("bootstrap", BOOTSTRAP_CHECK_ERROR_PREFIX)(error),
+          ),
+    ),
+  );
 
 export const fetchStackOutputs = async (
   client: CloudFormationClientLike,
@@ -282,42 +306,57 @@ export const fetchStackOutputs = async (
       values.set(output.OutputKey, output.OutputValue);
     }
   }
-  const missing = requiredOutputs.filter((key) => !values.has(key));
+  const missing = Object.keys(DeploymentOutputs.fields).filter(
+    (key) => !values.has(key),
+  );
   if (missing.length > 0) {
     throw new Error("missing stack outputs: " + missing.join(", "));
   }
-  const requiredValue = (key: (typeof requiredOutputs)[number]): string => {
-    const value = values.get(key);
-    if (value === undefined) {
-      throw new Error("missing stack outputs: " + key);
-    }
-    return value;
-  };
-  return {
-    PublicIp: requiredValue("PublicIp"),
-    BucketName: requiredValue("BucketName"),
-    Hostname: requiredValue("Hostname"),
-    InstanceName: requiredValue("InstanceName"),
-    OpenCodeUrl: requiredValue("OpenCodeUrl"),
-  };
+  return Schema.decodeUnknownSync(DeploymentOutputs)(
+    Object.fromEntries(values),
+  );
 };
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+const stackSelector = (stackId: string) => ({
+  strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
+  patterns: [stackId],
+});
 
-const synthError = (error: unknown): CdkToolkitError =>
-  toolkitError("synth", "Synthesis failed: ", error);
-
-const deployError = (error: unknown): CdkToolkitError =>
-  toolkitError("deploy", "Deployment failed: ", error);
-
-const outputsError = (error: unknown): CdkToolkitError =>
-  toolkitError(
-    "outputs",
-    "The stack may have deployed successfully, but its outputs are unavailable: ",
-    error,
-    false,
-  );
+const ensureBootstrap = (options: {
+  readonly input: CdkToolkitDeploymentInput;
+  readonly cloudFormation: CloudFormationClientLike;
+  readonly createToolkit: () => Effect.Effect<ToolkitClient, CdkToolkitError>;
+  readonly createBootstrapEnvironments: (
+    account: string,
+    region: string,
+  ) => BootstrapEnvironments;
+}): Effect.Effect<ToolkitClient, CdkToolkitError> =>
+  Effect.gen(function* () {
+    const bootstrapState = yield* checkBootstrapStack(
+      options.cloudFormation,
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* options.input.onPhase("bootstrapping");
+          return yield* Effect.fail(error);
+        }),
+      ),
+    );
+    const toolkit = yield* options.createToolkit();
+    if (bootstrapState === "present") {
+      return toolkit;
+    }
+    yield* options.input.onPhase("bootstrapping");
+    const environments = options.createBootstrapEnvironments(
+      options.input.account,
+      options.input.region,
+    );
+    yield* Effect.tryPromise({
+      try: () => toolkit.bootstrap(environments),
+      catch: mapToolkitError("bootstrap", BOOTSTRAP_ERROR_PREFIX),
+    });
+    return toolkit;
+  });
 
 export const createCdkToolkitAdapter = (
   deps: CdkToolkitAdapterDeps = {},
@@ -335,68 +374,25 @@ export const createCdkToolkitAdapter = (
       BootstrapEnvironments.fromList(["aws://" + account + "/" + region]));
   const resolveAssetsDir = deps.resolveAssetsDir ?? resolveInfraAssetsDir;
 
-  return {
-    deploy: Effect.fn("CdkToolkit.deploy")(function* (input) {
-      const cloudFormation = createCloudFormationClient({
-        region: input.region,
-        profile: input.profile,
-      });
-      const bootstrapCheck = yield* Effect.promise(async () => {
-        try {
-          const response = await cloudFormation.send(
-            new DescribeStacksCommand({
-              StackName: CDK_BOOTSTRAP_STACK_NAME,
-            }),
-          );
-          return {
-            kind: "result" as const,
-            exists: (response.Stacks?.length ?? 0) > 0,
-          };
-        } catch (error) {
-          return { kind: "error" as const, error };
-        }
-      });
-      let needsBootstrap = false;
-      if (bootstrapCheck.kind === "error") {
-        if (!isMissingBootstrapStack(bootstrapCheck.error)) {
-          yield* input.onPhase("bootstrapping");
-          return yield* Effect.fail(bootstrapCheckError(bootstrapCheck.error));
-        }
-        needsBootstrap = true;
-      } else if (!bootstrapCheck.exists) {
-        needsBootstrap = true;
-      }
+  const createToolkitFor = (input: CdkToolkitDeploymentInput) =>
+    Effect.try({
+      try: () =>
+        createToolkit(
+          createToolkitOptions({
+            profile: input.profile,
+            ioHost: createToolkitIoHost(input.onEvent),
+            baseCredentials: deps.baseCredentials,
+          }),
+        ),
+      catch: mapToolkitError("synth", SYNTH_ERROR_PREFIX),
+    });
 
-      const ioHost = createToolkitIoHost(input.onEvent);
-      const toolkit = yield* Effect.try({
-        try: () =>
-          createToolkit(
-            createToolkitOptions({
-              profile: input.profile,
-              ioHost,
-              baseCredentials: deps.baseCredentials,
-            }),
-          ),
-        catch: synthError,
-      });
-
-      if (needsBootstrap) {
-        yield* input.onPhase("bootstrapping");
-        const environments = createBootstrapEnvironments(
-          input.account,
-          input.region,
-        );
-        yield* Effect.tryPromise({
-          try: () => toolkit.bootstrap(environments),
-          catch: bootstrapError,
-        });
-      }
-
-      const selector = {
-        strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
-        patterns: [input.stackId],
-      };
-
+  const synthesize = (
+    input: CdkToolkitDeploymentInput,
+    toolkit: ToolkitClient,
+    selector: ReturnType<typeof stackSelector>,
+  ): Effect.Effect<CachedCloudAssembly, CdkToolkitError> =>
+    Effect.gen(function* () {
       yield* input.onPhase("synthesizing");
       const source = yield* Effect.tryPromise({
         try: () =>
@@ -418,48 +414,71 @@ export const createCdkToolkitAdapter = (
                 outdir: props.outdir,
                 stackId: input.stackId,
               });
-              if (!(built.stack instanceof Construct)) {
-                throw new Error(
-                  "Infrastructure builder did not return a CDK construct",
-                );
-              }
               return built.app.synth();
             },
             { clobberEnv: false, resolveDefaultEnvironment: false },
           ),
-        catch: synthError,
+        catch: mapToolkitError("synth", SYNTH_ERROR_PREFIX),
       });
-
-      const assembly = yield* Effect.tryPromise({
+      return yield* Effect.tryPromise({
         try: () =>
           toolkit.synth(source, {
             stacks: selector,
             validateStacks: true,
           }),
-        catch: synthError,
+        catch: mapToolkitError("synth", SYNTH_ERROR_PREFIX),
+      });
+    });
+
+  const deployAndFetchOutputs = (
+    input: CdkToolkitDeploymentInput,
+    toolkit: ToolkitClient,
+    assembly: CachedCloudAssembly,
+    cloudFormation: CloudFormationClientLike,
+    selector: ReturnType<typeof stackSelector>,
+  ): Effect.Effect<DeploymentOutputs, CdkToolkitError> =>
+    Effect.gen(function* () {
+      yield* input.onPhase("deploying");
+      yield* Effect.tryPromise({
+        try: () =>
+          toolkit.deploy(assembly, {
+            stacks: selector,
+            rollback: true,
+          }),
+        catch: mapToolkitError("deploy", DEPLOY_ERROR_PREFIX),
       });
 
-      return yield* Effect.gen(function* () {
-        yield* input.onPhase("deploying");
-        yield* Effect.tryPromise({
-          try: () =>
-            toolkit.deploy(assembly, {
-              stacks: selector,
-              rollback: true,
-            }),
-          catch: deployError,
-        });
+      yield* input.onPhase("finalizing");
+      return yield* Effect.tryPromise({
+        try: () => fetchStackOutputs(cloudFormation, input.stackId),
+        catch: mapToolkitError("outputs", OUTPUTS_ERROR_PREFIX, false),
+      });
+    });
 
-        yield* input.onPhase("finalizing");
-        return yield* Effect.tryPromise({
-          try: () => fetchStackOutputs(cloudFormation, input.stackId),
-          catch: outputsError,
-        });
-      }).pipe(
-        Effect.ensuring(
-          Effect.tryPromise(() => assembly.dispose()).pipe(Effect.ignore),
-        ),
-      );
+  const disposeAssembly = (assembly: CachedCloudAssembly) =>
+    Effect.tryPromise(() => assembly.dispose()).pipe(Effect.ignore);
+
+  return {
+    deploy: Effect.fn("CdkToolkit.deploy")(function* (input) {
+      const cloudFormation = createCloudFormationClient({
+        region: input.region,
+        profile: input.profile,
+      });
+      const toolkit = yield* ensureBootstrap({
+        input,
+        cloudFormation,
+        createToolkit: () => createToolkitFor(input),
+        createBootstrapEnvironments,
+      });
+      const selector = stackSelector(input.stackId);
+      const assembly = yield* synthesize(input, toolkit, selector);
+      return yield* deployAndFetchOutputs(
+        input,
+        toolkit,
+        assembly,
+        cloudFormation,
+        selector,
+      ).pipe(Effect.ensuring(disposeAssembly(assembly)));
     }),
   };
 };

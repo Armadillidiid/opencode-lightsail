@@ -50,7 +50,7 @@ When no usable session is known, including disconnected and rejected-token (401/
 
 The CDK account comes from `CDK_DEFAULT_ACCOUNT` and is required. The region comes from `CDK_DEFAULT_REGION` and defaults to `eu-west-2`. `exposure` defaults to `caddy`. OpenCode binds only to `127.0.0.1:49374` in both modes.
 
-Before stack construction, `packages/infra/bin/app.ts` resolves the existing network with `resolveStackNetwork(config, { client })`; the CLI and the Local connector are the only entry points that construct an EC2 client and pass it through this one seam. The resolver calls the AWS EC2 API from the synthesis process using the configured region. AWS credentials with EC2 describe permissions are required at synthesis and deploy time. The resolved VPC ID, subnet ID, Availability Zone, and egress kind are passed into the stack as imported attributes; they are not CloudFormation VPC resources.
+Before stack construction, `buildOpenCodeBazookApp` in `packages/infra/lib/app/build-app.ts` resolves the existing network with `resolveStackNetwork(config, { client })`; `packages/infra/bin/app.ts` and the Local connector's `CdkToolkit` adapter are the entry points that construct an EC2 client and inject it through this one seam. The resolver calls the AWS EC2 API from the synthesis process using the configured region. AWS credentials with EC2 describe permissions are required at synthesis and deploy time. The resolved VPC ID, subnet ID, Availability Zone, and egress kind are passed into the stack as imported attributes; they are not CloudFormation VPC resources.
 
 ### Caddy default tree
 

@@ -11,13 +11,10 @@ import {
   promptClackConfirm,
   promptConfirm,
 } from "../src/auth/terminal-prompts.ts";
-import {
-  buildHandoffUrl,
-  cliUsage,
-  makeServerTeardown,
-  parseCliArgs,
-  runCli,
-} from "../src/cli.ts";
+import { cliUsage, parseCliArgs } from "../src/cli/args.ts";
+import { buildHandoffUrl } from "../src/cli/handoff.ts";
+import { makeServerTeardown } from "../src/cli/server-process.ts";
+import { runCli } from "../src/cli.ts";
 import {
   createOutput,
   makeDeps,

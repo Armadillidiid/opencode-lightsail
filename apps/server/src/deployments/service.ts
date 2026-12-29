@@ -164,6 +164,26 @@ export class DeploymentService extends Context.Service<
     service: DeploymentServiceService,
   ): Layer.Layer<DeploymentService> =>
     Layer.succeed(DeploymentService, service);
+
+  static readonly layerNoDeps: Layer.Layer<
+    DeploymentService,
+    never,
+    CdkToolkit | SsmSecrets
+  > = Layer.effect(
+    DeploymentService,
+    Effect.gen(function* () {
+      return yield* makeDeploymentService();
+    }),
+  );
+
+  static readonly layer: Layer.Layer<DeploymentService> = this.layerNoDeps.pipe(
+    Layer.provide(Layer.mergeAll(CdkToolkit.layer, SsmSecrets.layer)),
+  );
+
+  static readonly layerWithOptions = (
+    options: DeploymentServiceOptions = {},
+  ): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> =>
+    Layer.effect(DeploymentService, makeDeploymentService(options));
 }
 
 export interface DeploymentServiceOptions {
@@ -320,258 +340,233 @@ const describeDeletionFailure = (error: unknown): DeploymentErrorPayload => {
     : { message, kind: failure.kind };
 };
 
-export const makeDeploymentServiceLive = (
-  options: DeploymentServiceOptions = {},
-): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> => {
+const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
   const now = options.now ?? (() => new Date().toISOString());
   const makeId = options.makeId ?? (() => crypto.randomUUID());
 
-  return Layer.effect(
-    DeploymentService,
-    Effect.gen(function* () {
-      const toolkit = yield* CdkToolkit;
-      const ssm = yield* SsmSecrets;
-      const scope = yield* Effect.scope;
-      const stateRef = yield* Ref.make<RegistryState>({
-        records: new Map(),
-        active: null,
-        nextOrder: 0,
+  return Effect.gen(function* () {
+    const toolkit = yield* CdkToolkit;
+    const ssm = yield* SsmSecrets;
+    const scope = yield* Effect.scope;
+    const stateRef = yield* Ref.make<RegistryState>({
+      records: new Map(),
+      active: null,
+      nextOrder: 0,
+    });
+
+    const updateRecord = (
+      id: string,
+      update: (record: DeploymentRecord) => DeploymentRecord,
+    ): Effect.Effect<void> =>
+      Ref.update(stateRef, (state) => {
+        const record = state.records.get(id);
+        if (record === undefined) {
+          return state;
+        }
+        const next = update(record);
+        return next === record ? state : replaceRecord(state, next);
       });
 
-      const updateRecord = (
-        id: string,
-        update: (record: DeploymentRecord) => DeploymentRecord,
-      ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined) {
-            return state;
-          }
-          const next = update(record);
-          return next === record ? state : replaceRecord(state, next);
-        });
+    const updatePhase = (
+      id: string,
+      phase: DeploymentPhase,
+    ): Effect.Effect<void> =>
+      updateRecord(id, (record) => {
+        if (isTerminal(record.status) || record.phase === phase) {
+          return record;
+        }
+        return appendEventToRecord(
+          { ...record, phase },
+          "info",
+          "Phase: " + phase,
+          now(),
+        );
+      });
 
-      const updatePhase = (
-        id: string,
-        phase: DeploymentPhase,
-      ): Effect.Effect<void> =>
-        updateRecord(id, (record) => {
-          if (isTerminal(record.status) || record.phase === phase) {
+    const addEvent = (
+      id: string,
+      level: DeploymentEventLevel,
+      message: string,
+    ): Effect.Effect<void> =>
+      updateRecord(id, (record) => {
+        if (isTerminal(record.status)) {
+          return record;
+        }
+        return appendEventToRecord(record, level, message, now());
+      });
+
+    const finishRecord = (
+      id: string,
+      update: (record: DeploymentRecord) => DeploymentRecord,
+    ): Effect.Effect<void> =>
+      Ref.update(stateRef, (state) => {
+        const record = state.records.get(id);
+        if (record === undefined || isTerminal(record.status)) {
+          return state;
+        }
+        const nextRecord = update(record);
+        return pruneState(
+          releaseActive(replaceRecord(state, nextRecord), {
+            kind: "deployment",
+            id,
+          }),
+        );
+      });
+
+    const finishSuccess = (
+      id: string,
+      outputs: DeploymentOutputs,
+      reveal: RevealResolution,
+    ): Effect.Effect<void> =>
+      finishRecord(id, (record) => {
+        const staged: DeploymentRecord = {
+          ...record,
+          status: "succeeded",
+          outputs,
+          finishedAt: now(),
+          revealSlot: reveal.slot,
+        };
+        const succeeded = appendEventToRecord(
+          staged,
+          "info",
+          "Deployment succeeded",
+          now(),
+        );
+        return appendEventToRecord(
+          succeeded,
+          reveal.eventLevel,
+          reveal.eventMessage,
+          now(),
+        );
+      });
+
+    const finishFailure = (
+      id: string,
+      failure: {
+        readonly message: string;
+        readonly kind?: DeploymentErrorKind;
+      },
+    ): Effect.Effect<void> => {
+      const message = redactLogText(failure.message);
+      return finishRecord(id, (record) => {
+        const failed: DeploymentRecord = {
+          ...record,
+          status: "failed",
+          error:
+            failure.kind === undefined
+              ? { message }
+              : { message, kind: failure.kind },
+          finishedAt: now(),
+          revealSlot: InitialRevealSlot,
+        };
+        return appendEventToRecord(failed, "error", message, now());
+      });
+    };
+
+    const resolveRevealAfterSuccess = (
+      precheck: ReturnType<typeof precheckReveal>,
+      secretsInput: SecretsParameterInput,
+    ): Effect.Effect<RevealResolution> =>
+      Effect.gen(function* () {
+        if (precheck.kind === "resolved") {
+          return precheck.resolution;
+        }
+        const result = yield* ssm.getSecretsParameter({
+          ...secretsInput,
+          withDecryption: true,
+        });
+        return resolveRevealAfterRead(result);
+      });
+
+    const runDeployment = (
+      deploymentIdentity: DeploymentIdentity,
+      validated: ValidatedDeploymentInput,
+    ): Effect.Effect<void> => {
+      const id = deploymentIdentity.id;
+      return Effect.gen(function* () {
+        yield* updateRecord(id, (record) => {
+          if (record.status !== "queued") {
             return record;
           }
-          return appendEventToRecord(
-            { ...record, phase },
-            "info",
-            "Phase: " + phase,
-            now(),
-          );
-        });
-
-      const addEvent = (
-        id: string,
-        level: DeploymentEventLevel,
-        message: string,
-      ): Effect.Effect<void> =>
-        updateRecord(id, (record) => {
-          if (isTerminal(record.status)) {
-            return record;
-          }
-          return appendEventToRecord(record, level, message, now());
-        });
-
-      const finishRecord = (
-        id: string,
-        update: (record: DeploymentRecord) => DeploymentRecord,
-      ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined || isTerminal(record.status)) {
-            return state;
-          }
-          const nextRecord = update(record);
-          return pruneState(
-            releaseActive(replaceRecord(state, nextRecord), {
-              kind: "deployment",
-              id,
-            }),
-          );
-        });
-
-      const finishSuccess = (
-        id: string,
-        outputs: DeploymentOutputs,
-        reveal: RevealResolution,
-      ): Effect.Effect<void> =>
-        finishRecord(id, (record) => {
-          const staged: DeploymentRecord = {
+          const running: DeploymentRecord = {
             ...record,
-            status: "succeeded",
-            outputs,
-            finishedAt: now(),
-            revealSlot: reveal.slot,
+            status: "running",
+            startedAt: now(),
           };
-          const succeeded = appendEventToRecord(
-            staged,
-            "info",
-            "Deployment succeeded",
-            now(),
-          );
           return appendEventToRecord(
-            succeeded,
-            reveal.eventLevel,
-            reveal.eventMessage,
+            running,
+            "info",
+            "Deployment started",
             now(),
           );
         });
 
-      const finishFailure = (
-        id: string,
-        failure: {
-          readonly message: string;
-          readonly kind?: DeploymentErrorKind;
-        },
-      ): Effect.Effect<void> => {
-        const message = redactLogText(failure.message);
-        return finishRecord(id, (record) => {
-          const failed: DeploymentRecord = {
-            ...record,
-            status: "failed",
-            error:
-              failure.kind === undefined
-                ? { message }
-                : { message, kind: failure.kind },
-            finishedAt: now(),
-            revealSlot: InitialRevealSlot,
-          };
-          return appendEventToRecord(failed, "error", message, now());
+        const secretsInput: SecretsParameterInput = {
+          region: validated.region,
+          profile: validated.profile,
+          name: validated.config.secretsParameterName,
+        };
+        const precheckResult = yield* ssm.getSecretsParameter({
+          ...secretsInput,
+          withDecryption: false,
         });
-      };
+        const precheck = precheckReveal(precheckResult);
 
-      const resolveRevealAfterSuccess = (
-        precheck: ReturnType<typeof precheckReveal>,
-        secretsInput: SecretsParameterInput,
-      ): Effect.Effect<RevealResolution> =>
-        Effect.gen(function* () {
-          if (precheck.kind === "resolved") {
-            return precheck.resolution;
-          }
-          const result = yield* ssm.getSecretsParameter({
-            ...secretsInput,
-            withDecryption: true,
-          });
-          return resolveRevealAfterRead(result);
-        });
-
-      const runDeployment = (
-        deploymentIdentity: DeploymentIdentity,
-        validated: ValidatedDeploymentInput,
-      ): Effect.Effect<void> => {
-        const id = deploymentIdentity.id;
-        return Effect.gen(function* () {
-          yield* updateRecord(id, (record) => {
-            if (record.status !== "queued") {
-              return record;
-            }
-            const running: DeploymentRecord = {
-              ...record,
-              status: "running",
-              startedAt: now(),
-            };
-            return appendEventToRecord(
-              running,
-              "info",
-              "Deployment started",
-              now(),
-            );
-          });
-
-          const secretsInput: SecretsParameterInput = {
+        const exit = yield* Effect.exit(
+          toolkit.deploy({
+            identity: deploymentIdentity,
+            account: validated.account,
             region: validated.region,
             profile: validated.profile,
-            name: validated.config.secretsParameterName,
-          };
-          const precheckResult = yield* ssm.getSecretsParameter({
-            ...secretsInput,
-            withDecryption: false,
-          });
-          const precheck = precheckReveal(precheckResult);
+            config: validated.config,
+            context: validated.context,
+            onPhase: (phase) => updatePhase(id, phase),
+            onEvent: (level, message) => addEvent(id, level, message),
+          }),
+        );
 
-          const exit = yield* Effect.exit(
-            toolkit.deploy({
-              identity: deploymentIdentity,
-              account: validated.account,
-              region: validated.region,
-              profile: validated.profile,
-              config: validated.config,
-              context: validated.context,
-              onPhase: (phase) => updatePhase(id, phase),
-              onEvent: (level, message) => addEvent(id, level, message),
-            }),
+        if (Exit.isSuccess(exit)) {
+          const reveal = yield* resolveRevealAfterSuccess(
+            precheck,
+            secretsInput,
           );
+          yield* finishSuccess(id, exit.value, reveal);
+          return;
+        }
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          return;
+        }
+        yield* finishFailure(id, describeFailure(Cause.squash(exit.cause)));
+      });
+    };
 
-          if (Exit.isSuccess(exit)) {
-            const reveal = yield* resolveRevealAfterSuccess(
-              precheck,
-              secretsInput,
-            );
-            yield* finishSuccess(id, exit.value, reveal);
-            return;
-          }
-          if (Cause.hasInterruptsOnly(exit.cause)) {
-            return;
-          }
-          yield* finishFailure(id, describeFailure(Cause.squash(exit.cause)));
-        });
-      };
-
-      const finishDeletion = (
-        id: string,
-        outcome:
-          | { readonly ok: true }
-          | {
-              readonly ok: false;
-              readonly error: DeploymentErrorPayload;
-            },
-      ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined || record.deletion.state !== "deleting") {
-            return state;
-          }
-          const finishedAt = now();
-          if (outcome.ok) {
-            const nextRecord = appendEventToRecord(
-              {
-                ...record,
-                deletion: {
-                  state: "deleted",
-                  startedAt: record.deletion.startedAt,
-                  finishedAt,
-                },
-              },
-              "info",
-              "Deletion completed",
-              now(),
-            );
-            return pruneState(
-              releaseActive(replaceRecord(state, nextRecord), {
-                kind: "deletion",
-                id,
-              }),
-            );
-          }
+    const finishDeletion = (
+      id: string,
+      outcome:
+        | { readonly ok: true }
+        | {
+            readonly ok: false;
+            readonly error: DeploymentErrorPayload;
+          },
+    ): Effect.Effect<void> =>
+      Ref.update(stateRef, (state) => {
+        const record = state.records.get(id);
+        if (record === undefined || record.deletion.state !== "deleting") {
+          return state;
+        }
+        const finishedAt = now();
+        if (outcome.ok) {
           const nextRecord = appendEventToRecord(
             {
               ...record,
               deletion: {
-                state: "failed",
+                state: "deleted",
                 startedAt: record.deletion.startedAt,
                 finishedAt,
-                error: outcome.error,
               },
             },
-            "error",
-            "Deletion failed: " + outcome.error.message,
+            "info",
+            "Deletion completed",
             now(),
           );
           return pruneState(
@@ -580,296 +575,307 @@ export const makeDeploymentServiceLive = (
               id,
             }),
           );
-        });
-
-      const runDeletion = (
-        id: string,
-        deploymentIdentity: DeploymentIdentity,
-        target: DeploymentTarget,
-      ): Effect.Effect<void> => {
-        const exit = Effect.exit(
-          toolkit.delete({
-            identity: deploymentIdentity,
-            region: target.region,
-            profile: target.profile,
-          }),
-        );
-        return exit.pipe(
-          Effect.flatMap((result) => {
-            if (Exit.isSuccess(result)) {
-              return finishDeletion(id, { ok: true });
-            }
-            if (Cause.hasInterruptsOnly(result.cause)) {
-              return Effect.void;
-            }
-            return finishDeletion(id, {
-              ok: false,
-              error: describeDeletionFailure(Cause.squash(result.cause)),
-            });
-          }),
-        );
-      };
-
-      const create = Effect.fn("DeploymentService.create")(function* (
-        request: DeploymentRequest,
-        awsIdentity: AwsIdentity,
-      ) {
-        const deploymentIdentity = createDeploymentIdentity(makeId());
-        const validation = validateDeploymentRequest(
-          request,
-          awsIdentity,
-          deploymentIdentity,
-        );
-        if (Result.isFailure(validation)) {
-          return yield* Effect.fail(
-            new DeploymentInvalidRequest({
-              message: validation.failure,
-            }),
-          );
         }
-        const validated = validation.success;
-        const createdAt = now();
-        const initialRecord: DeploymentRecord = {
-          identity: deploymentIdentity,
-          target: {
-            region: validated.region,
-            profile: validated.profile,
+        const nextRecord = appendEventToRecord(
+          {
+            ...record,
+            deletion: {
+              state: "failed",
+              startedAt: record.deletion.startedAt,
+              finishedAt,
+              error: outcome.error,
+            },
           },
-          status: "queued",
-          phase: "queued",
-          createdAt,
-          startedAt: null,
-          finishedAt: null,
-          events: [],
-          lastSeq: 0,
-          truncated: false,
-          order: 0,
-          deletion: NoDeletion,
-          revealSlot: InitialRevealSlot,
-        };
-        const record = appendEventToRecord(
-          initialRecord,
-          "info",
-          "Deployment queued",
+          "error",
+          "Deletion failed: " + outcome.error.message,
           now(),
         );
-
-        const conflict = yield* Ref.modify(
-          stateRef,
-          (state): readonly [CreateDecision, RegistryState] => {
-            if (state.active !== null) {
-              return [
-                conflictDecision(
-                  state.active.kind === "deployment"
-                    ? "A deployment is already queued or running."
-                    : "A deployment is being deleted.",
-                  "active_operation",
-                ),
-                state,
-              ];
-            }
-            const order = state.nextOrder;
-            const records = new Map(state.records);
-            records.set(deploymentIdentity.id, { ...record, order });
-            return [
-              undefined,
-              {
-                records,
-                active: { kind: "deployment", id: deploymentIdentity.id },
-                nextOrder: order + 1,
-              },
-            ];
-          },
+        return pruneState(
+          releaseActive(replaceRecord(state, nextRecord), {
+            kind: "deletion",
+            id,
+          }),
         );
-        if (conflict !== undefined) {
-          return yield* Effect.fail(
-            new DeploymentConflict({
-              message: conflict.message,
-              kind: conflict.conflictKind,
-            }),
-          );
-        }
-
-        yield* Effect.forkIn(
-          runDeployment(deploymentIdentity, validated),
-          scope,
-        );
-        return { id: deploymentIdentity.id };
       });
 
-      const list = Effect.fn("DeploymentService.list")(function* () {
-        const state = yield* Ref.get(stateRef);
-        return [...state.records.values()]
-          .filter((record) => record.deletion.state !== "deleted")
-          .sort((left, right) => right.order - left.order)
-          .map(baseRecordView);
-      });
-
-      const get = Effect.fn("DeploymentService.get")(function* (
-        id: string,
-        options: DeploymentGetOptions = {},
-      ) {
-        const afterSeq = options.afterSeq;
-        const state = yield* Ref.get(stateRef);
-        const record = state.records.get(id);
-        if (record === undefined) {
-          return yield* Effect.fail(notFound(id));
-        }
-        return snapshotOf(record, afterSeq ?? 0);
-      });
-
-      const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
-        id: string,
-      ) {
-        const decision = yield* Ref.modify(
-          stateRef,
-          (state): readonly [DeleteDecision, RegistryState] => {
-            const record = state.records.get(id);
-            if (record === undefined) {
-              return [{ outcome: "missing" }, state];
-            }
-            if (!isTerminal(record.status)) {
-              return [
-                conflictDecision(
-                  "Only succeeded or failed deployments can be deleted.",
-                  "deployment_not_deletable",
-                ),
-                state,
-              ];
-            }
-            if (record.deletion.state === "deleting") {
-              return [
-                conflictDecision(
-                  "Deletion is already in progress.",
-                  "deletion_in_progress",
-                ),
-                state,
-              ];
-            }
-            if (record.deletion.state === "deleted") {
-              return [
-                conflictDecision(
-                  "Deployment was already deleted.",
-                  "already_deleted",
-                ),
-                state,
-              ];
-            }
-            if (state.active !== null) {
-              return [
-                conflictDecision(
-                  "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
-                  "active_operation",
-                ),
-                state,
-              ];
-            }
-            const startedAt = now();
-            const nextRecord = appendEventToRecord(
-              {
-                ...record,
-                deletion: {
-                  state: "deleting",
-                  startedAt,
-                  finishedAt: null,
-                },
-              },
-              "info",
-              "Deletion started",
-              now(),
-            );
-            return [
-              {
-                outcome: "started",
-                identity: record.identity,
-                target: record.target,
-              },
-              {
-                ...replaceRecord(state, nextRecord),
-                active: { kind: "deletion", id },
-              },
-            ];
-          },
-        );
-        switch (decision.outcome) {
-          case "missing":
-            return yield* Effect.fail(notFound(id));
-          case "conflict":
-            return yield* Effect.fail(
-              new DeploymentConflict({
-                message: decision.message,
-                kind: decision.conflictKind,
-              }),
-            );
-          case "started": {
-            const state = yield* Ref.get(stateRef);
-            const record = state.records.get(id);
-            if (record === undefined) {
-              return yield* Effect.fail(notFound(id));
-            }
-            const snapshot = snapshotOf(record);
-            yield* Effect.forkIn(
-              runDeletion(id, decision.identity, decision.target),
-              scope,
-            );
-            return snapshot;
+    const runDeletion = (
+      id: string,
+      deploymentIdentity: DeploymentIdentity,
+      target: DeploymentTarget,
+    ): Effect.Effect<void> => {
+      const exit = Effect.exit(
+        toolkit.delete({
+          identity: deploymentIdentity,
+          region: target.region,
+          profile: target.profile,
+        }),
+      );
+      return exit.pipe(
+        Effect.flatMap((result) => {
+          if (Exit.isSuccess(result)) {
+            return finishDeletion(id, { ok: true });
           }
-        }
-      });
-
-      const revealPassword = Effect.fn("DeploymentService.revealPassword")(
-        function* (id: string) {
-          const outcome = yield* Ref.modify(
-            stateRef,
-            (
-              state,
-            ): readonly [
-              (
-                | ReturnType<typeof consumeRevealSlot>["outcome"]
-                | { readonly kind: "missing" }
-              ),
-              RegistryState,
-            ] => {
-              const record = state.records.get(id);
-              if (record === undefined) {
-                return [{ kind: "missing" }, state];
-              }
-              const consumed = consumeRevealSlot(record.revealSlot);
-              if (consumed.nextSlot === record.revealSlot) {
-                return [consumed.outcome, state];
-              }
-              return [
-                consumed.outcome,
-                replaceRecord(state, {
-                  ...record,
-                  revealSlot: consumed.nextSlot,
-                }),
-              ];
-            },
-          );
-          switch (outcome.kind) {
-            case "missing":
-              return yield* Effect.fail(notFound(id));
-            case "revealed":
-              return { password: outcome.password };
-            case "unavailable":
-              return yield* Effect.fail(
-                new RevealUnavailable({
-                  message: revealUnavailableMessage(outcome.reason),
-                  reason: outcome.reason,
-                }),
-              );
+          if (Cause.hasInterruptsOnly(result.cause)) {
+            return Effect.void;
           }
+          return finishDeletion(id, {
+            ok: false,
+            error: describeDeletionFailure(Cause.squash(result.cause)),
+          });
+        }),
+      );
+    };
+
+    const create = Effect.fn("DeploymentService.create")(function* (
+      request: DeploymentRequest,
+      awsIdentity: AwsIdentity,
+    ) {
+      const deploymentIdentity = createDeploymentIdentity(makeId());
+      const validation = validateDeploymentRequest(
+        request,
+        awsIdentity,
+        deploymentIdentity,
+      );
+      if (Result.isFailure(validation)) {
+        return yield* Effect.fail(
+          new DeploymentInvalidRequest({
+            message: validation.failure,
+          }),
+        );
+      }
+      const validated = validation.success;
+      const createdAt = now();
+      const initialRecord: DeploymentRecord = {
+        identity: deploymentIdentity,
+        target: {
+          region: validated.region,
+          profile: validated.profile,
         },
+        status: "queued",
+        phase: "queued",
+        createdAt,
+        startedAt: null,
+        finishedAt: null,
+        events: [],
+        lastSeq: 0,
+        truncated: false,
+        order: 0,
+        deletion: NoDeletion,
+        revealSlot: InitialRevealSlot,
+      };
+      const record = appendEventToRecord(
+        initialRecord,
+        "info",
+        "Deployment queued",
+        now(),
       );
 
-      return { create, delete: deleteDeployment, get, list, revealPassword };
-    }),
-  );
-};
+      const conflict = yield* Ref.modify(
+        stateRef,
+        (state): readonly [CreateDecision, RegistryState] => {
+          if (state.active !== null) {
+            return [
+              conflictDecision(
+                state.active.kind === "deployment"
+                  ? "A deployment is already queued or running."
+                  : "A deployment is being deleted.",
+                "active_operation",
+              ),
+              state,
+            ];
+          }
+          const order = state.nextOrder;
+          const records = new Map(state.records);
+          records.set(deploymentIdentity.id, { ...record, order });
+          return [
+            undefined,
+            {
+              records,
+              active: { kind: "deployment", id: deploymentIdentity.id },
+              nextOrder: order + 1,
+            },
+          ];
+        },
+      );
+      if (conflict !== undefined) {
+        return yield* Effect.fail(
+          new DeploymentConflict({
+            message: conflict.message,
+            kind: conflict.conflictKind,
+          }),
+        );
+      }
 
-export const DeploymentServiceLive: Layer.Layer<
-  DeploymentService,
-  never,
-  CdkToolkit | SsmSecrets
-> = makeDeploymentServiceLive();
+      yield* Effect.forkIn(runDeployment(deploymentIdentity, validated), scope);
+      return { id: deploymentIdentity.id };
+    });
+
+    const list = Effect.fn("DeploymentService.list")(function* () {
+      const state = yield* Ref.get(stateRef);
+      return [...state.records.values()]
+        .filter((record) => record.deletion.state !== "deleted")
+        .sort((left, right) => right.order - left.order)
+        .map(baseRecordView);
+    });
+
+    const get = Effect.fn("DeploymentService.get")(function* (
+      id: string,
+      options: DeploymentGetOptions = {},
+    ) {
+      const afterSeq = options.afterSeq;
+      const state = yield* Ref.get(stateRef);
+      const record = state.records.get(id);
+      if (record === undefined) {
+        return yield* Effect.fail(notFound(id));
+      }
+      return snapshotOf(record, afterSeq ?? 0);
+    });
+
+    const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
+      id: string,
+    ) {
+      const decision = yield* Ref.modify(
+        stateRef,
+        (state): readonly [DeleteDecision, RegistryState] => {
+          const record = state.records.get(id);
+          if (record === undefined) {
+            return [{ outcome: "missing" }, state];
+          }
+          if (!isTerminal(record.status)) {
+            return [
+              conflictDecision(
+                "Only succeeded or failed deployments can be deleted.",
+                "deployment_not_deletable",
+              ),
+              state,
+            ];
+          }
+          if (record.deletion.state === "deleting") {
+            return [
+              conflictDecision(
+                "Deletion is already in progress.",
+                "deletion_in_progress",
+              ),
+              state,
+            ];
+          }
+          if (record.deletion.state === "deleted") {
+            return [
+              conflictDecision(
+                "Deployment was already deleted.",
+                "already_deleted",
+              ),
+              state,
+            ];
+          }
+          if (state.active !== null) {
+            return [
+              conflictDecision(
+                "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
+                "active_operation",
+              ),
+              state,
+            ];
+          }
+          const startedAt = now();
+          const nextRecord = appendEventToRecord(
+            {
+              ...record,
+              deletion: {
+                state: "deleting",
+                startedAt,
+                finishedAt: null,
+              },
+            },
+            "info",
+            "Deletion started",
+            now(),
+          );
+          return [
+            {
+              outcome: "started",
+              identity: record.identity,
+              target: record.target,
+            },
+            {
+              ...replaceRecord(state, nextRecord),
+              active: { kind: "deletion", id },
+            },
+          ];
+        },
+      );
+      switch (decision.outcome) {
+        case "missing":
+          return yield* Effect.fail(notFound(id));
+        case "conflict":
+          return yield* Effect.fail(
+            new DeploymentConflict({
+              message: decision.message,
+              kind: decision.conflictKind,
+            }),
+          );
+        case "started": {
+          const state = yield* Ref.get(stateRef);
+          const record = state.records.get(id);
+          if (record === undefined) {
+            return yield* Effect.fail(notFound(id));
+          }
+          const snapshot = snapshotOf(record);
+          yield* Effect.forkIn(
+            runDeletion(id, decision.identity, decision.target),
+            scope,
+          );
+          return snapshot;
+        }
+      }
+    });
+
+    const revealPassword = Effect.fn("DeploymentService.revealPassword")(
+      function* (id: string) {
+        const outcome = yield* Ref.modify(
+          stateRef,
+          (
+            state,
+          ): readonly [
+            (
+              | ReturnType<typeof consumeRevealSlot>["outcome"]
+              | { readonly kind: "missing" }
+            ),
+            RegistryState,
+          ] => {
+            const record = state.records.get(id);
+            if (record === undefined) {
+              return [{ kind: "missing" }, state];
+            }
+            const consumed = consumeRevealSlot(record.revealSlot);
+            if (consumed.nextSlot === record.revealSlot) {
+              return [consumed.outcome, state];
+            }
+            return [
+              consumed.outcome,
+              replaceRecord(state, {
+                ...record,
+                revealSlot: consumed.nextSlot,
+              }),
+            ];
+          },
+        );
+        switch (outcome.kind) {
+          case "missing":
+            return yield* Effect.fail(notFound(id));
+          case "revealed":
+            return { password: outcome.password };
+          case "unavailable":
+            return yield* Effect.fail(
+              new RevealUnavailable({
+                message: revealUnavailableMessage(outcome.reason),
+                reason: outcome.reason,
+              }),
+            );
+        }
+      },
+    );
+
+    return { create, delete: deleteDeployment, get, list, revealPassword };
+  });
+};

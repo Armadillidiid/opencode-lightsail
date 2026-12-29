@@ -12,7 +12,6 @@ import {
 } from "../../src/deployments/cdk-toolkit.ts";
 import {
   DeploymentService,
-  makeDeploymentServiceLive,
   type DeploymentServiceOptions,
   type DeploymentServiceService,
 } from "../../src/deployments/service.ts";
@@ -96,7 +95,7 @@ export const withService = <A, E>(
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        makeDeploymentServiceLive(options).pipe(
+        DeploymentService.layerWithOptions(options).pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),

@@ -3,7 +3,6 @@ export * from "./connector/failure.ts";
 export {
   ConnectorHttp,
   DefaultConnectorTimeout,
-  layerConnectorHttp,
   type ConnectorHttpOptions,
   type ConnectorHttpShape,
 } from "./connector/http.ts";

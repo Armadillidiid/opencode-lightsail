@@ -11,7 +11,6 @@ import {
   ConnectorStorageKey,
   connectorBaseUrl,
   layerConnectorConnection,
-  layerConnectorHttp,
   layerConnectorStorage,
   makeConnectorStorage,
   parseConnectorFragment,
@@ -306,7 +305,7 @@ it.effect(
         return yield* http.describe();
       }).pipe(
         Effect.provide(
-          layerConnectorHttp({
+          ConnectorHttp.layer({
             baseUrl: connectorBaseUrl(credentials.port),
             token: credentials.token,
             fetch: fetchImpl,

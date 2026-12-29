@@ -21,7 +21,6 @@ import {
 } from "../src/deployments/cdk-toolkit.ts";
 import {
   DeploymentService,
-  makeDeploymentServiceLive,
   type DeploymentServiceService,
 } from "../src/deployments/service.ts";
 import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
@@ -45,7 +44,7 @@ const makeServiceLayer = (
   adapter: TestCdkToolkitAdapter,
   ssm: SsmSecretsAdapter = existingSecrets,
 ) =>
-  makeDeploymentServiceLive().pipe(
+  DeploymentService.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),

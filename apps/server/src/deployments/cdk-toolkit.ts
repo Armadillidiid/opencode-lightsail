@@ -89,7 +89,11 @@ export interface CdkToolkitAdapter {
 export class CdkToolkit extends Context.Service<
   CdkToolkit,
   CdkToolkitAdapter
->()("opencode-bazook/server/CdkToolkit") {}
+>()("opencode-bazook/server/CdkToolkit") {
+  static readonly layer: Layer.Layer<CdkToolkit> = Layer.sync(CdkToolkit, () =>
+    createCdkToolkitAdapter(),
+  );
+}
 
 export interface ToolkitClient {
   bootstrap(
@@ -326,8 +330,3 @@ export const createCdkToolkitAdapter = (
     }),
   };
 };
-
-export const CdkToolkitLive: Layer.Layer<CdkToolkit> = Layer.sync(
-  CdkToolkit,
-  () => createCdkToolkitAdapter(),
-);

@@ -56,7 +56,12 @@ export interface ConnectorHttpShape {
 export class ConnectorHttp extends Context.Service<
   ConnectorHttp,
   ConnectorHttpShape
->()("opencode-bazook/client-runtime/ConnectorHttp") {}
+>()("opencode-bazook/client-runtime/ConnectorHttp") {
+  static readonly layer = (
+    options: ConnectorHttpOptions,
+  ): Layer.Layer<ConnectorHttp> =>
+    Layer.effect(ConnectorHttp, makeConnectorHttp(options));
+}
 
 export interface ConnectorHttpOptions {
   readonly baseUrl: string | URL;
@@ -197,11 +202,6 @@ export const makeConnectorHttp = (
       };
     },
   );
-
-export const layerConnectorHttp = (
-  options: ConnectorHttpOptions,
-): Layer.Layer<ConnectorHttp> =>
-  Layer.effect(ConnectorHttp, makeConnectorHttp(options));
 
 const timeoutMillis = (options: {
   readonly timeout?: Duration.Input;

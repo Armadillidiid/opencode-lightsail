@@ -12,10 +12,7 @@ import {
   type CdkToolkitDeleteInput,
   type CdkToolkitDeploymentInput,
 } from "../src/deployments/cdk-toolkit.ts";
-import {
-  DeploymentService,
-  DeploymentServiceLive,
-} from "../src/deployments/service.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { SsmSecrets } from "../src/deployments/ssm.ts";
 import {
   TEST_DEPLOYMENT_ID,
@@ -203,11 +200,11 @@ describe("DeploymentService", () => {
     ),
   );
 
-  it("requires CdkToolkit in the production layer type", () => {
-    // @ts-expect-error DeploymentServiceLive requires a CdkToolkit layer
+  it("keeps CdkToolkit and SsmSecrets visible in the production layer type", () => {
+    // @ts-expect-error DeploymentService.layerNoDeps requires CdkToolkit and SsmSecrets layers
     const missing: Layer.Layer<DeploymentService, never, never> =
-      DeploymentServiceLive;
-    assert.strictEqual(missing, DeploymentServiceLive);
+      DeploymentService.layerNoDeps;
+    assert.strictEqual(missing, DeploymentService.layerNoDeps);
   });
 
   it.live(
@@ -468,7 +465,7 @@ describe("DeploymentService", () => {
             Effect.die(new Error("CdkToolkit.delete is not used in this test")),
         };
         const context = yield* Layer.build(
-          DeploymentServiceLive.pipe(
+          DeploymentService.layerNoDeps.pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.succeed(CdkToolkit, adapter),

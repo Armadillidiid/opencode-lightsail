@@ -2,6 +2,7 @@ import { Effect, Layer, Option } from "effect";
 import {
   ConnectorForbidden,
   type ConnectorForbiddenReason,
+  ConnectorInvalidRequest,
 } from "@opencode-bazook/contracts";
 import {
   Headers,
@@ -50,6 +51,92 @@ const forbidden = (
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
   HttpServerRespondable.toResponse(new ConnectorForbidden({ message, reason }));
 
+const invalidRequest = (
+  kind: string,
+  message: string,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+  HttpServerResponse.schemaJson(ConnectorInvalidRequest)(
+    new ConnectorInvalidRequest({ kind, message }),
+    { status: 400 },
+  ).pipe(Effect.orDie);
+
+const rawRequestTarget = (
+  request: HttpServerRequest.HttpServerRequest,
+): string => {
+  if (request.source instanceof globalThis.Request) {
+    return request.url;
+  }
+  if ("url" in request.source && typeof request.source.url === "string") {
+    return request.source.url;
+  }
+  return request.url;
+};
+
+const forbiddenDecodedCharacters = /[\\/;#?]/;
+
+const hasControlCharacter = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const malformedPathSegment = (segment: string): boolean => {
+  let decoded = segment;
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      forbiddenDecodedCharacters.test(decoded) ||
+      hasControlCharacter(decoded)
+    ) {
+      return true;
+    }
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return true;
+    }
+    if (next === decoded) {
+      return false;
+    }
+    decoded = next;
+  }
+  return true;
+};
+
+export const isMalformedRawRequestTarget = (rawTarget: string): boolean => {
+  if (!rawTarget.startsWith("/") || rawTarget.startsWith("//")) {
+    return true;
+  }
+  if (/[#\\;]/.test(rawTarget)) {
+    return true;
+  }
+  const queryIndex = rawTarget.indexOf("?");
+  const rawPath =
+    queryIndex === -1 ? rawTarget : rawTarget.slice(0, queryIndex);
+  if (rawPath.includes("//")) {
+    return true;
+  }
+  return rawPath.split("/").some(malformedPathSegment);
+};
+
+const crossSiteOrSameSite = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean => {
+  const site = header(request, "sec-fetch-site")?.trim().toLowerCase();
+  return site === "cross-site" || site === "same-site";
+};
+
+const navigationRequest = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean =>
+  header(request, "sec-fetch-mode")?.trim().toLowerCase() === "navigate";
+
 const header = (
   request: HttpServerRequest.HttpServerRequest,
   name: string,
@@ -95,6 +182,20 @@ export const createSecurityMiddleware =
       const origin = header(request, "origin");
       if (origin !== undefined && !allowedOrigins.has(origin)) {
         return yield* forbidden("origin_not_allowed", "Origin not allowed");
+      }
+
+      if (isMalformedRawRequestTarget(rawRequestTarget(request))) {
+        return yield* invalidRequest(
+          "malformed_target",
+          "Malformed request target",
+        );
+      }
+
+      if (crossSiteOrSameSite(request) && navigationRequest(request)) {
+        return yield* forbidden(
+          "request_site_not_allowed",
+          "Request site not allowed",
+        );
       }
 
       if (origin === undefined) {

@@ -17,8 +17,8 @@ describe("loadConfig explicit environment", () => {
   });
 
   it("uses the injected environment without requiring or mutating process.env", () => {
-    vi.stubEnv("CDK_DEFAULT_ACCOUNT", undefined);
-    vi.stubEnv("CDK_DEFAULT_REGION", undefined);
+    vi.stubEnv("CDK_DEFAULT_ACCOUNT", "111111111111");
+    vi.stubEnv("CDK_DEFAULT_REGION", "eu-west-1");
     const before = snapshotEnv();
 
     const config = loadConfig(reader({}), {

@@ -1,12 +1,7 @@
 import { Cause, Context, Effect, Exit, Layer, Ref, Result } from "effect";
 import {
-  ConnectorConflict,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-  ConnectorPasswordRevealUnavailable,
   DeploymentErrorKind,
   type AwsIdentity,
-  type ConnectorConflictKind,
   type DeploymentCreated,
   type DeploymentDeletion,
   type DeploymentError as DeploymentErrorPayload,
@@ -22,6 +17,13 @@ import {
 } from "@opencode-bazook/contracts";
 import { redactLogText } from "../redaction.ts";
 import { CdkToolkit, CdkToolkitError } from "./cdk-toolkit.ts";
+import {
+  DeploymentConflict,
+  DeploymentInvalidRequest,
+  DeploymentNotFound,
+  RevealUnavailable,
+  type DeploymentConflictKind,
+} from "./errors.ts";
 import { SsmSecrets, type SecretsParameterInput } from "./ssm.ts";
 import {
   MaxDeploymentEvents,
@@ -94,7 +96,7 @@ interface RegistryState {
 interface ConflictDecision {
   readonly outcome: "conflict";
   readonly message: string;
-  readonly conflictKind: ConnectorConflictKind;
+  readonly conflictKind: DeploymentConflictKind;
 }
 
 type CreateDecision = ConflictDecision | undefined;
@@ -110,17 +112,17 @@ type DeleteDecision =
 
 const conflictDecision = (
   message: string,
-  conflictKind: ConnectorConflictKind,
+  conflictKind: DeploymentConflictKind,
 ): ConflictDecision => ({
   outcome: "conflict",
   message,
   conflictKind,
 });
 
-const notFound = (id: string): ConnectorNotFound =>
-  new ConnectorNotFound({
+const notFound = (id: string): DeploymentNotFound =>
+  new DeploymentNotFound({
     message: 'Deployment "' + id + '" was not found',
-    kind: "deployment",
+    deploymentId: id,
   });
 
 export interface DeploymentGetOptions {
@@ -133,21 +135,24 @@ export interface DeploymentServiceService {
     identity: AwsIdentity,
   ) => Effect.Effect<
     DeploymentCreated,
-    ConnectorInvalidRequest | ConnectorConflict
+    DeploymentInvalidRequest | DeploymentConflict
   >;
   readonly list: () => Effect.Effect<Array<DeploymentSummary>>;
   readonly get: (
     id: string,
     options?: DeploymentGetOptions,
-  ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound>;
+  ) => Effect.Effect<DeploymentSnapshot, DeploymentNotFound>;
   readonly delete: (
     id: string,
-  ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound | ConnectorConflict>;
+  ) => Effect.Effect<
+    DeploymentSnapshot,
+    DeploymentNotFound | DeploymentConflict
+  >;
   readonly revealPassword: (
     id: string,
   ) => Effect.Effect<
     DeploymentPasswordRevealResponse,
-    ConnectorNotFound | ConnectorPasswordRevealUnavailable
+    DeploymentNotFound | RevealUnavailable
   >;
 }
 
@@ -617,9 +622,8 @@ export const makeDeploymentServiceLive = (
         );
         if (Result.isFailure(validation)) {
           return yield* Effect.fail(
-            new ConnectorInvalidRequest({
+            new DeploymentInvalidRequest({
               message: validation.failure,
-              kind: "validation",
             }),
           );
         }
@@ -679,7 +683,7 @@ export const makeDeploymentServiceLive = (
         );
         if (conflict !== undefined) {
           return yield* Effect.fail(
-            new ConnectorConflict({
+            new DeploymentConflict({
               message: conflict.message,
               kind: conflict.conflictKind,
             }),
@@ -792,7 +796,7 @@ export const makeDeploymentServiceLive = (
             return yield* Effect.fail(notFound(id));
           case "conflict":
             return yield* Effect.fail(
-              new ConnectorConflict({
+              new DeploymentConflict({
                 message: decision.message,
                 kind: decision.conflictKind,
               }),
@@ -850,7 +854,7 @@ export const makeDeploymentServiceLive = (
               return { password: outcome.password };
             case "unavailable":
               return yield* Effect.fail(
-                new ConnectorPasswordRevealUnavailable({
+                new RevealUnavailable({
                   message: revealUnavailableMessage(outcome.reason),
                   reason: outcome.reason,
                 }),

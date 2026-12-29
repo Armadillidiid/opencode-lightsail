@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Context, Deferred, Effect, Layer } from "effect";
 import {
-  ConnectorConflict,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-} from "@opencode-bazook/contracts";
+  DeploymentConflict,
+  DeploymentInvalidRequest,
+  DeploymentNotFound,
+} from "../src/deployments/errors.ts";
 import {
   CdkToolkit,
   CdkToolkitError,
@@ -112,7 +112,7 @@ describe("DeploymentService", () => {
               const conflict = yield* service
                 .create(makeRequest(), identity)
                 .pipe(Effect.flip);
-              assert.instanceOf(conflict, ConnectorConflict);
+              assert.instanceOf(conflict, DeploymentConflict);
 
               yield* waitForSnapshot(service, first.id, (snapshot) =>
                 snapshot.events.some((event) => event.message === "held open"),
@@ -449,7 +449,7 @@ describe("DeploymentService", () => {
           const invalid = yield* service
             .create(makeRequest({ dnsMode: "route53" }), identity)
             .pipe(Effect.flip);
-          assert.instanceOf(invalid, ConnectorInvalidRequest);
+          assert.instanceOf(invalid, DeploymentInvalidRequest);
           assert.include(invalid.message, "hostedZoneId");
         }),
     ),
@@ -497,7 +497,8 @@ describe("DeploymentService", () => {
       (service) =>
         Effect.gen(function* () {
           const notFound = yield* service.get("missing-id").pipe(Effect.flip);
-          assert.instanceOf(notFound, ConnectorNotFound);
+          assert.instanceOf(notFound, DeploymentNotFound);
+          assert.strictEqual(notFound.deploymentId, "missing-id");
         }),
     ),
   );
@@ -813,7 +814,7 @@ describe("DeploymentService", () => {
               const evicted = yield* service
                 .get(completed[0])
                 .pipe(Effect.flip);
-              assert.instanceOf(evicted, ConnectorNotFound);
+              assert.instanceOf(evicted, DeploymentNotFound);
             }),
         );
       }),
@@ -988,7 +989,7 @@ describe("DeploymentService", () => {
               const conflict = yield* service
                 .delete(created.id)
                 .pipe(Effect.flip);
-              assert.instanceOf(conflict, ConnectorConflict);
+              assert.instanceOf(conflict, DeploymentConflict);
               assert.strictEqual(conflict.kind, "deployment_not_deletable");
               const snapshot = yield* service.get(created.id);
               assert.strictEqual(snapshot.deletion.state, "none");
@@ -1042,19 +1043,19 @@ describe("DeploymentService", () => {
             const createConflict = yield* service
               .create(makeRequest(), identity)
               .pipe(Effect.flip);
-            assert.instanceOf(createConflict, ConnectorConflict);
+            assert.instanceOf(createConflict, DeploymentConflict);
             assert.strictEqual(createConflict.kind, "active_operation");
 
             const otherDelete = yield* service
               .delete(second.id)
               .pipe(Effect.flip);
-            assert.instanceOf(otherDelete, ConnectorConflict);
+            assert.instanceOf(otherDelete, DeploymentConflict);
             assert.strictEqual(otherDelete.kind, "active_operation");
 
             const repeatDelete = yield* service
               .delete(first.id)
               .pipe(Effect.flip);
-            assert.instanceOf(repeatDelete, ConnectorConflict);
+            assert.instanceOf(repeatDelete, DeploymentConflict);
             assert.strictEqual(repeatDelete.kind, "deletion_in_progress");
 
             yield* Deferred.succeed(deleteGate, undefined);
@@ -1079,7 +1080,7 @@ describe("DeploymentService", () => {
             const alreadyDeleted = yield* service
               .delete(first.id)
               .pipe(Effect.flip);
-            assert.instanceOf(alreadyDeleted, ConnectorConflict);
+            assert.instanceOf(alreadyDeleted, DeploymentConflict);
             assert.strictEqual(alreadyDeleted.kind, "already_deleted");
           }),
       );
@@ -1190,7 +1191,8 @@ describe("DeploymentService", () => {
       (service) =>
         Effect.gen(function* () {
           const missing = yield* service.delete("missing-id").pipe(Effect.flip);
-          assert.instanceOf(missing, ConnectorNotFound);
+          assert.instanceOf(missing, DeploymentNotFound);
+          assert.strictEqual(missing.deploymentId, "missing-id");
         }),
     ),
   );

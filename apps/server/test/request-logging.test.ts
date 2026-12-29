@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Logger, References } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { ConnectorPasswordRevealUnavailable } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { RevealUnavailable } from "../src/deployments/errors.ts";
 import {
   DeploymentService,
   type DeploymentServiceService,
@@ -263,7 +263,7 @@ describe("Error-response request logging", () => {
             return Effect.succeed({ password: secret });
           }
           return Effect.fail(
-            new ConnectorPasswordRevealUnavailable({
+            new RevealUnavailable({
               message: "Password reveal is no longer available",
               reason: "already_revealed",
             }),

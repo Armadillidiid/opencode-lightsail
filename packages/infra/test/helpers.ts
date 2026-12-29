@@ -10,11 +10,15 @@ import {
 import { MAX_USER_DATA_RAW_BYTES } from "../lib/user-data/constants.ts";
 import type { UserDataValues } from "../lib/user-data/types.ts";
 
+export const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
+export const TEST_STACK_NAME = `OpenCodeBazook-${TEST_DEPLOYMENT_ID}`;
+export const TEST_BUCKET_NAME = `opencode-bazook-${TEST_DEPLOYMENT_ID}`;
+
 export const USER_DATA_FIXTURE: UserDataValues = {
-  stackName: "OpenCodeBazook",
+  stackName: TEST_STACK_NAME,
   hostname: "test.example.com",
-  bucketName: "opencode-bazook-123456789012",
-  secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+  bucketName: TEST_BUCKET_NAME,
+  secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
   region: "eu-west-2",
   opencodeVersion: "2.6.4",
   backupRetentionDays: 30,
@@ -30,7 +34,7 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     hostname: "box.tail1234.ts.net",
     access: "serve",
     httpsPort: 443,
-    authKeyParameterName: "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+    authKeyParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
   },
 };
 

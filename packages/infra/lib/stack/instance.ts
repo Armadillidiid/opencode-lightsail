@@ -36,13 +36,12 @@ import {
 } from "aws-cdk-lib/aws-iam";
 import { Asset } from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
-import { AMI_SSM_PARAMETER } from "../config/constants.ts";
+import { AMI_SSM_PARAMETER, defaultKeyPairName } from "../config/constants.ts";
 import type { ResolvedConfig } from "../config/types.ts";
 import { renderBootstrap, renderUserDataStub } from "../user-data/render.ts";
 import { stageBootstrapAsset } from "../user-data/staging.ts";
 import {
   BACKUP_PREFIX,
-  KEY_PAIR_NAME_SUFFIX,
   publicPortsFor,
   ROOT_DEVICE_NAME,
   ROOT_VOLUME_SIZE_GIB,
@@ -132,7 +131,7 @@ const grantInstanceRoleAccess = (
       ],
     }),
   );
-  for (const tag of stackTags()) {
+  for (const tag of stackTags(config.deploymentId)) {
     Tags.of(role).add(tag.key, tag.value);
   }
   Tags.of(role).add("Name", `${config.instanceName}-role`);
@@ -141,7 +140,7 @@ const grantInstanceRoleAccess = (
 
 const createKeyPair = (scope: Construct, config: ResolvedConfig): KeyPair => {
   const keyPair = new KeyPair(scope, "KeyPair", {
-    keyPairName: `${config.instanceName}${KEY_PAIR_NAME_SUFFIX}`,
+    keyPairName: defaultKeyPairName(config.deploymentId),
     type: KeyPairType.ED25519,
     format: KeyPairFormat.PEM,
   });
@@ -193,7 +192,7 @@ export const createInstanceResources = (
       `Allow TCP ${port} from IPv4`,
     );
   }
-  for (const tag of stackTags()) {
+  for (const tag of stackTags(config.deploymentId)) {
     Tags.of(securityGroup).add(tag.key, tag.value);
   }
   Tags.of(securityGroup).add("Name", `${config.instanceName}-sg`);
@@ -248,7 +247,7 @@ export const createInstanceResources = (
     },
   };
 
-  for (const tag of stackTags()) {
+  for (const tag of stackTags(config.deploymentId)) {
     Tags.of(instance).add(tag.key, tag.value);
   }
   Tags.of(instance).add("Name", config.instanceName);
@@ -267,7 +266,10 @@ export const createInstanceResources = (
 
   const eip = new CfnEIP(scope, "ElasticIp", {
     domain: "vpc",
-    tags: [{ key: "Name", value: `${config.instanceName}-ip` }, ...stackTags()],
+    tags: [
+      { key: "Name", value: `${config.instanceName}-ip` },
+      ...stackTags(config.deploymentId),
+    ],
   });
   const eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
     allocationId: eip.attrAllocationId,

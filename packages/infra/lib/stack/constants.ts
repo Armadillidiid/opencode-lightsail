@@ -17,11 +17,13 @@ export const DNS_RECORD_TTL_MINUTES = 5;
 export const ROOT_VOLUME_SIZE_GIB = 80;
 /** Canonical Ubuntu 24.04 amd64 root device name. */
 export const ROOT_DEVICE_NAME = "/dev/sda1";
-export const KEY_PAIR_NAME_SUFFIX = "-key";
 export const BACKUP_PREFIX = "backups/";
 
-/** Tags applied to every tagged stack resource (project, managed-by). */
-export const stackTags = (): Array<{ key: string; value: string }> => [
+/** Tags applied to every tagged stack resource (project, managed-by, deployment). */
+export const stackTags = (
+  deploymentId: string,
+): Array<{ key: string; value: string }> => [
   { key: "project", value: PROJECT },
   { key: "managed-by", value: "cdk" },
+  { key: "deployment", value: deploymentId },
 ];

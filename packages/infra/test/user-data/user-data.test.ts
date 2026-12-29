@@ -18,6 +18,9 @@ import {
   renderTailscaleFixture,
   STUB_ASSET_FIXTURE,
   TAILSCALE_FIXTURE,
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_STACK_NAME,
   USER_DATA_BUDGET_BYTES,
   USER_DATA_ENCODED_BUDGET_BYTES,
   userDataSizes,
@@ -42,9 +45,9 @@ describe("renderBootstrap", () => {
 
   it("substitutes the hostname, bucket, secrets parameter, region, and OpenCode version", () => {
     expect(script).toContain("host=test.example.com");
-    expect(script).toContain('BUCKET="opencode-bazook-123456789012"');
+    expect(script).toContain(`BUCKET="${TEST_BUCKET_NAME}"`);
     expect(script).toContain(
-      'PARAMETER_NAME="/opencode-bazook/opencode-bazook/secrets.env"',
+      `PARAMETER_NAME="/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env"`,
     );
     expect(script).toContain('REGION="eu-west-2"');
     expect(script).toContain('--version "2.6.4"');
@@ -431,7 +434,7 @@ describe("renderBootstrap", () => {
 
   it("signals CloudFormation readiness with scoped stack and region values", () => {
     const bootstrap = extractBootstrap(script);
-    expect(bootstrap).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(bootstrap).toContain(`BOOTSTRAP_STACK_NAME="${TEST_STACK_NAME}"`);
     expect(bootstrap).toContain('BOOTSTRAP_REGION="eu-west-2"');
     expect(bootstrap).toContain("bootstrap_signal_install_trap()");
     expect(bootstrap).toContain("bootstrap_signal_on_exit()");
@@ -518,7 +521,7 @@ describe("renderBootstrap tailscale exposure", () => {
     expect(setup).toBe(renderTailscaleSetupScript(TAILSCALE_FIXTURE).trimEnd());
     expect(setup).toContain('R="eu-west-2"');
     expect(setup).toContain(
-      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+      `K="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
     );
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
@@ -541,7 +544,7 @@ describe("renderBootstrap tailscale exposure", () => {
       "/etc/update-motd.d/99-opencode-bazook",
     );
     expect(motd).toContain(
-      'AUTH_PARAM="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+      `AUTH_PARAM="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
     );
     expect(motd).toContain('TAG="tag:opencode-bazook"');
     expect(motd).not.toContain("caddy.service");
@@ -561,7 +564,7 @@ describe("renderBootstrap tailscale exposure", () => {
 
   it("installs the CloudFormation readiness trap in the Tailscale bootstrap", () => {
     const bootstrap = extractBootstrap(script);
-    expect(bootstrap).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(bootstrap).toContain(`BOOTSTRAP_STACK_NAME="${TEST_STACK_NAME}"`);
     expect(bootstrap).toContain('BOOTSTRAP_REGION="eu-west-2"');
     expect(bootstrap).toContain("bootstrap_signal_install_trap()");
     expect(bootstrap).toContain("bootstrap_signal_resource SUCCESS");
@@ -663,7 +666,7 @@ describe("renderUserDataStub", () => {
   });
 
   it("signals user-data download and checksum failures after AWS CLI is available", () => {
-    expect(stub).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(stub).toContain(`BOOTSTRAP_STACK_NAME="${TEST_STACK_NAME}"`);
     expect(stub).toContain('BOOTSTRAP_REGION="eu-west-2"');
     expect(stub).toContain("signal_user_data_failure()");
     expect(stub).toContain("aws cloudformation list-stack-resources");
@@ -695,7 +698,7 @@ describe("renderUserDataStub", () => {
     const sizes = userDataSizes(stub);
     expect(sizes.rawBytes).toBeLessThan(USER_DATA_BUDGET_BYTES);
     expect(sizes.base64Bytes).toBeLessThan(USER_DATA_ENCODED_BUDGET_BYTES);
-    expect(sizes.rawBytes).toBeLessThan(4096);
+    expect(sizes.rawBytes).toBeLessThan(5 * 1024);
     expect(MAX_USER_DATA_RAW_BYTES).toBe(16 * 1024);
     expect(MAX_USER_DATA_ENCODED_BYTES).toBe(16 * 1024);
   });
@@ -704,10 +707,10 @@ describe("renderUserDataStub", () => {
     expect(() =>
       renderUserDataStub(
         {
-          stackName: "OpenCodeBazook",
+          stackName: TEST_STACK_NAME,
           hostname: "test.example.com",
-          bucketName: "opencode-bazook-123456789012",
-          secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+          bucketName: TEST_BUCKET_NAME,
+          secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
           region: "eu-west-2",
           opencodeVersion: "2.6.4",
           backupRetentionDays: 30,

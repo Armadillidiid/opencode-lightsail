@@ -9,7 +9,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { renderFixture, renderStubFixture } from "../helpers.ts";
+import {
+  renderFixture,
+  renderStubFixture,
+  TEST_STACK_NAME,
+} from "../helpers.ts";
 
 const tempRoots: string[] = [];
 afterEach(() => {
@@ -193,7 +197,7 @@ const assertSuccessfulSignal = (signals: string): void => {
   expect(lines).toHaveLength(1);
   const [line] = lines;
   expect(line).toContain("cloudformation signal-resource");
-  expect(line).toContain("--stack-name OpenCodeBazook");
+  expect(line).toContain(`--stack-name ${TEST_STACK_NAME}`);
   expect(line).toContain("--logical-resource-id InstanceLogicalId");
   expect(line).toContain("--unique-id i-0123456789abcdef0");
   expect(line).toContain("--status SUCCESS");
@@ -215,7 +219,7 @@ describe("CloudFormation bootstrap signal shell behavior", () => {
     expect(result.status).toBe(0);
     assertSuccessfulSignal(shell.readSignals());
     expect(shell.readAwsLog()).toContain(
-      "cloudformation list-stack-resources --stack-name OpenCodeBazook --region eu-west-2",
+      `cloudformation list-stack-resources --stack-name ${TEST_STACK_NAME} --region eu-west-2`,
     );
     expectNoSecrets(result.output + shell.readAwsLog() + shell.readSignals());
   });
@@ -237,7 +241,7 @@ describe("CloudFormation bootstrap signal shell behavior", () => {
     expect(lines).toHaveLength(1);
     const [line] = lines;
     expect(line).toContain("--status FAILURE");
-    expect(line).toContain("--stack-name OpenCodeBazook");
+    expect(line).toContain(`--stack-name ${TEST_STACK_NAME}`);
     expect(line).toContain("--unique-id i-0123456789abcdef0");
     expect(line).toContain("--region eu-west-2");
     expectNoSecrets(result.output + shell.readAwsLog() + signals);
@@ -286,7 +290,7 @@ describe("CloudFormation bootstrap signal shell behavior", () => {
     const [line] = lines;
     expect(line).toContain("cloudformation signal-resource");
     expect(line).toContain("--status FAILURE");
-    expect(line).toContain("--stack-name OpenCodeBazook");
+    expect(line).toContain(`--stack-name ${TEST_STACK_NAME}`);
     expect(line).toContain("--region eu-west-2");
     expect(line).toContain("--unique-id i-0123456789abcdef0");
     const log = readFileSync(userDataLog, "utf8");
@@ -315,7 +319,7 @@ describe("CloudFormation bootstrap signal shell behavior", () => {
     expect(lines).toHaveLength(1);
     const [line] = lines;
     expect(line).toContain("--status FAILURE");
-    expect(line).toContain("--stack-name OpenCodeBazook");
+    expect(line).toContain(`--stack-name ${TEST_STACK_NAME}`);
     expect(line).toContain("--region eu-west-2");
     expect(line).toContain("--unique-id i-0123456789abcdef0");
     const log = readFileSync(userDataLog, "utf8");

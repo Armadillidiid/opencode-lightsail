@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../lib/config/load-config.ts";
 
+const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
+
 const reader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
 
@@ -21,13 +23,13 @@ describe("loadConfig explicit environment", () => {
     vi.stubEnv("CDK_DEFAULT_REGION", "eu-west-1");
     const before = snapshotEnv();
 
-    const config = loadConfig(reader({}), {
+    const config = loadConfig(reader({ deploymentId: TEST_DEPLOYMENT_ID }), {
       CDK_DEFAULT_ACCOUNT: "987654321098",
       CDK_DEFAULT_REGION: "us-east-1",
     });
 
     expect(config.region).toBe("us-east-1");
-    expect(config.bucketName).toBe("opencode-bazook-987654321098");
+    expect(config.bucketName).toBe(`opencode-bazook-${TEST_DEPLOYMENT_ID}`);
     expect(snapshotEnv()).toEqual(before);
   });
 });

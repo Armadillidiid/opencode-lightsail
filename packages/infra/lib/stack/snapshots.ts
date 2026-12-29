@@ -18,11 +18,12 @@ const DLM_ACTIONS = [
 
 /**
  * Creates a DLM EBS snapshot lifecycle policy targeting volumes tagged
- * project=opencode-bazook and managed-by=cdk. Snapshots run daily at 03:00 UTC and are
- * retained for backupRetentionDays days. DLM service role gets only the EC2
- * actions required to create, tag, describe, and delete snapshots. DLM stops
- * managing snapshots when the stack is destroyed; existing snapshots remain
- * until manually deleted or another retention policy handles them.
+ * project=opencode-bazook, managed-by=cdk, and
+ * deployment=<deploymentId>. Snapshots run daily at 03:00 UTC and are retained
+ * for backupRetentionDays days. DLM service role gets only the EC2 actions
+ * required to create, tag, describe, and delete snapshots. DLM stops managing
+ * snapshots when the stack is destroyed; existing snapshots remain until
+ * manually deleted or another retention policy handles them.
  */
 export const createSnapshotPolicy = (
   scope: Construct,
@@ -38,7 +39,7 @@ export const createSnapshotPolicy = (
       resources: ["*"],
     }),
   );
-  for (const tag of stackTags()) {
+  for (const tag of stackTags(config.deploymentId)) {
     Tags.of(role).add(tag.key, tag.value);
   }
 
@@ -50,7 +51,7 @@ export const createSnapshotPolicy = (
       policyType: "EBS_SNAPSHOT_MANAGEMENT",
       resourceLocations: ["CLOUD"],
       resourceTypes: ["VOLUME"],
-      targetTags: stackTags(),
+      targetTags: stackTags(config.deploymentId),
       schedules: [
         {
           name: "Daily",
@@ -66,7 +67,7 @@ export const createSnapshotPolicy = (
         },
       ],
     },
-    tags: stackTags(),
+    tags: stackTags(config.deploymentId),
   });
   return policy;
 };

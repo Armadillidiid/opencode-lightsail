@@ -1,10 +1,11 @@
 import { z } from "zod";
 import {
   BUCKET_NAME_PATTERN,
+  defaultBucketName,
   defaultSecretsParameterName,
   defaultTailscaleAuthKeyParameterName,
 } from "./constants.ts";
-import { PROJECT, deploymentEnvironmentSchema } from "./environment.ts";
+import { deploymentEnvironmentSchema } from "./environment.ts";
 import { configFields } from "./fields.ts";
 import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
 
@@ -30,19 +31,22 @@ import type { DnsConfig, ResolvedConfig, TailscaleConfig } from "./types.ts";
  * key parameter name is public config only; the Parameter Store value is never
  * read at synthesis time.
  *
- * Derivation: account and region come from the parsed CDK environment.
- * instanceType defaults to t3.medium; subnetId is an optional explicit existing
- * subnet selection. dns normalizes to { mode: "manual" } outside route53 mode
- * even when DNS context is supplied (it is still validated); route53 requires
- * hostedZoneId. recordName defaults to hostname and is validated in every mode.
- * bucketName defaults to `${PROJECT}-${account}`, independent of the disposable
- * runtime instanceName, and the resolved name is validated even when derived.
- * secretsParameterName defaults to `/opencode-bazook/<instanceName>/secrets.env`.
+ * Derivation: deploymentId is required as a lowercase UUID and namespaces all
+ * default resource names. account and region come from the parsed CDK
+ * environment. instanceType defaults to t3.medium; subnetId is an optional
+ * explicit existing subnet selection. dns normalizes to { mode: "manual" }
+ * outside route53 mode even when DNS context is supplied (it is still
+ * validated); route53 requires hostedZoneId. recordName defaults to hostname
+ * and is validated in every mode. bucketName defaults to
+ * `opencode-bazook-<deploymentId>`, independent of the disposable runtime
+ * instanceName and the account, and the resolved name is validated even when
+ * derived. secretsParameterName defaults to
+ * `/opencode-bazook/<deploymentId>/secrets.env`.
  */
 const deriveBucketName = (
-  account: string,
+  deploymentId: string,
   override: string | undefined,
-): string => override ?? `${PROJECT}-${account}`;
+): string => override ?? defaultBucketName(deploymentId);
 
 /** Validates CDK context and the deployment environment, then derives resolved config. */
 export const configSchema = z
@@ -100,8 +104,7 @@ export const configSchema = z
       });
     }
 
-    if (value.bucketName !== undefined) return;
-    const bucketName = deriveBucketName(value.environment.account, undefined);
+    const bucketName = deriveBucketName(value.deploymentId, value.bucketName);
     if (!BUCKET_NAME_PATTERN.test(bucketName)) {
       ctx.addIssue({
         code: "custom",
@@ -124,11 +127,12 @@ export const configSchema = z
             httpsPort: value.tailscaleHttpsPort,
             authKeyParameterName:
               value.tailscaleAuthKeyParameterName ??
-              defaultTailscaleAuthKeyParameterName(value.instanceName),
+              defaultTailscaleAuthKeyParameterName(value.deploymentId),
           }
         : undefined;
 
     return {
+      deploymentId: value.deploymentId,
       hostname: value.hostname,
       instanceName: value.instanceName,
       instanceType: value.instanceType,
@@ -138,8 +142,8 @@ export const configSchema = z
       dns,
       tlsMode: value.tlsMode,
       recordName: value.recordName ?? value.hostname,
-      bucketName: deriveBucketName(value.environment.account, value.bucketName),
-      secretsParameterName: defaultSecretsParameterName(value.instanceName),
+      bucketName: deriveBucketName(value.deploymentId, value.bucketName),
+      secretsParameterName: defaultSecretsParameterName(value.deploymentId),
       backupRetentionDays: value.backupRetentionDays,
       exposure: value.exposure,
       tailscale,

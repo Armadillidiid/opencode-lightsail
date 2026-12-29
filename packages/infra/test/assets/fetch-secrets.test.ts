@@ -10,9 +10,14 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { extractInstalledFile, renderFixture } from "../helpers.ts";
+import {
+  extractInstalledFile,
+  renderFixture,
+  TEST_DEPLOYMENT_ID,
+} from "../helpers.ts";
 
 const script = renderFixture();
+const PARAMETER_NAME = `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`;
 const fetch = extractInstalledFile(
   script,
   "/opt/opencode/bin/fetch-secrets.sh",
@@ -165,9 +170,7 @@ const createHarness = (): Harness => {
 
 describe("fetch-secrets.sh", () => {
   it("targets the SSM secrets parameter, region, and secrets file", () => {
-    expect(fetch).toContain(
-      'PARAMETER_NAME="/opencode-bazook/opencode-bazook/secrets.env"',
-    );
+    expect(fetch).toContain(`PARAMETER_NAME="${PARAMETER_NAME}"`);
     expect(fetch).toContain('REGION="eu-west-2"');
     expect(fetch).toContain('TARGET="/opt/opencode/secrets.env"');
     expect(fetch).not.toContain("BUCKET=");
@@ -196,7 +199,7 @@ describe("fetch-secrets.sh", () => {
     expect(statSync(harness.target).mode & 0o777).toBe(0o600);
     const calls = readFileSync(harness.log, "utf8");
     expect(calls).toContain(
-      "ssm get-parameter --name /opencode-bazook/opencode-bazook/secrets.env --with-decryption --region eu-west-2",
+      `ssm get-parameter --name ${PARAMETER_NAME} --with-decryption --region eu-west-2`,
     );
     expect(calls).not.toContain("put-parameter");
     expect(calls).not.toContain("provider-secret");
@@ -218,9 +221,7 @@ describe("fetch-secrets.sh", () => {
       .split("\n")
       .find((line) => line.startsWith("ssm put-parameter"));
     expect(putLine).toContain("--type SecureString");
-    expect(putLine).toContain(
-      "--name /opencode-bazook/opencode-bazook/secrets.env",
-    );
+    expect(putLine).toContain(`--name ${PARAMETER_NAME}`);
     expect(putLine).toContain("--value file://");
     expect(putLine).not.toContain("--overwrite");
     expect(putLine).not.toContain(targetValue.trim());
@@ -257,7 +258,7 @@ describe("fetch-secrets.sh", () => {
       "OPENCODE_PASSWORD=retry-secret\n",
     );
     expect(result.stdout).toContain(
-      "access to SSM parameter /opencode-bazook/opencode-bazook/secrets.env denied while permissions propagate (attempt 1/3); retrying",
+      `access to SSM parameter ${PARAMETER_NAME} denied while permissions propagate (attempt 1/3); retrying`,
     );
   });
 
@@ -266,9 +267,7 @@ describe("fetch-secrets.sh", () => {
     const kmsResult = kms.run({ FAKE_AWS_MODE: "kms" });
     expect(kmsResult.status, kmsResult.stderr).toBe(1);
     expect(kmsResult.stderr).toContain("cannot decrypt SSM parameter");
-    expect(kmsResult.stderr).toContain(
-      "/opencode-bazook/opencode-bazook/secrets.env",
-    );
+    expect(kmsResult.stderr).toContain(PARAMETER_NAME);
 
     const generic = createHarness();
     const genericResult = generic.run({ FAKE_AWS_MODE: "generic" });
@@ -311,9 +310,7 @@ describe("fetch-secrets.sh", () => {
       "/opt/opencode/bin/fetch-secrets.sh",
     );
     expect(renderedFetch).not.toContain("__SECRETS_PARAMETER_NAME__");
-    expect(renderedFetch).toContain(
-      'PARAMETER_NAME="/opencode-bazook/opencode-bazook/secrets.env"',
-    );
+    expect(renderedFetch).toContain(`PARAMETER_NAME="${PARAMETER_NAME}"`);
     expect(renderedFetch.match(/__[A-Z_]+__/g) ?? []).toEqual([]);
     expect(spawnSync("bash", ["-n"], { input: renderedFetch }).status).toBe(0);
   });

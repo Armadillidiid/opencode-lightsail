@@ -236,21 +236,19 @@ interface ConnectorHttpRuntimeOptions {
   readonly baseUrl: string | URL;
   readonly timeout?: Duration.Input;
   readonly fetch?: typeof globalThis.fetch;
-  readonly token?: Redacted.Redacted<string>;
 }
 
-const makeConnectorHttpRuntime = (options: ConnectorHttpRuntimeOptions) => {
+const makeConnectorHttpRuntime = <Middleware>(
+  options: ConnectorHttpRuntimeOptions,
+  middlewareLayer: Layer.Layer<Middleware>,
+) => {
   const timeout = Duration.fromInputUnsafe(
     options.timeout ?? DefaultConnectorTimeout,
   );
   const httpClientLayer = makeFetchHttpClientLayer(options);
-  const authLayer =
-    options.token === undefined
-      ? Layer.empty
-      : layerConnectorAuth(options.token);
   return {
     baseUrl: resolveBaseUrl(options.baseUrl),
-    clientLayer: Layer.mergeAll(httpClientLayer, authLayer),
+    clientLayer: Layer.mergeAll(httpClientLayer, middlewareLayer),
     run: makeRun(timeout),
   };
 };
@@ -258,7 +256,10 @@ const makeConnectorHttpRuntime = (options: ConnectorHttpRuntimeOptions) => {
 const makeConnectorHttp = (
   options: ConnectorHttpOptions,
 ): Effect.Effect<ConnectorHttpShape> => {
-  const { baseUrl, clientLayer, run } = makeConnectorHttpRuntime(options);
+  const { baseUrl, clientLayer, run } = makeConnectorHttpRuntime(
+    options,
+    layerConnectorAuth(options.token),
+  );
 
   return Effect.gen(function* () {
     const client = yield* HttpApiClient.make(Api, { baseUrl });
@@ -300,7 +301,10 @@ interface ConnectorHealthProbe {
 const makeConnectorHealthProbe = (
   options: ConnectorHealthOptions,
 ): Effect.Effect<ConnectorHealthProbe> => {
-  const { baseUrl, clientLayer, run } = makeConnectorHttpRuntime(options);
+  const { baseUrl, clientLayer, run } = makeConnectorHttpRuntime(
+    options,
+    Layer.empty,
+  );
 
   return Effect.gen(function* () {
     // The public health endpoint is in the system group, which has no

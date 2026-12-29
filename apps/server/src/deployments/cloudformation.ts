@@ -1,4 +1,4 @@
-import { Duration, Effect, Result, Schema } from "effect";
+import { Duration, Effect, Schema, Schedule } from "effect";
 import {
   CloudFormationClient,
   DeleteStackCommand,
@@ -50,6 +50,8 @@ export const createDefaultCloudFormationClient = ({
 };
 
 const DELETE_ERROR_PREFIX = "Stack deletion failed: ";
+const OUTPUTS_ERROR_PREFIX =
+  "The stack may have deployed successfully, but its outputs are unavailable: ";
 
 const isMissingStackError = (error: unknown): boolean => {
   const name = errorName(error);
@@ -69,20 +71,24 @@ export type StackLookup =
 
 /**
  * Describes a stack while classifying the AWS "does not exist" validation
- * error as an explicit missing result. Other failures remain errors.
+ * error as an explicit missing result. Other failures are mapped to a typed
+ * CdkToolkitError by the caller-supplied mapper, preserving the original AWS
+ * error as the error cause.
  */
 export const lookupStack = (
   cloudFormation: CloudFormationClientLike,
   stackId: string,
-): Effect.Effect<StackLookup, unknown> =>
+  mapFailure: (error: unknown) => CdkToolkitError,
+): Effect.Effect<StackLookup, CdkToolkitError> =>
   Effect.tryPromise({
     try: () => cloudFormation.describeStacks(stackId),
     catch: (error) => error,
   }).pipe(
     Effect.map((response): StackLookup => ({ kind: "present", response })),
+    Effect.mapError(mapFailure),
     Effect.catch((error) =>
-      isMissingStackError(error)
-        ? Effect.succeed({ kind: "missing" } as const)
+      isMissingStackError(error.cause)
+        ? Effect.succeed<StackLookup>({ kind: "missing" })
         : Effect.fail(error),
     ),
   );
@@ -92,91 +98,135 @@ export const deleteStackIfPresent = (
   stackId: string,
 ): Effect.Effect<void, CdkToolkitError> =>
   Effect.tryPromise({
-    try: async () => {
-      await cloudFormation.deleteStack(stackId);
-    },
+    try: () => cloudFormation.deleteStack(stackId),
     catch: (error) => error,
   }).pipe(
+    Effect.mapError(mapToolkitError("delete", DELETE_ERROR_PREFIX)),
     Effect.catch((error) =>
-      isMissingStackError(error)
-        ? Effect.void
-        : Effect.fail(mapToolkitError("delete", DELETE_ERROR_PREFIX)(error)),
+      isMissingStackError(error.cause) ? Effect.void : Effect.fail(error),
     ),
   );
 
-export const fetchStackOutputs = async (
+export const fetchStackOutputs = (
   client: CloudFormationClientLike,
   stackId: string,
-): Promise<DeploymentOutputs> => {
-  const response = await client.describeStacks(stackId);
-  const stack = response.Stacks?.[0];
-  if (stack === undefined) {
-    throw new Error('Stack "' + stackId + '" was not found');
-  }
-  const values = new Map<string, string>();
-  for (const output of stack.Outputs ?? []) {
-    if (
-      typeof output.OutputKey === "string" &&
-      typeof output.OutputValue === "string"
-    ) {
-      values.set(output.OutputKey, output.OutputValue);
+): Effect.Effect<DeploymentOutputs, CdkToolkitError> =>
+  Effect.gen(function* () {
+    const response = yield* Effect.tryPromise({
+      try: () => client.describeStacks(stackId),
+      catch: (error) => error,
+    }).pipe(Effect.mapError(mapToolkitError("outputs", OUTPUTS_ERROR_PREFIX)));
+    const stack = response.Stacks?.[0];
+    if (stack === undefined) {
+      return yield* Effect.fail(
+        new CdkToolkitError({
+          kind: "outputs",
+          message:
+            OUTPUTS_ERROR_PREFIX + 'Stack "' + stackId + '" was not found',
+        }),
+      );
     }
-  }
-  const missing = Object.keys(DeploymentOutputs.fields).filter(
-    (key) => !values.has(key),
-  );
-  if (missing.length > 0) {
-    throw new Error("missing stack outputs: " + missing.join(", "));
-  }
-  return Schema.decodeUnknownSync(DeploymentOutputs)(
-    Object.fromEntries(values),
-  );
-};
+    const values = new Map<string, string>();
+    for (const output of stack.Outputs ?? []) {
+      if (
+        typeof output.OutputKey === "string" &&
+        typeof output.OutputValue === "string"
+      ) {
+        values.set(output.OutputKey, output.OutputValue);
+      }
+    }
+    const missing = Object.keys(DeploymentOutputs.fields).filter(
+      (key) => !values.has(key),
+    );
+    if (missing.length > 0) {
+      return yield* Effect.fail(
+        new CdkToolkitError({
+          kind: "outputs",
+          message:
+            OUTPUTS_ERROR_PREFIX +
+            "missing stack outputs: " +
+            missing.join(", "),
+        }),
+      );
+    }
+    return yield* Schema.decodeUnknownEffect(DeploymentOutputs)(
+      Object.fromEntries(values),
+    ).pipe(
+      Effect.mapError(
+        (error) =>
+          new CdkToolkitError({
+            kind: "outputs",
+            message: OUTPUTS_ERROR_PREFIX + errorMessage(error),
+            cause: error,
+          }),
+      ),
+    );
+  });
+
+class StackDeletionPending extends Schema.TaggedError<StackDeletionPending>()(
+  "StackDeletionPending",
+  {},
+) {}
+
+const deletionTimeoutError = (): CdkToolkitError =>
+  new CdkToolkitError({
+    kind: "delete",
+    message: DELETE_ERROR_PREFIX + "Timed out waiting for stack deletion",
+  });
+
+const pollStackDeletion = (options: {
+  readonly cloudFormation: CloudFormationClientLike;
+  readonly stackId: string;
+}): Effect.Effect<void, CdkToolkitError | StackDeletionPending> =>
+  Effect.gen(function* () {
+    const lookup = yield* lookupStack(
+      options.cloudFormation,
+      options.stackId,
+      mapToolkitError("delete", DELETE_ERROR_PREFIX),
+    );
+    if (lookup.kind === "missing") {
+      return;
+    }
+    const stack = lookup.response.Stacks?.[0];
+    if (stack === undefined) {
+      return;
+    }
+    if (stack.StackStatus === "DELETE_COMPLETE") {
+      return;
+    }
+    if (stack.StackStatus === "DELETE_FAILED") {
+      return yield* Effect.fail(
+        new CdkToolkitError({
+          kind: "delete",
+          message:
+            DELETE_ERROR_PREFIX +
+            "CloudFormation stack status is DELETE_FAILED",
+        }),
+      );
+    }
+    return yield* Effect.fail(new StackDeletionPending());
+  });
 
 export const waitForStackDeletion = (options: {
   readonly cloudFormation: CloudFormationClientLike;
   readonly stackId: string;
   readonly intervalMs: number;
   readonly maxAttempts: number;
-}): Effect.Effect<void, CdkToolkitError> =>
-  Effect.gen(function* () {
-    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
-      const result = yield* Effect.result(
-        lookupStack(options.cloudFormation, options.stackId),
-      );
-      if (Result.isFailure(result)) {
-        return yield* Effect.fail(
-          mapToolkitError("delete", DELETE_ERROR_PREFIX)(result.failure),
-        );
-      }
-      if (result.success.kind === "missing") {
-        return;
-      }
-      const stack = result.success.response.Stacks?.[0];
-      if (stack === undefined) {
-        return;
-      }
-      if (stack.StackStatus === "DELETE_COMPLETE") {
-        return;
-      }
-      if (stack.StackStatus === "DELETE_FAILED") {
-        return yield* Effect.fail(
-          new CdkToolkitError({
-            kind: "delete",
-            message:
-              DELETE_ERROR_PREFIX +
-              "CloudFormation stack status is DELETE_FAILED",
-          }),
-        );
-      }
-      if (attempt < options.maxAttempts) {
-        yield* Effect.sleep(Duration.millis(options.intervalMs));
-      }
-    }
-    return yield* Effect.fail(
-      new CdkToolkitError({
-        kind: "delete",
-        message: DELETE_ERROR_PREFIX + "Timed out waiting for stack deletion",
-      }),
-    );
-  });
+}): Effect.Effect<void, CdkToolkitError> => {
+  if (options.maxAttempts <= 0) {
+    return Effect.fail(deletionTimeoutError());
+  }
+  const retrySchedule = Schedule.max([
+    Schedule.spaced(Duration.millis(options.intervalMs)),
+    Schedule.recurs(options.maxAttempts - 1),
+  ]).pipe(
+    Schedule.setInputType<CdkToolkitError | StackDeletionPending>(),
+    Schedule.while(({ input }) => input instanceof StackDeletionPending),
+  );
+  return pollStackDeletion(options).pipe(
+    Effect.retry(retrySchedule),
+    Effect.catchTag("StackDeletionPending", () =>
+      Effect.fail(deletionTimeoutError()),
+    ),
+  );
+};

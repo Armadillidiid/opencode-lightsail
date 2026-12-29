@@ -227,6 +227,17 @@ const observeStates = (
   return states;
 };
 
+const deferredResponse = () => {
+  let resolve: (response: Response) => void = () => {};
+  const promise = new Promise<Response>((settled) => {
+    resolve = settled;
+  });
+  return { promise, resolve };
+};
+
+const flushAsync = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 25));
+
 const waitForAtomValue = <A>(
   registry: AtomRegistry.AtomRegistry,
   atom: Atom.Atom<A>,
@@ -959,6 +970,255 @@ describe("web connector manual authentication", () => {
         expect(storedCredentials()).toEqual({
           token: Redacted.make(tokenA),
           port: 1111,
+        });
+      },
+    );
+  });
+});
+
+describe("web connector operation sequencing", () => {
+  it("ignores a stale failed retry after manual authentication succeeds", () => {
+    const staleRetry = deferredResponse();
+    let markRetryStarted: () => void = () => {};
+    const retryStarted = new Promise<void>((resolve) => {
+      markRetryStarted = resolve;
+    });
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler: (request) => {
+          if (request.authorization === "Bearer " + tokenA) {
+            markRetryStarted();
+            return staleRetry.promise;
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+        registry.mount(atoms.authenticateAtom);
+
+        await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connecting" && next.port === 1111,
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        await retryStarted;
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+
+        staleRetry.resolve(unauthorizedResponse());
+        await flushAsync();
+
+        expect(registry.get(atoms.stateAtom)).toEqual(connected);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+      },
+    );
+  });
+
+  it("ignores a stale successful manual submission after a newer one succeeds", () => {
+    const staleManual = deferredResponse();
+    let markStaleStarted: () => void = () => {};
+    const staleStarted = new Promise<void>((resolve) => {
+      markStaleStarted = resolve;
+    });
+    return withHarness(
+      {
+        handler: (request) => {
+          if (request.authorization === "Bearer " + tokenA) {
+            markStaleStarted();
+            return staleManual.promise;
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+
+        await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connecting" && next.port === 1111,
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenA,
+              port: 1111,
+            });
+          },
+        );
+        await staleStarted;
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected" && next.port === 2222,
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+
+        staleManual.resolve(descriptorResponse());
+        await flushAsync();
+
+        expect(registry.get(atoms.stateAtom)).toEqual(connected);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+      },
+    );
+  });
+
+  it("ignores a stale failed retry after disconnect clears credentials", () => {
+    const staleRetry = deferredResponse();
+    let markRetryStarted: () => void = () => {};
+    const retryStarted = new Promise<void>((resolve) => {
+      markRetryStarted = resolve;
+    });
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler: (request) => {
+          if (request.authorization === "Bearer " + tokenA) {
+            markRetryStarted();
+            return staleRetry.promise;
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry, storage, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+        registry.mount(atoms.disconnectAtom);
+
+        await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connecting" && next.port === 1111,
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        await retryStarted;
+
+        const disconnected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "disconnected",
+          () => {
+            registry.set(atoms.disconnectAtom, undefined);
+          },
+        );
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+
+        staleRetry.resolve(unauthorizedResponse());
+        await flushAsync();
+
+        expect(registry.get(atoms.stateAtom)).toEqual(disconnected);
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+        expect(storedCredentials()).toBeUndefined();
+      },
+    );
+  });
+  it("does not let a retry supersede an in-flight manual authentication", () => {
+    const manualResponse = deferredResponse();
+    let markManualStarted: () => void = () => {};
+    const manualStarted = new Promise<void>((resolve) => {
+      markManualStarted = resolve;
+    });
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler: (request) => {
+          if (request.authorization === "Bearer " + tokenB) {
+            markManualStarted();
+            return manualResponse.promise;
+          }
+          return descriptorResponse();
+        },
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+        registry.mount(atoms.revalidateAtom);
+
+        await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connecting" && next.port === 2222,
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+        await manualStarted;
+
+        registry.set(atoms.revalidateAtom, null);
+        await flushAsync();
+        expect(requests).toHaveLength(1);
+        expect(registry.get(atoms.stateAtom)).toEqual({
+          status: "connecting",
+          port: 2222,
+        });
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            manualResponse.resolve(descriptorResponse());
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
         });
       },
     );

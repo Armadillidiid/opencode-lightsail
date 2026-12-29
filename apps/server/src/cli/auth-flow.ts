@@ -8,19 +8,23 @@ import {
   showClackLoginWarning,
   type ClackSpinnerHandle,
 } from "../auth/terminal-status.ts";
+import type { AwsProfilesLoader } from "../aws/auth-plan.ts";
+import {
+  type AwsAuthError,
+  type AwsCallerIdentity,
+  type AwsLoginPlan,
+} from "../aws/auth-parsing.ts";
 import {
   checkAwsCallerIdentity,
   makeAwsIdentity,
   recheckAwsCallerIdentity,
   resolveAwsLoginPlan,
   runAwsLogin,
-  type AwsAuthError,
-  type AwsCallerIdentity,
-  type AwsCliRunner,
-  type AwsLoginPlan,
-  type AwsProfilesLoader,
 } from "../aws/auth.ts";
-import { runAwsCliWithSpawner } from "../aws/cli.ts";
+import {
+  runAwsCliWithSpawner,
+  type AwsCliRunner,
+} from "../aws/cli.ts";
 
 export interface CliAuthOptions {
   readonly profile: string | undefined;

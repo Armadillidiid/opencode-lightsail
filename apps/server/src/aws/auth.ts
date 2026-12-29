@@ -1,44 +1,26 @@
-import { Effect, Result, Schema } from "effect";
+import { Effect, Result } from "effect";
 import type { Writable } from "node:stream";
 import type { AwsIdentity } from "@opencode-bazook/contracts";
-import type { AwsCliResult, AwsCliRunner } from "./cli.ts";
 import {
-  hasAwsProfile,
-  isSsoProfile,
-  loadAwsProfiles,
-  resolveDefaultRegion,
-  resolveEffectiveAwsProfile,
-  type AwsProfiles,
-} from "./profile.ts";
-
-export { AwsCliError } from "./cli.ts";
-export type { AwsCliResult, AwsCliRunner, AwsCliRunOptions } from "./cli.ts";
-
-export class AwsAuthError extends Schema.TaggedError<AwsAuthError>()(
-  "AwsAuthError",
-  {
-    message: Schema.String,
-  },
-) {}
-
-export type AwsProfilesLoader = (
-  env: NodeJS.ProcessEnv,
-) => Effect.Effect<AwsProfiles, AwsAuthError>;
-
-export interface AwsCallerIdentity {
-  readonly account: string;
-  readonly arn: string;
-}
-
-export type AwsLoginCommand = "aws login" | "aws sso login";
-
-export interface AwsLoginPlan {
-  readonly profile: string | undefined;
-  readonly effectiveProfile: string;
-  readonly useSso: boolean;
-  readonly command: AwsLoginCommand;
-  readonly args: ReadonlyArray<string>;
-}
+  callerIdentityCommandFailureMessage,
+  loadProfilesFailureMessage,
+  loginCommandFailureMessage,
+  loginFailedMessage,
+  missingCliMessage,
+  stillUnauthenticatedMessage,
+  unexpectedCallerIdentityMessage,
+  unsupportedLoginMessage,
+} from "./auth-messages.ts";
+import { decideAwsLoginPlan, type AwsProfilesLoader } from "./auth-plan.ts";
+import {
+  AwsAuthError,
+  isUnsupportedLoginResult,
+  parseCallerIdentity,
+  type AwsCallerIdentity,
+  type AwsLoginPlan,
+} from "./auth-parsing.ts";
+import type { AwsCliRunner } from "./cli.ts";
+import { loadAwsProfiles, resolveDefaultRegion } from "./profile.ts";
 
 export interface CheckAwsCallerIdentityOptions {
   readonly profile?: string | undefined;
@@ -63,20 +45,9 @@ export interface RecheckAwsCallerIdentityOptions {
   readonly runAwsCli: AwsCliRunner;
 }
 
-const CallerIdentityResponse = Schema.Struct({
-  Account: Schema.NonEmptyString,
-  Arn: Schema.NonEmptyString,
-});
-
-const missingCliMessage =
-  'AWS CLI is required for Local connector startup, but "aws" was not found. Install AWS CLI v2 and ensure "aws" is available on PATH, then retry.';
-
-const unsupportedLoginMessage = (command: string): string =>
-  'The installed AWS CLI does not support "' +
-  command +
-  '". Upgrade to a recent AWS CLI v2 release and retry.';
-
-const authArgs = (profile: string | undefined): ReadonlyArray<string> => [
+const callerIdentityArgs = (
+  profile: string | undefined,
+): ReadonlyArray<string> => [
   "sts",
   "get-caller-identity",
   "--output",
@@ -84,169 +55,76 @@ const authArgs = (profile: string | undefined): ReadonlyArray<string> => [
   ...(profile === undefined ? [] : ["--profile", profile]),
 ];
 
-const parseCallerIdentity = (
-  result: AwsCliResult,
-): AwsCallerIdentity | undefined => {
-  if (result.exitCode !== 0) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    return undefined;
-  }
-  const decoded = Schema.decodeUnknownResult(CallerIdentityResponse)(parsed);
-  if (Result.isFailure(decoded)) {
-    return undefined;
-  }
-  return {
-    account: decoded.success.Account,
-    arn: decoded.success.Arn,
-  };
-};
-
-const isUnsupportedLoginResult = (result: AwsCliResult): boolean => {
-  if (result.exitCode === 0) {
-    return false;
-  }
-  const output = (result.stdout + "\n" + result.stderr).toLowerCase();
-  return /(invalid choice|unknown command|unknown operation|unrecognized|unknown option)/.test(
-    output,
-  );
-};
-
-const profileLabel = (profile: string | undefined): string =>
-  profile === undefined
-    ? "the default credential chain"
-    : 'profile "' + profile + '"';
-
-/**
- * Run the STS caller-identity check. Returns undefined when AWS rejects the
- * check (unauthenticated); malformed responses and CLI spawn failures fail.
- */
-export const checkAwsCallerIdentity = (
-  options: CheckAwsCallerIdentityOptions,
-): Effect.Effect<AwsCallerIdentity | undefined, AwsAuthError> =>
-  options.runAwsCli(authArgs(options.profile)).pipe(
-    Effect.mapError((error) =>
-      error.kind === "unavailable"
-        ? new AwsAuthError({ message: missingCliMessage })
-        : new AwsAuthError({
-            message:
-              "Failed to run the AWS CLI while checking authentication: " +
-              error.message,
-          }),
-    ),
-    Effect.flatMap((result) => {
-      const identity = parseCallerIdentity(result);
-      if (identity !== undefined) {
-        return Effect.succeed(identity);
-      }
-      if (result.exitCode === 0) {
-        return Effect.fail(
-          new AwsAuthError({
-            message: "AWS STS returned an unexpected caller identity response.",
-          }),
-        );
-      }
-      return Effect.succeed(undefined);
-    }),
-  );
-
-const nonInteractiveMessage = (
-  profile: string | undefined,
-  useSso: boolean,
-  effectiveProfile: string,
-): string => {
-  if (useSso) {
-    const command = "aws sso login --profile " + effectiveProfile;
-    return profile === undefined
-      ? 'AWS authentication failed for the default credential chain and no interactive terminal is available to run "aws sso login". Configure AWS credentials or run "' +
-          command +
-          '" in an interactive terminal, then retry.'
-      : 'AWS authentication failed for profile "' +
-          profile +
-          '" and no interactive terminal is available to run "aws sso login". Run "' +
-          command +
-          '" in an interactive terminal, then retry.';
-  }
-  return profile === undefined
-    ? 'AWS authentication failed for the default credential chain and no interactive terminal is available to run "aws login". Configure AWS credentials or run "aws login" in an interactive terminal, then retry.'
-    : 'AWS authentication failed for profile "' +
-        profile +
-        '" and no interactive terminal is available to run "aws login". Run "aws login --profile ' +
-        profile +
-        '" in an interactive terminal, then retry.';
-};
-
 const defaultLoadAwsProfiles: AwsProfilesLoader = (env) =>
   Effect.tryPromise({
     try: () => loadAwsProfiles(env),
     catch: (error) =>
       new AwsAuthError({
-        message:
-          "Failed to load AWS config or credentials files: " +
-          (error instanceof Error ? error.message : String(error)),
+        message: loadProfilesFailureMessage(
+          error instanceof Error ? error.message : String(error),
+        ),
       }),
   });
 
 /**
- * Validate the selected AWS profile and resolve the interactive login command
- * without running it. Missing explicit profiles and non-interactive failures
- * are reported before any login UI or child process starts.
+ * Run the STS caller-identity check. Returns undefined when AWS rejects the
+ * check (unauthenticated); malformed responses and CLI spawn failures fail.
  */
-export const resolveAwsLoginPlan = (
-  options: ResolveAwsLoginPlanOptions,
-): Effect.Effect<AwsLoginPlan, AwsAuthError> =>
-  Effect.gen(function* () {
-    const profile = options.profile;
-    const loadProfiles = options.loadAwsProfiles ?? defaultLoadAwsProfiles;
-    const profiles = yield* loadProfiles(options.env);
-    if (profile !== undefined && !hasAwsProfile(profile, profiles)) {
+export const checkAwsCallerIdentity = Effect.fn("checkAwsCallerIdentity")(
+  function* (
+    options: CheckAwsCallerIdentityOptions,
+  ): Effect.fn.Return<AwsCallerIdentity | undefined, AwsAuthError> {
+    const result = yield* options
+      .runAwsCli(callerIdentityArgs(options.profile))
+      .pipe(
+        Effect.mapError((error) =>
+          error.kind === "unavailable"
+            ? new AwsAuthError({ message: missingCliMessage })
+            : new AwsAuthError({
+                message: callerIdentityCommandFailureMessage(error.message),
+              }),
+        ),
+      );
+    const identity = parseCallerIdentity(result);
+    if (identity !== undefined) {
+      return identity;
+    }
+    if (result.exitCode === 0) {
       return yield* Effect.fail(
-        new AwsAuthError({
-          message:
-            'AWS profile "' +
-            profile +
-            '" was not found in the AWS config or credentials files. Configure the profile, choose another with --profile, or omit --profile to use the default credential chain.',
-        }),
+        new AwsAuthError({ message: unexpectedCallerIdentityMessage }),
       );
     }
-
-    const effectiveProfile = resolveEffectiveAwsProfile(profile, options.env);
-    const useSso = isSsoProfile(effectiveProfile, profiles);
-
-    if (!options.interactive) {
-      return yield* Effect.fail(
-        new AwsAuthError({
-          message: nonInteractiveMessage(profile, useSso, effectiveProfile),
-        }),
-      );
-    }
-
-    const args = useSso
-      ? ["sso", "login", "--profile", effectiveProfile]
-      : profile === undefined
-        ? ["login"]
-        : ["login", "--profile", profile];
-    return {
-      profile,
-      effectiveProfile,
-      useSso,
-      command: useSso ? "aws sso login" : "aws login",
-      args,
-    };
-  });
+    return undefined;
+  },
+);
 
 /**
- * Run an AWS login plan with inherited stdin and forwarded child output.
+ * Validate the selected AWS profile and resolve the interactive login command
+ * without running it.
  */
-export const runAwsLogin = (
+export const resolveAwsLoginPlan = Effect.fn("resolveAwsLoginPlan")(function* (
+  options: ResolveAwsLoginPlanOptions,
+): Effect.fn.Return<AwsLoginPlan, AwsAuthError> {
+  const loadProfiles = options.loadAwsProfiles ?? defaultLoadAwsProfiles;
+  const profiles = yield* loadProfiles(options.env);
+  const decision = decideAwsLoginPlan({
+    profile: options.profile,
+    interactive: options.interactive,
+    env: options.env,
+    profiles,
+  });
+  if (Result.isFailure(decision)) {
+    return yield* Effect.fail(decision.failure);
+  }
+  return decision.success;
+});
+
+/** Run an AWS login plan with inherited stdin and forwarded child output. */
+export const runAwsLogin = Effect.fn("runAwsLogin")(function* (
   options: RunAwsLoginOptions,
-): Effect.Effect<void, AwsAuthError> => {
+): Effect.fn.Return<void, AwsAuthError> {
   const { plan } = options;
-  return options
+  const result = yield* options
     .runAwsCli(plan.args, {
       stdin: "inherit",
       forwardTo: options.forwardOutputTo,
@@ -256,47 +134,33 @@ export const runAwsLogin = (
         error.kind === "unavailable"
           ? new AwsAuthError({ message: missingCliMessage })
           : new AwsAuthError({
-              message:
-                "Failed to run the AWS CLI during " +
-                plan.command +
-                ": " +
-                error.message,
+              message: loginCommandFailureMessage(plan.command, error.message),
             }),
       ),
-      Effect.flatMap((result) => {
-        if (result.exitCode === 0) {
-          return Effect.void;
-        }
-        if (isUnsupportedLoginResult(result)) {
-          return Effect.fail(
-            new AwsAuthError({
-              message: unsupportedLoginMessage(plan.command),
-            }),
-          );
-        }
-        return Effect.fail(
-          new AwsAuthError({
-            message:
-              plan.command +
-              " failed for " +
-              profileLabel(plan.profile) +
-              " (exit code " +
-              String(result.exitCode) +
-              "). Resolve the AWS login error above, then retry.",
-          }),
-        );
-      }),
     );
-};
+  if (result.exitCode === 0) {
+    return;
+  }
+  if (isUnsupportedLoginResult(result)) {
+    return yield* Effect.fail(
+      new AwsAuthError({ message: unsupportedLoginMessage(plan.command) }),
+    );
+  }
+  return yield* Effect.fail(
+    new AwsAuthError({
+      message: loginFailedMessage(plan.command, plan.profile, result.exitCode),
+    }),
+  );
+});
 
 /**
  * Re-check caller identity after login and fail actionably if it is still
  * unavailable.
  */
-export const recheckAwsCallerIdentity = (
-  options: RecheckAwsCallerIdentityOptions,
-): Effect.Effect<AwsCallerIdentity, AwsAuthError> =>
-  Effect.gen(function* () {
+export const recheckAwsCallerIdentity = Effect.fn("recheckAwsCallerIdentity")(
+  function* (
+    options: RecheckAwsCallerIdentityOptions,
+  ): Effect.fn.Return<AwsCallerIdentity, AwsAuthError> {
     const rechecked = yield* checkAwsCallerIdentity({
       profile: options.plan.profile,
       runAwsCli: options.runAwsCli,
@@ -304,17 +168,16 @@ export const recheckAwsCallerIdentity = (
     if (rechecked === undefined) {
       return yield* Effect.fail(
         new AwsAuthError({
-          message:
-            'AWS authentication still failed after "' +
-            options.plan.command +
-            '" for ' +
-            profileLabel(options.plan.profile) +
-            ". Retry the login flow or check your AWS configuration.",
+          message: stillUnauthenticatedMessage(
+            options.plan.command,
+            options.plan.profile,
+          ),
         }),
       );
     }
     return rechecked;
-  });
+  },
+);
 
 /** Build the connector-facing identity payload from a caller identity. */
 export const makeAwsIdentity = (

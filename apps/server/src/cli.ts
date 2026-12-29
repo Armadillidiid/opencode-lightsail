@@ -19,7 +19,8 @@ import {
 import { isInteractiveTerminal } from "./auth/terminal-style.ts";
 import { normalizeAwsProfile } from "./aws/profile.ts";
 import { generateToken } from "./auth/token.ts";
-import type { AwsCliRunner, AwsProfilesLoader } from "./aws/auth.ts";
+import type { AwsProfilesLoader } from "./aws/auth-plan.ts";
+import type { AwsCliRunner } from "./aws/cli.ts";
 import { cliUsage, parseCliArgs, type ParsedCliArgs } from "./cli/args.ts";
 import { defaultAuthenticate, type CliAuthenticate } from "./cli/auth-flow.ts";
 import { openUrlInBrowser } from "./cli/browser.ts";

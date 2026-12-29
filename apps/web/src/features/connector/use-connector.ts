@@ -1,5 +1,5 @@
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   authenticateConnectorAtom,
   clearConnectorAuthErrorAtom,
@@ -12,14 +12,15 @@ import {
   revalidateConnectorAtom,
 } from "#/lib/connector.ts";
 import {
-  ConnectorHealthIntervalMs,
-  ConnectorRetryIntervalMs,
-  connectorStatePort,
+  browserConnectorTimers,
+  createConnectorPolling,
+  type ConnectorTimers,
+} from "./polling.ts";
+import {
   healthProbePort,
   retryRevalidateArg,
   shouldAutoRetry,
   shouldProbeHealth,
-  shouldResetRetryAttempts,
 } from "./retry-policy.ts";
 
 export interface UseConnectorOptions {
@@ -28,11 +29,11 @@ export interface UseConnectorOptions {
    * through the unauthenticated health endpoint while disconnected.
    */
   readonly healthPort?: number;
-}
-
-interface RetryAttempts {
-  readonly attempts: number;
-  readonly port: number;
+  /**
+   * Timer source used for retry and health polling. Defaults to real browser
+   * intervals; tests can inject fake timers or a scheduler.
+   */
+  readonly timers?: ConnectorTimers;
 }
 
 export function useConnector(options: UseConnectorOptions = {}) {
@@ -45,57 +46,41 @@ export function useConnector(options: UseConnectorOptions = {}) {
   const authenticateConnector = useAtomSet(authenticateConnectorAtom);
   const clearAuthError = useAtomSet(clearConnectorAuthErrorAtom);
   const probeConnectorHealth = useAtomSet(probeConnectorHealthAtom);
-  const [retryAttempts, setRetryAttempts] = useState<RetryAttempts | null>(
-    null,
+  const timers = options.timers ?? browserConnectorTimers;
+  const polling = useMemo(
+    () =>
+      createConnectorPolling({
+        timers,
+        revalidate: (arg) => {
+          revalidateConnector(arg);
+        },
+        probeHealth: (port) => {
+          probeConnectorHealth(port);
+        },
+      }),
+    [timers, revalidateConnector, probeConnectorHealth],
+  );
+  const attempts = useSyncExternalStore(
+    polling.subscribe,
+    polling.attempts,
+    polling.attempts,
   );
 
-  // Reset the attempt counter when leaving the retry cycle or changing target
-  // port, while preserving it across the transient connecting state.
-  const retryPort = connectorStatePort(state);
-  if (shouldAutoRetry(state)) {
-    if (
-      retryPort !== undefined &&
-      (retryAttempts === null || retryAttempts.port !== retryPort)
-    ) {
-      setRetryAttempts({ attempts: 0, port: retryPort });
-    }
-  } else if (
-    retryAttempts !== null &&
-    shouldResetRetryAttempts(retryAttempts.port, state)
-  ) {
-    setRetryAttempts(null);
-  }
-
-  // Auto-retry retryable stored/manual credentials about every two seconds.
+  // Retry retryable stored/manual credentials about every two seconds and
+  // probe the health endpoint immediately and on port changes while
+  // disconnected. Both loops stop when the connector state leaves their
+  // active statuses.
   useEffect(() => {
-    if (!shouldAutoRetry(state)) {
-      return;
-    }
-    const arg = retryRevalidateArg(state);
-    const timer = setInterval(() => {
-      setRetryAttempts((previous) =>
-        previous === null
-          ? previous
-          : { ...previous, attempts: previous.attempts + 1 },
-      );
-      revalidateConnector(arg);
-    }, ConnectorRetryIntervalMs);
-    return () => clearInterval(timer);
-  }, [state, revalidateConnector]);
+    polling.syncRetry(state);
+  }, [polling, state]);
 
-  // While disconnected, probe the unauthenticated health endpoint immediately
-  // and on port changes, then poll until a token is supplied or state changes.
+  useEffect(() => {
+    polling.syncHealth(state, options.healthPort);
+  }, [polling, state, options.healthPort]);
+
+  useEffect(() => () => polling.dispose(), [polling]);
+
   const probePort = healthProbePort(state, options.healthPort);
-  useEffect(() => {
-    if (probePort === undefined) {
-      return;
-    }
-    probeConnectorHealth(probePort);
-    const timer = setInterval(() => {
-      probeConnectorHealth(probePort);
-    }, ConnectorHealthIntervalMs);
-    return () => clearInterval(timer);
-  }, [probePort, probeConnectorHealth]);
 
   const retry = () => {
     revalidateConnector(retryRevalidateArg(state));
@@ -130,7 +115,7 @@ export function useConnector(options: UseConnectorOptions = {}) {
     state,
     healthState,
     authError,
-    attempts: retryAttempts?.attempts ?? 0,
+    attempts,
     retry,
     check,
     probeHealth,

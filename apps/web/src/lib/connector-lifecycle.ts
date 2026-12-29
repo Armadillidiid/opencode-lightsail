@@ -1,4 +1,4 @@
-import { isValidConnectorPort } from "@opencode-bazook/client-runtime";
+import { isValidConnectorPort } from "@opencode-bazook/client-runtime/connector/credentials";
 import {
   connectorConnectedSnapshot,
   isConnectorRetryable,

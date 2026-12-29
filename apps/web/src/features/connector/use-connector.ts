@@ -1,5 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime/connector/credentials";
 import {
   authenticateConnectorAtom,
   connectorHealthPortAtom,

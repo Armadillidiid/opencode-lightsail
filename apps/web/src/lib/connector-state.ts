@@ -1,8 +1,8 @@
+import type { ConnectorFragmentErrorReason } from "@opencode-bazook/client-runtime/connector/connection";
 import {
   classifyConnectorFailure,
   type ConnectorClientError,
-  type ConnectorFragmentErrorReason,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/failure";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 
 export type DisconnectedNotice =

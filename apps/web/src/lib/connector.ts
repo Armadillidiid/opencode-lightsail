@@ -1,19 +1,29 @@
 import {
   ConnectorConnection,
-  ConnectorHealth,
-  ConnectorHttpCache,
-  ConnectorUnauthorized,
-  browserSessionStorage,
+  layerConnectorConnection,
+} from "@opencode-bazook/client-runtime/connector/connection";
+import {
   connectorBaseUrl,
   isValidConnectorPort,
-  layerConnectorConnection,
-  layerConnectorHealth,
-  layerConnectorHttpCache,
-  layerConnectorStorage,
-  type ConnectorClientError,
   type ConnectorCredentials,
+} from "@opencode-bazook/client-runtime/connector/credentials";
+import {
+  ConnectorUnauthorized,
+  type ConnectorClientError,
+} from "@opencode-bazook/client-runtime/connector/failure";
+import {
+  ConnectorHealth,
+  layerConnectorHealth,
+} from "@opencode-bazook/client-runtime/connector/health";
+import {
+  ConnectorHttpCache,
+  layerConnectorHttpCache,
+} from "@opencode-bazook/client-runtime/connector/http-cache";
+import {
+  browserSessionStorage,
+  layerConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/storage";
 import type {
   ConnectorDescriptor,
   DeploymentRequest,

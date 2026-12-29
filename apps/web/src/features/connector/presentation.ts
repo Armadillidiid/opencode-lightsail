@@ -1,4 +1,4 @@
-import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
+import { connectorBaseUrl } from "@opencode-bazook/client-runtime/connector/credentials";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import {
   deriveConnectorLifecycle,

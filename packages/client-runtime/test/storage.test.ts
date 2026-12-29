@@ -1,14 +1,16 @@
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Option, Redacted, Result } from "effect";
 import {
-  browserSessionStorage,
   ConnectorConnection,
-  ConnectorStorageKey,
   layerConnectorConnection,
+} from "../src/connector/connection.ts";
+import {
+  browserSessionStorage,
+  ConnectorStorageKey,
   layerConnectorStorage,
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "../src/index.ts";
+} from "../src/connector/storage.ts";
 
 const token = "C".repeat(43);
 const port = 48456;

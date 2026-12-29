@@ -19,8 +19,6 @@ import {
   type ConnectorClientError,
 } from "./failure.ts";
 
-export * from "./failure.ts";
-
 export const DefaultConnectorTimeout = Duration.seconds(5);
 
 const layerConnectorAuth = (token: Redacted.Redacted<string>) =>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { SubmitEvent } from "react";
-import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime/connector/credentials";
 import { Redacted, Result } from "effect";
 import { parseConnectorTokenInput } from "./commands.ts";
 import type { UsePortInputController } from "./use-port-input.ts";

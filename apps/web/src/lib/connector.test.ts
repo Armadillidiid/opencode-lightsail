@@ -5,7 +5,7 @@ import {
   ConnectorStorageKey,
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/storage";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import type {
   ConnectorHealthState,

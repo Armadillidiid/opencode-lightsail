@@ -6,7 +6,7 @@ import {
   ConnectorTimeout,
   ConnectorUnauthorized,
   ConnectorUnreachable,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/failure";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import {
   connectorConnectedSnapshot,

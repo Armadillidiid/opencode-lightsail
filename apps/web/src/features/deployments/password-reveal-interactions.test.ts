@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { RegistryContext } from "@effect/atom-react";
+import { ConnectorPasswordRevealUnavailable } from "@opencode-bazook/client-runtime/connector/failure";
 import {
-  ConnectorPasswordRevealUnavailable,
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/storage";
 import type {
   ConnectorDescriptor,
   DeploymentPasswordReveal,

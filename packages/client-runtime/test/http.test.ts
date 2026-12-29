@@ -7,9 +7,6 @@ import type {
 import {
   ConnectorConflict,
   ConnectorForbidden,
-  ConnectorHealth,
-  ConnectorHttp,
-  ConnectorHttpCache,
   ConnectorInvalidRequest,
   ConnectorNotFound,
   ConnectorPasswordRevealUnavailable,
@@ -18,10 +15,16 @@ import {
   ConnectorUnauthorized,
   ConnectorUnreachable,
   classifyConnectorFailure,
+} from "../src/connector/failure.ts";
+import {
+  ConnectorHealth,
   layerConnectorHealth,
-  layerConnectorHttp,
+} from "../src/connector/health.ts";
+import {
+  ConnectorHttpCache,
   layerConnectorHttpCache,
-} from "../src/index.ts";
+} from "../src/connector/http-cache.ts";
+import { ConnectorHttp, layerConnectorHttp } from "../src/connector/http.ts";
 
 const token = "A".repeat(43);
 const baseUrl = "http://127.0.0.1:48456";

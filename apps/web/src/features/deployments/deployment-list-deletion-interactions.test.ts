@@ -3,7 +3,7 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/storage";
 import type {
   DeploymentSnapshot,
   DeploymentSummary,

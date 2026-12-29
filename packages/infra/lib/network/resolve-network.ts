@@ -188,7 +188,11 @@ const describeRouteTarget = (route: Route): RouteTarget => {
   return { kind: undefined, label: "unknown target", id: "unknown" };
 };
 
-const validateDefaultRoute = (
+/**
+ * Validates the effective route table's IPv4 default routes and selects the
+ * active route, preferring an internet gateway over a NAT gateway.
+ */
+const selectDefaultRoute = (
   routeTable: RouteTable | undefined,
   subnetId: string,
 ): ClassifiedRoute => {
@@ -501,7 +505,7 @@ const validateSubnet = async (
     throw new Error("Subnet is missing required identifiers after validation");
   }
   const routeTable = activeRouteTableFor(routeTables, subnetId, vpcId);
-  const route = validateDefaultRoute(routeTable, subnetId);
+  const route = selectDefaultRoute(routeTable, subnetId);
   validateExposureCompatibility(exposure, subnetId, route);
   if (route.kind === "igw") {
     validateIgwBlockPublicAccess(subnet, vpcId);

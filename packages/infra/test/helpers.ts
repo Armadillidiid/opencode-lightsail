@@ -11,14 +11,31 @@ import { MAX_USER_DATA_RAW_BYTES } from "../lib/user-data/constants.ts";
 import type { UserDataValues } from "../lib/user-data/types.ts";
 
 export const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
-export const TEST_STACK_NAME = `OpenCodeBazook-${TEST_DEPLOYMENT_ID}`;
-export const TEST_BUCKET_NAME = `opencode-bazook-${TEST_DEPLOYMENT_ID}`;
+export const testStackName = (deploymentId: string): string =>
+  `OpenCodeBazook-${deploymentId}`;
+export const testBucketName = (deploymentId: string): string =>
+  `opencode-bazook-${deploymentId}`;
+export const testSecretsParameterName = (deploymentId: string): string =>
+  `/opencode-bazook/${deploymentId}/secrets.env`;
+export const testTailscaleAuthKeyParameterName = (
+  deploymentId: string,
+): string => `/opencode-bazook/${deploymentId}/tailscale-auth-key`;
+export const testKeyPairName = (deploymentId: string): string =>
+  `opencode-bazook-${deploymentId}-key`;
+
+export const TEST_STACK_NAME = testStackName(TEST_DEPLOYMENT_ID);
+export const TEST_BUCKET_NAME = testBucketName(TEST_DEPLOYMENT_ID);
+export const TEST_SECRETS_PARAMETER_NAME =
+  testSecretsParameterName(TEST_DEPLOYMENT_ID);
+export const TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME =
+  testTailscaleAuthKeyParameterName(TEST_DEPLOYMENT_ID);
+export const TEST_KEY_PAIR_NAME = testKeyPairName(TEST_DEPLOYMENT_ID);
 
 export const USER_DATA_FIXTURE: UserDataValues = {
   stackName: TEST_STACK_NAME,
   hostname: "test.example.com",
   bucketName: TEST_BUCKET_NAME,
-  secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
+  secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
   region: "eu-west-2",
   opencodeVersion: "2.6.4",
   backupRetentionDays: 30,
@@ -34,7 +51,7 @@ export const TAILSCALE_FIXTURE: UserDataValues = {
     hostname: "box.tail1234.ts.net",
     access: "serve",
     httpsPort: 443,
-    authKeyParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
+    authKeyParameterName: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
   },
 };
 

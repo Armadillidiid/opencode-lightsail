@@ -2,12 +2,17 @@ import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
 import { DeploymentRequest } from "@opencode-bazook/contracts";
 import { configSchema, loadConfig } from "@opencode-bazook/infra";
+import {
+  TEST_DEPLOYMENT_ID,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
+} from "./helpers/deployment.ts";
 
 const environment = { CDK_DEFAULT_ACCOUNT: "123456789012" };
-const deploymentId = "123e4567-e89b-12d3-a456-426614174000";
 
 const decodeRequest = (input: unknown): DeploymentRequest =>
-  Schema.decodeUnknownSync(DeploymentRequest)(input);
+  Schema.decodeUnknownSync(DeploymentRequest, {
+    onExcessProperty: "error",
+  })(input);
 
 const contractAccepts = (input: unknown): boolean => {
   try {
@@ -18,23 +23,40 @@ const contractAccepts = (input: unknown): boolean => {
   }
 };
 
-const infraAccepts = (context: Record<string, unknown>): boolean =>
+const infraAcceptsConfig = (context: Record<string, unknown>): boolean =>
   configSchema.safeParse({
-    deploymentId,
     ...context,
     environment,
   }).success;
 
-const loadDecoded = (decoded: DeploymentRequest) =>
+/**
+ * Shared DeploymentRequest fields must agree between contract and infra.
+ * deploymentId is infra-only (injected by server/CLI), never part of
+ * DeploymentRequest, so shared-field checks supply it explicitly to infra.
+ */
+const infraAcceptsSharedRequestField = (
+  context: Record<string, unknown>,
+): boolean =>
+  infraAcceptsConfig({
+    ...context,
+    deploymentId: TEST_DEPLOYMENT_ID,
+  });
+
+const loadRawContext = (context: Record<string, unknown>) =>
+  loadConfig((key) => context[key], environment);
+
+const loadDecodedWithInjectedDeploymentId = (decoded: DeploymentRequest) =>
   loadConfig(
     (key) =>
-      key === "deploymentId" ? deploymentId : Reflect.get(decoded, key),
+      key === "deploymentId" ? TEST_DEPLOYMENT_ID : Reflect.get(decoded, key),
     environment,
   );
 
-const loadContext = (context: Record<string, unknown>) =>
+const loadContextWithInjectedDeploymentId = (
+  context: Record<string, unknown>,
+) =>
   loadConfig(
-    (key) => (key === "deploymentId" ? deploymentId : context[key]),
+    (key) => (key === "deploymentId" ? TEST_DEPLOYMENT_ID : context[key]),
     environment,
   );
 
@@ -83,7 +105,7 @@ const fieldCases: ReadonlyArray<{
   { field: "tailscaleHttpsPort", value: "443.0", accepted: false },
   {
     field: "tailscaleAuthKeyParameterName",
-    value: "/opencode-bazook/" + deploymentId + "/tailscale-auth-key",
+    value: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     accepted: true,
   },
   {
@@ -101,14 +123,32 @@ describe("DeploymentRequest / infra config parity", () => {
     ({ field, value, accepted }) => {
       const input = { [field]: value };
       expect(contractAccepts(input)).toBe(accepted);
-      expect(infraAccepts(input)).toBe(accepted);
+      expect(infraAcceptsSharedRequestField(input)).toBe(accepted);
     },
   );
+
+  it("requires deploymentId in infra config while a DeploymentRequest omits it", () => {
+    expect(contractAccepts({})).toBe(true);
+    expect(infraAcceptsConfig({})).toBe(false);
+    expect(infraAcceptsConfig({ deploymentId: TEST_DEPLOYMENT_ID })).toBe(true);
+    expect(() => loadRawContext({})).toThrow(/Context "deploymentId"/);
+  });
+
+  it("rejects deploymentId as a DeploymentRequest field while infra config requires it", () => {
+    expect(contractAccepts({ deploymentId: TEST_DEPLOYMENT_ID })).toBe(false);
+    expect(() => decodeRequest({ deploymentId: TEST_DEPLOYMENT_ID })).toThrow();
+    expect(infraAcceptsConfig({ deploymentId: TEST_DEPLOYMENT_ID })).toBe(true);
+    expect(() => loadRawContext({ deploymentId: "NOT-A-UUID" })).toThrow(
+      /Context "deploymentId"/,
+    );
+  });
 
   it("coerces digit-string backupRetentionDays identically", () => {
     const decoded = decodeRequest({ backupRetentionDays: "30" });
     expect(decoded.backupRetentionDays).toBe(30);
-    expect(loadDecoded(decoded).backupRetentionDays).toBe(30);
+    expect(
+      loadDecodedWithInjectedDeploymentId(decoded).backupRetentionDays,
+    ).toBe(30);
   });
 
   it("coerces digit-string tailscaleHttpsPort identically", () => {
@@ -118,7 +158,9 @@ describe("DeploymentRequest / infra config parity", () => {
       tailscaleHttpsPort: "8443",
     });
     expect(decoded.tailscaleHttpsPort).toBe(8443);
-    expect(loadDecoded(decoded).tailscale?.httpsPort).toBe(8443);
+    expect(
+      loadDecodedWithInjectedDeploymentId(decoded).tailscale?.httpsPort,
+    ).toBe(8443);
   });
 
   const crossFieldFailures: ReadonlyArray<{
@@ -167,8 +209,12 @@ describe("DeploymentRequest / infra config parity", () => {
     ({ context, message }) => {
       expect(contractAccepts(context)).toBe(true);
       const decoded = decodeRequest(context);
-      expect(() => loadDecoded(decoded)).toThrow(message);
-      expect(() => loadContext(context)).toThrow(message);
+      expect(() => loadDecodedWithInjectedDeploymentId(decoded)).toThrow(
+        message,
+      );
+      expect(() => loadContextWithInjectedDeploymentId(context)).toThrow(
+        message,
+      );
     },
   );
 
@@ -177,7 +223,7 @@ describe("DeploymentRequest / infra config parity", () => {
       dnsMode: "route53",
       hostedZoneId: "Z1234567890ABC",
     });
-    expect(loadDecoded(route53).dns).toEqual({
+    expect(loadDecodedWithInjectedDeploymentId(route53).dns).toEqual({
       mode: "route53",
       hostedZoneId: "Z1234567890ABC",
     });
@@ -188,12 +234,11 @@ describe("DeploymentRequest / infra config parity", () => {
       tailscaleAccess: "funnel",
       tailscaleHttpsPort: "8443",
     });
-    expect(loadDecoded(tailscale).tailscale).toEqual({
+    expect(loadDecodedWithInjectedDeploymentId(tailscale).tailscale).toEqual({
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
-      authKeyParameterName:
-        "/opencode-bazook/" + deploymentId + "/tailscale-auth-key",
+      authKeyParameterName: TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
     });
   });
 });

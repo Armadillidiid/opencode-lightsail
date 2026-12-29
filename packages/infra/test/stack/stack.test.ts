@@ -9,9 +9,16 @@ import {
   assertShellSyntax,
   TEST_BUCKET_NAME,
   TEST_DEPLOYMENT_ID,
+  TEST_KEY_PAIR_NAME,
+  TEST_SECRETS_PARAMETER_NAME,
   TEST_STACK_NAME,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
   USER_DATA_BUDGET_BYTES,
   USER_DATA_ENCODED_BUDGET_BYTES,
+  testBucketName,
+  testKeyPairName,
+  testSecretsParameterName,
+  testStackName,
   userDataSizes,
 } from "../helpers.ts";
 import {
@@ -57,18 +64,18 @@ describe("OpenCodeBazookStack", () => {
       { deploymentId: alternateId },
       TEST_NETWORK,
     );
-    expect(alternate.stack.stackName).toBe(`OpenCodeBazook-${alternateId}`);
+    expect(alternate.stack.stackName).toBe(testStackName(alternateId));
     const alternateTemplate = Template.fromStack(alternate.stack);
     alternateTemplate.hasResourceProperties("AWS::S3::Bucket", {
-      BucketName: `opencode-bazook-${alternateId}`,
+      BucketName: testBucketName(alternateId),
     });
     alternateTemplate.hasResourceProperties("AWS::EC2::KeyPair", {
-      KeyName: `opencode-bazook-${alternateId}-key`,
+      KeyName: testKeyPairName(alternateId),
     });
     const { statements } = instanceRoleAndPolicy(alternateTemplate);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain(`parameter/opencode-bazook/${alternateId}/secrets.env`);
+    ).toContain(`parameter${testSecretsParameterName(alternateId)}`);
   });
 
   it("requires a valid deployment id with no legacy stack fallback", () => {
@@ -148,7 +155,7 @@ describe("OpenCodeBazookStack", () => {
     const keyPairs = findResources(template, "AWS::EC2::KeyPair");
     expect(keyPairs).toHaveLength(1);
     expect(propertiesOf(keyPairs[0])).toEqual({
-      KeyName: `opencode-bazook-${TEST_DEPLOYMENT_ID}-key`,
+      KeyName: TEST_KEY_PAIR_NAME,
       KeyType: "ed25519",
       KeyFormat: "pem",
     });
@@ -356,7 +363,7 @@ describe("OpenCodeBazookStack", () => {
     ]);
     const secretsResource = JSON.stringify(secretsStatement.Resource);
     expect(secretsResource).toContain(
-      `:ssm:eu-west-2:123456789012:parameter/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
+      `:ssm:eu-west-2:123456789012:parameter${TEST_SECRETS_PARAMETER_NAME}`,
     );
     expect(secretsResource).not.toContain("*");
 
@@ -626,9 +633,7 @@ describe("OpenCodeBazookStack", () => {
     const custom = Template.fromStack(override.stack);
     const config = override.config;
     const keyPair = firstResource(custom, "AWS::EC2::KeyPair");
-    expect(propertiesOf(keyPair).KeyName).toBe(
-      `opencode-bazook-${TEST_DEPLOYMENT_ID}-key`,
-    );
+    expect(propertiesOf(keyPair).KeyName).toBe(TEST_KEY_PAIR_NAME);
     const instance = firstResource(custom, "AWS::EC2::Instance");
     expect(propertiesOf(instance)).toMatchObject({
       InstanceType: "t3.large",
@@ -645,7 +650,7 @@ describe("OpenCodeBazookStack", () => {
     const { statements } = instanceRoleAndPolicy(custom);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain(`parameter/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`);
+    ).toContain(`parameter${TEST_SECRETS_PARAMETER_NAME}`);
     expect(config.instanceName).toBe("custom-box");
   });
 
@@ -694,12 +699,12 @@ describe("OpenCodeBazookStack", () => {
       BucketName: TEST_BUCKET_NAME,
     });
     longName.hasResourceProperties("AWS::EC2::KeyPair", {
-      KeyName: `opencode-bazook-${TEST_DEPLOYMENT_ID}-key`,
+      KeyName: TEST_KEY_PAIR_NAME,
     });
     const { statements } = instanceRoleAndPolicy(longName);
     expect(
       JSON.stringify(statementBySid(statements, "SecretsParameter")),
-    ).toContain(`parameter/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`);
+    ).toContain(`parameter${TEST_SECRETS_PARAMETER_NAME}`);
   });
 });
 
@@ -759,7 +764,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
           [
             "arn:",
             { Ref: "AWS::Partition" },
-            `:ssm:eu-west-2:123456789012:parameter/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
+            `:ssm:eu-west-2:123456789012:parameter${TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME}`,
           ],
         ],
       },

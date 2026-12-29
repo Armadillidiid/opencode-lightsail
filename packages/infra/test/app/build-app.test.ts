@@ -17,7 +17,13 @@ import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
 import { createNetworkFakeClient } from "../helpers/ec2-fake.ts";
-import { TEST_BUCKET_NAME, TEST_DEPLOYMENT_ID } from "../helpers.ts";
+import {
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_STACK_NAME,
+  testBucketName,
+  testStackName,
+} from "../helpers.ts";
 
 const TEST_ACCOUNT = "123456789012";
 const TEST_REGION = "eu-west-2";
@@ -172,7 +178,7 @@ describe("buildOpenCodeBazookApp", () => {
     });
 
     expect(result.config).toBe(config);
-    expect(result.stack.stackName).toBe(`OpenCodeBazook-${TEST_DEPLOYMENT_ID}`);
+    expect(result.stack.stackName).toBe(TEST_STACK_NAME);
     expect(result.network).toEqual({
       vpcId: VPC_ID,
       subnetId: SUBNET_ID,
@@ -309,8 +315,8 @@ describe("buildOpenCodeBazookApp", () => {
       assetsDir: packageAssetsDir,
     });
 
-    expect(result.stack.stackName).toBe(`OpenCodeBazook-${deploymentId}`);
-    expect(result.config.bucketName).toBe(`opencode-bazook-${deploymentId}`);
+    expect(result.stack.stackName).toBe(testStackName(deploymentId));
+    expect(result.config.bucketName).toBe(testBucketName(deploymentId));
   });
 
   it("exports the builder and default CDK feature-flag context from the package root", async () => {
@@ -318,9 +324,7 @@ describe("buildOpenCodeBazookApp", () => {
     const defaults = await import("@opencode-bazook/infra/default-context");
 
     expect(typeof root.buildOpenCodeBazookApp).toBe("function");
-    expect(root.stackNameFor(TEST_DEPLOYMENT_ID)).toBe(
-      `OpenCodeBazook-${TEST_DEPLOYMENT_ID}`,
-    );
+    expect(root.stackNameFor(TEST_DEPLOYMENT_ID)).toBe(TEST_STACK_NAME);
     expect(root.DEFAULT_CDK_CONTEXT).toBe(defaults.DEFAULT_CDK_CONTEXT);
     expect(
       defaults.DEFAULT_CDK_CONTEXT["@aws-cdk/core:newStyleStackSynthesis"],

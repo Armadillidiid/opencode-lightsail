@@ -2,7 +2,11 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
-import { TAILSCALE_FIXTURE, TEST_DEPLOYMENT_ID } from "../helpers.ts";
+import {
+  TAILSCALE_FIXTURE,
+  TEST_DEPLOYMENT_ID,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
+} from "../helpers.ts";
 
 const scriptPath = fileURLToPath(
   new URL("../../scripts/render-tailscale-setup.ts", import.meta.url),
@@ -70,7 +74,7 @@ describe("render-tailscale-setup command", () => {
     ]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(
-      `K="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
+      `K="${TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME}"`,
     );
     expect(result.stdout).toContain('A="serve"');
     expect(result.stdout).toContain('P="443"');

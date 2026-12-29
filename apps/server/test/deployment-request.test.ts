@@ -8,16 +8,17 @@ import {
   validateDeploymentRequest,
   type ValidatedDeploymentInput,
 } from "../src/deployments/request.ts";
+import {
+  TEST_BUCKET_NAME,
+  TEST_DEPLOYMENT_ID,
+  TEST_SECRETS_PARAMETER_NAME,
+  TEST_STACK_ID,
+  identity,
+  testBucketName,
+  testSecretsParameterName,
+  testStackId,
+} from "./helpers/deployment.ts";
 
-const identity: AwsIdentity = {
-  profile: "dev",
-  account: "123456789012",
-  arn: "arn:aws:iam::123456789012:user/operator",
-  defaultRegion: "eu-west-2",
-};
-
-const deploymentId = "123e4567-e89b-12d3-a456-426614174000";
-const stackId = "OpenCodeBazook-" + deploymentId;
 const otherDeploymentId = "9f8e7d6c-5b4a-4321-8fed-cba987654321";
 
 const decode = (value: unknown): DeploymentRequest =>
@@ -28,9 +29,12 @@ const decode = (value: unknown): DeploymentRequest =>
 const success = (
   value: unknown,
   id: AwsIdentity = identity,
-  generatedId: string = deploymentId,
+  generatedId: string = TEST_DEPLOYMENT_ID,
 ): ValidatedDeploymentInput => {
-  const result = validateDeploymentRequest(decode(value), id, generatedId);
+  const result = validateDeploymentRequest(decode(value), id, {
+    id: generatedId,
+    stackId: testStackId(generatedId),
+  });
   if (Result.isFailure(result)) {
     throw new Error(result.failure);
   }
@@ -40,9 +44,12 @@ const success = (
 const failure = (
   value: unknown,
   id: AwsIdentity = identity,
-  generatedId: string = deploymentId,
+  generatedId: string = TEST_DEPLOYMENT_ID,
 ): string => {
-  const result = validateDeploymentRequest(decode(value), id, generatedId);
+  const result = validateDeploymentRequest(decode(value), id, {
+    id: generatedId,
+    stackId: testStackId(generatedId),
+  });
   if (Result.isSuccess(result)) {
     throw new Error("expected validation failure");
   }
@@ -83,41 +90,43 @@ describe("deployment request validation", () => {
       stackId: "OtherStack",
     };
     const rejectUnchecked = () =>
-      validateDeploymentRequest(requestWithStackId, identity, deploymentId);
+      validateDeploymentRequest(requestWithStackId, identity, {
+        id: TEST_DEPLOYMENT_ID,
+        stackId: TEST_STACK_ID,
+      });
     expect(typeof rejectUnchecked).toBe("function");
   });
 
   it("maps an empty request to infra defaults using the active identity", () => {
     const validated = success({});
-    expect(validated.deploymentId).toBe(deploymentId);
-    expect(validated.stackId).toBe(stackId);
+    expect(validated.identity.id).toBe(TEST_DEPLOYMENT_ID);
+    expect(validated.identity.stackId).toBe(TEST_STACK_ID);
     expect(validated.account).toBe("123456789012");
     expect(validated.region).toBe("eu-west-2");
     expect(validated.profile).toBe("dev");
     expect(validated.config).toMatchObject({
-      deploymentId,
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "opencode.example.com",
       instanceName: "opencode-bazook",
       instanceType: "t3.medium",
       region: "eu-west-2",
-      bucketName: "opencode-bazook-" + deploymentId,
-      secretsParameterName: "/opencode-bazook/" + deploymentId + "/secrets.env",
+      bucketName: TEST_BUCKET_NAME,
+      secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
       backupRetentionDays: 30,
       exposure: "caddy",
       tlsMode: "auto",
     });
-    expect(validated.context).toEqual({ deploymentId });
+    expect(validated.context).toEqual({ deploymentId: TEST_DEPLOYMENT_ID });
   });
 
   it("namespaces defaults from the generated deployment id", () => {
     const validated = success({}, identity, otherDeploymentId);
-    expect(validated.deploymentId).toBe(otherDeploymentId);
-    expect(validated.stackId).toBe("OpenCodeBazook-" + otherDeploymentId);
+    expect(validated.identity.id).toBe(otherDeploymentId);
+    expect(validated.identity.stackId).toBe(testStackId(otherDeploymentId));
     expect(validated.config).toMatchObject({
       deploymentId: otherDeploymentId,
-      bucketName: "opencode-bazook-" + otherDeploymentId,
-      secretsParameterName:
-        "/opencode-bazook/" + otherDeploymentId + "/secrets.env",
+      bucketName: testBucketName(otherDeploymentId),
+      secretsParameterName: testSecretsParameterName(otherDeploymentId),
     });
     expect(validated.context).toEqual({ deploymentId: otherDeploymentId });
   });
@@ -150,19 +159,19 @@ describe("deployment request validation", () => {
       region: "us-east-1",
     });
     expect(validated.config).toMatchObject({
-      deploymentId,
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "oc.example.com",
       instanceName: "bazook",
       instanceType: "t3.large",
       opencodeVersion: "2.7.0",
       region: "us-east-1",
       bucketName: "my-bazook-bucket",
-      secretsParameterName: "/opencode-bazook/" + deploymentId + "/secrets.env",
+      secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
       backupRetentionDays: 14,
     });
     expect(validated.region).toBe("us-east-1");
     expect(validated.context).toEqual({
-      deploymentId,
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "oc.example.com",
       instanceName: "bazook",
       instanceType: "t3.large",

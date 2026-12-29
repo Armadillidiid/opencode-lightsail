@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../lib/config/load-config.ts";
-
-const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
+import { TEST_BUCKET_NAME, TEST_DEPLOYMENT_ID } from "../helpers.ts";
 
 const reader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
@@ -29,7 +28,7 @@ describe("loadConfig explicit environment", () => {
     });
 
     expect(config.region).toBe("us-east-1");
-    expect(config.bucketName).toBe(`opencode-bazook-${TEST_DEPLOYMENT_ID}`);
+    expect(config.bucketName).toBe(TEST_BUCKET_NAME);
     expect(snapshotEnv()).toEqual(before);
   });
 });

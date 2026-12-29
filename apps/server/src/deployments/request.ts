@@ -6,13 +6,12 @@ import type {
 import {
   CONFIG_CONTEXT_KEYS,
   loadConfig,
-  stackNameFor,
   type ResolvedConfig,
 } from "@opencode-bazook/infra";
+import type { DeploymentIdentity } from "./identity.ts";
 
 export interface ValidatedDeploymentInput {
-  readonly deploymentId: string;
-  readonly stackId: string;
+  readonly identity: DeploymentIdentity;
   readonly account: string;
   readonly region: string;
   readonly profile: string | null;
@@ -30,12 +29,12 @@ export interface ValidatedDeploymentInput {
  */
 export const validateDeploymentRequest = (
   request: DeploymentRequest,
-  identity: AwsIdentity,
-  deploymentId: string,
+  awsIdentity: AwsIdentity,
+  deployment: DeploymentIdentity,
 ): Result.Result<ValidatedDeploymentInput, string> => {
-  const region = request.region ?? identity.defaultRegion;
+  const region = request.region ?? awsIdentity.defaultRegion;
 
-  const context: Record<string, unknown> = { deploymentId };
+  const context: Record<string, unknown> = { deploymentId: deployment.id };
   for (const key of CONFIG_CONTEXT_KEYS) {
     if (key === "deploymentId") {
       continue;
@@ -49,7 +48,7 @@ export const validateDeploymentRequest = (
   let config: ResolvedConfig;
   try {
     config = loadConfig((key) => context[key], {
-      CDK_DEFAULT_ACCOUNT: identity.account,
+      CDK_DEFAULT_ACCOUNT: awsIdentity.account,
       CDK_DEFAULT_REGION: region,
     });
   } catch (error) {
@@ -57,11 +56,10 @@ export const validateDeploymentRequest = (
   }
 
   return Result.succeed({
-    deploymentId,
-    stackId: stackNameFor(deploymentId),
-    account: identity.account,
+    identity: deployment,
+    account: awsIdentity.account,
     region,
-    profile: identity.profile,
+    profile: awsIdentity.profile,
     config,
     context,
   });

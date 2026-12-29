@@ -101,53 +101,71 @@ interface ClassifiedRoute {
   readonly target: RouteTarget;
 }
 
-interface RouteTargetField {
-  readonly property: keyof Route;
-  readonly label: string;
-  readonly prefix?: string;
-  readonly prefixedLabel?: string;
-  readonly prefixedKind?: EgressKind;
+const nonEmptyString = (value: string | undefined): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+interface RouteTargetRule {
+  readonly field: (route: Route) => string | undefined;
+  readonly classify: (id: string) => RouteTarget;
 }
 
-const ROUTE_TARGET_FIELDS: readonly RouteTargetField[] = [
+const rejectedRouteTarget =
+  (label: string) =>
+  (id: string): RouteTarget => ({ kind: undefined, label, id });
+
+const ROUTE_TARGET_RULES: readonly RouteTargetRule[] = [
   {
-    property: "GatewayId",
-    label: "gateway",
-    prefix: INTERNET_GATEWAY_PREFIX,
-    prefixedLabel: "internet gateway",
-    prefixedKind: "igw",
+    field: (route) => route.GatewayId,
+    classify: (id) =>
+      id.startsWith(INTERNET_GATEWAY_PREFIX)
+        ? { kind: "igw", label: "internet gateway", id }
+        : { kind: undefined, label: "gateway", id },
   },
   {
-    property: "NatGatewayId",
-    label: "NAT gateway",
-    prefix: NAT_GATEWAY_PREFIX,
-    prefixedKind: "nat",
+    field: (route) => route.NatGatewayId,
+    classify: (id) =>
+      id.startsWith(NAT_GATEWAY_PREFIX)
+        ? { kind: "nat", label: "NAT gateway", id }
+        : { kind: undefined, label: "NAT gateway", id },
   },
-  { property: "TransitGatewayId", label: "transit gateway" },
-  { property: "InstanceId", label: "instance" },
-  { property: "NetworkInterfaceId", label: "network interface" },
-  { property: "VpcPeeringConnectionId", label: "VPC peering connection" },
   {
-    property: "EgressOnlyInternetGatewayId",
-    label: "egress-only internet gateway",
+    field: (route) => route.TransitGatewayId,
+    classify: rejectedRouteTarget("transit gateway"),
   },
-  { property: "CarrierGatewayId", label: "carrier gateway" },
-  { property: "LocalGatewayId", label: "local gateway" },
-  { property: "CoreNetworkArn", label: "core network" },
+  {
+    field: (route) => route.InstanceId,
+    classify: rejectedRouteTarget("instance"),
+  },
+  {
+    field: (route) => route.NetworkInterfaceId,
+    classify: rejectedRouteTarget("network interface"),
+  },
+  {
+    field: (route) => route.VpcPeeringConnectionId,
+    classify: rejectedRouteTarget("VPC peering connection"),
+  },
+  {
+    field: (route) => route.EgressOnlyInternetGatewayId,
+    classify: rejectedRouteTarget("egress-only internet gateway"),
+  },
+  {
+    field: (route) => route.CarrierGatewayId,
+    classify: rejectedRouteTarget("carrier gateway"),
+  },
+  {
+    field: (route) => route.LocalGatewayId,
+    classify: rejectedRouteTarget("local gateway"),
+  },
+  {
+    field: (route) => route.CoreNetworkArn,
+    classify: rejectedRouteTarget("core network"),
+  },
 ];
 
 const describeRouteTarget = (route: Route): RouteTarget => {
-  for (const field of ROUTE_TARGET_FIELDS) {
-    const value = route[field.property];
-    if (typeof value !== "string" || value.length === 0) continue;
-    if (field.prefix !== undefined && value.startsWith(field.prefix)) {
-      return {
-        kind: field.prefixedKind,
-        label: field.prefixedLabel ?? field.label,
-        id: value,
-      };
-    }
-    return { kind: undefined, label: field.label, id: value };
+  for (const rule of ROUTE_TARGET_RULES) {
+    const id = nonEmptyString(rule.field(route));
+    if (id !== undefined) return rule.classify(id);
   }
   return { kind: undefined, label: "unknown target", id: "unknown" };
 };

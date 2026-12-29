@@ -187,6 +187,40 @@ describe("resolveNetwork route validation", () => {
       {
         route: {
           DestinationCidrBlock: "0.0.0.0/0",
+          EgressOnlyInternetGatewayId: "eigw-0123456789abcdef0",
+          State: "active",
+        },
+        pattern: /egress-only internet gateway "eigw-0123456789abcdef0"/,
+      },
+      {
+        route: {
+          DestinationCidrBlock: "0.0.0.0/0",
+          CarrierGatewayId: "cagw-0123456789abcdef0",
+          State: "active",
+        },
+        pattern: /carrier gateway "cagw-0123456789abcdef0"/,
+      },
+      {
+        route: {
+          DestinationCidrBlock: "0.0.0.0/0",
+          LocalGatewayId: "lgw-0123456789abcdef0",
+          State: "active",
+        },
+        pattern: /local gateway "lgw-0123456789abcdef0"/,
+      },
+      {
+        route: {
+          DestinationCidrBlock: "0.0.0.0/0",
+          CoreNetworkArn:
+            "arn:aws:networkmanager::123456789012:core-network/core-network-0123456789abcdef0",
+          State: "active",
+        },
+        pattern:
+          /core network "arn:aws:networkmanager::123456789012:core-network\/core-network-0123456789abcdef0"/,
+      },
+      {
+        route: {
+          DestinationCidrBlock: "0.0.0.0/0",
           GatewayId: "vgw-0123456789abcdef0",
           State: "active",
         },

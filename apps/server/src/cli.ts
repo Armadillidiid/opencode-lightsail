@@ -45,13 +45,14 @@ import {
   recheckAwsCallerIdentity,
   resolveAwsLoginPlan,
   runAwsLogin,
-  type AwsAuthError,
-  type AwsCallerIdentity,
-  type AwsCliRunner,
-  type AwsLoginPlan,
-  type AwsProfilesLoader,
 } from "./aws/auth.ts";
-import { runAwsCliWithSpawner } from "./aws/cli.ts";
+import type { AwsProfilesLoader } from "./aws/auth-plan.ts";
+import type {
+  AwsAuthError,
+  AwsCallerIdentity,
+  AwsLoginPlan,
+} from "./aws/auth-parsing.ts";
+import { runAwsCliWithSpawner, type AwsCliRunner } from "./aws/cli.ts";
 import type { AwsIdentityService } from "./aws/identity.ts";
 import { RedactedLoggerLive } from "./http/logging.ts";
 import { makeServerLiveForToken } from "./server.ts";

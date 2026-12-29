@@ -4,6 +4,10 @@ The deployment kept ADR 0002's existing-VPC-only model but assumed every placeme
 
 Amends the compute/network, DNS/outputs, and related consequences in [ADR 0002](0002-opencode-bazook-on-ec2.md). The stack still creates no VPC, subnet, internet gateway, or NAT resources; IPv4-only and current SSH ingress remain unchanged.
 
+## Status
+
+accepted (2026-12-29)
+
 ## Decision
 
 - Existing-network ownership and VPC discovery stay unchanged: explicit `subnetId`, default VPC, or the region's only VPC. No VPC, subnet, internet gateway, NAT gateway, or route-table resources are created.

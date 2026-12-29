@@ -118,7 +118,27 @@ The process on the operator's computer that gives the hosted frontend access to 
 
 ## Deployment
 
-One tracked attempt by the Local connector to synthesize and deploy its own CloudFormation stack through the AWS CDK Toolkit Library using the active AWS identity. Each Deployment owns one stack named `OpenCodeBazook-<deploymentId>`; the Local connector generates the Deployment id (a lowercase UUID) and exposes the stack name as `stackId`. Every deployment path, including manual CDK CLI use, requires `deploymentId` as a lowercase UUID. A Deployment moves from queued through running phases and ends succeeded or failed, and records Deployment events. Its `deploying` phase includes waiting for the Instance `CreationPolicy` signal (up to 10 minutes) and CloudFormation rollback on failure. The Local connector runs at most one Deployment at a time. Multiple Deployments may share an `instanceName`; the Deployment id namespaces each Deployment's stack and derived resource defaults. Destroying one Deployment's stack affects only that Deployment. Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment; uniqueness is operator-owned with no cross-stack validation and no DNS retain behavior. A failed create/rollback stack remains for diagnostics and manual cleanup but does not block the next Deployment; existing manually deployed `OpenCodeBazook` stacks are untouched. Connector destroy/cancel behavior, persistent Deployment history/restart discovery, and deployment list/destroy UI are follow-up work.
+One tracked attempt by the Local connector to synthesize and deploy its own CloudFormation stack through the AWS CDK Toolkit Library using the active AWS identity. Each Deployment owns one stack named `OpenCodeBazook-<deploymentId>`; the Local connector generates the Deployment id (a lowercase UUID) and exposes the stack name as `stackId`. Every deployment path, including manual CDK CLI use, requires `deploymentId` as a lowercase UUID. A Deployment moves from queued through running phases and ends succeeded or failed, and records Deployment events. Its `deploying` phase includes waiting for the Instance `CreationPolicy` signal (up to 10 minutes) and CloudFormation rollback on failure. The Local connector runs at most one Deployment or Deployment deletion at a time. Multiple Deployments may share an `instanceName`; the Deployment id namespaces each Deployment's stack and derived resource defaults. Destroying one Deployment's stack affects only that Deployment. Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment; uniqueness is operator-owned with no cross-stack validation and no DNS retain behavior. A failed create/rollback stack remains for diagnostics and manual cleanup or connector deletion, and does not block the next Deployment; existing manually deployed `OpenCodeBazook` stacks are untouched.
+
+## Deployment deletion
+
+The operation that deletes a Deployment's own CloudFormation stack and its stack-managed resources. Deletion is available only after a Deployment has ended succeeded or failed and only when no other Deployment or deletion is active; Client deletion requires typed confirmation. It is asynchronous: the Deployment remains visible with its [deletion state](#deployment-deletion-state) while deletion runs, a failed deletion can be retried, and a completed deletion leaves the Deployment list. Deletion removes only that Deployment's stack; retained resources that survive stack deletion, including the Backup bucket and its backups, EBS snapshots, the Secrets parameter, the Tailscale auth-key parameter, and Tailscale devices, remain.
+
+## Deployment deletion state
+
+The deletion lifecycle reported for a Deployment: `none` (deletion has not started), `deleting` (stack deletion is in progress), `deleted` (stack deletion completed; the Deployment leaves the list but remains readable by id while retained in [Deployment history](#deployment-history)), or `failed` (stack deletion failed with an error and can be retried).
+
+## Deployment history
+
+The recent Deployment records kept only in memory by the current Local connector process. History is bounded, evicts the oldest finished records first, and never evicts the active Deployment or a Deployment being deleted. It is not persisted and is cleared when the Local connector restarts, so Deployments from earlier connector runs are not rediscovered. Deleted Deployments leave the list but remain readable by id while retained in history.
+
+## Deployment list
+
+The default authenticated Client screen after the Connect gate. It shows recent Deployments newest first with status, phase, identity, timestamps, and deletion state, and provides actions to create a new Deployment, open Deployment details, and delete an eligible Deployment. It shows live deleting status and failure errors with retry, and removes a Deployment from the list after deletion completes.
+
+## Deployment details
+
+The Client screen for one Deployment, reached from the Deployment list. It shows live phase and event progress, outputs or failure, one-time password reveal state, and deletion state, with navigation back to the list or to the Deployment form. It offers Deployment deletion when the Deployment is eligible and shows deletion progress, timestamps, and errors.
 
 ## Deployment form
 

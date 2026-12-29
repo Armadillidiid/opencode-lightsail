@@ -14,7 +14,7 @@ Verify end to end that:
 - Manual CDK CLI synthesis requires `deploymentId` and produces the same per-Deployment names.
 - Deleting one stack leaves the other Deployment running; retained resources are cleaned manually.
 
-Out of scope: connector destroy/cancel endpoint, deployment history UI, restart persistence, parallel Deployments.
+Out of scope for this earlier live-test plan: cancellation of an in-flight Deployment, restart persistence, parallel Deployments. Later Deployment management slices delivered the Deployment list/details screens and connector Deployment deletion; see [ADR 0006](../adr/0006-one-stack-per-deployment.md).
 
 ## Prerequisites
 

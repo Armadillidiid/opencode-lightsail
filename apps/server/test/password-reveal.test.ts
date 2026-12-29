@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   consumeRevealSlot,
   InitialRevealSlot,
+  parseOpenCodePassword,
   passwordRevealOf,
   precheckReveal,
   resolveRevealAfterRead,
@@ -76,6 +77,18 @@ describe("password reveal policy", () => {
     });
     assert.include(denied.eventMessage, "ssm:GetParameter");
     assert.include(denied.eventMessage, "aws/ssm");
+  });
+
+  it("parses only the first OPENCODE_PASSWORD line and strips CR", () => {
+    assert.strictEqual(
+      parseOpenCodePassword(
+        "PROVIDER_KEY=abc\r\nOPENCODE_PASSWORD=generated-pass\r\nOTHER=1\nOPENCODE_PASSWORD=second",
+      ),
+      "generated-pass",
+    );
+    assert.isUndefined(parseOpenCodePassword("PROVIDER_KEY=only"));
+    assert.isUndefined(parseOpenCodePassword("OPENCODE_PASSWORD="));
+    assert.isUndefined(parseOpenCodePassword("OPENCODE_PASSWORD=\r\n"));
   });
 
   it("consumes an available slot once and preserves terminal reasons", () => {

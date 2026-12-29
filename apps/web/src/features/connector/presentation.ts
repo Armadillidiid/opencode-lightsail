@@ -93,7 +93,7 @@ const statusPresentations = {
     badgeVariant: "default",
     title: "Connected to the Local connector",
     description:
-      "The Local connector accepted this tab's token. The workspace is ready.",
+      "The Local connector accepted this tab's token. The application is ready.",
     details: {
       label: "Connector",
       descriptor: state.descriptor,

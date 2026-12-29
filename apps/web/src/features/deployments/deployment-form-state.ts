@@ -1,6 +1,5 @@
 import {
   DeploymentRequest as DeploymentRequestSchema,
-  DeploymentStackId,
   HostedZoneIdSchema,
   HostnameSchema,
   RegionSchema,
@@ -280,7 +279,6 @@ const deploymentRequestInput = (
   instanceType: state.instanceType,
   ...accessRequestInput(state),
   ...regionRequestInput(state),
-  stackId: DeploymentStackId,
 });
 
 const stepRequestInput = (

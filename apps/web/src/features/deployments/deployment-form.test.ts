@@ -69,13 +69,14 @@ describe("deployment form request building", () => {
     );
 
     expect(request).toEqual({
-      stackId: "OpenCodeBazook",
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "http",
     });
+    expect(request).not.toHaveProperty("stackId");
     expect(DefaultInstanceType).toBe("t3.medium");
     for (const forbidden of [
+      "stackId",
       "hostname",
       "dnsMode",
       "hostedZoneId",
@@ -316,7 +317,6 @@ describe("access step", () => {
     ).toBe(true);
     const request = expectSuccess(buildDeploymentRequest(domain));
     expect(request).toEqual({
-      stackId: "OpenCodeBazook",
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "auto",
@@ -381,7 +381,6 @@ describe("access step", () => {
       Result.isSuccess(validateDeploymentStepFields(route53, "access")),
     ).toBe(true);
     expect(expectSuccess(buildDeploymentRequest(route53))).toEqual({
-      stackId: "OpenCodeBazook",
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "auto",
@@ -406,7 +405,6 @@ describe("access step", () => {
       true,
     );
     expect(expectSuccess(buildDeploymentRequest(http))).toEqual({
-      stackId: "OpenCodeBazook",
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "http",

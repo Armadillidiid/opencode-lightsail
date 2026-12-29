@@ -43,8 +43,8 @@ const outputs = {
 const succeededSnapshot = (
   passwordReveal: DeploymentSnapshot["passwordReveal"],
 ): DeploymentSnapshot => ({
-  id: "dep-1",
-  stackId: "OpenCodeBazook",
+  id: "123e4567-e89b-12d3-a456-426614174000",
+  stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
   status: "succeeded",
   phase: "finalizing",
   createdAt: "2026-01-01T00:00:00.000Z",

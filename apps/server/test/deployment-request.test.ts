@@ -16,6 +16,10 @@ const identity: AwsIdentity = {
   defaultRegion: "eu-west-2",
 };
 
+const deploymentId = "123e4567-e89b-12d3-a456-426614174000";
+const stackId = "OpenCodeBazook-" + deploymentId;
+const otherDeploymentId = "9f8e7d6c-5b4a-4321-8fed-cba987654321";
+
 const decode = (value: unknown): DeploymentRequest =>
   Schema.decodeUnknownSync(DeploymentRequest, {
     onExcessProperty: "error",
@@ -24,16 +28,21 @@ const decode = (value: unknown): DeploymentRequest =>
 const success = (
   value: unknown,
   id: AwsIdentity = identity,
+  generatedId: string = deploymentId,
 ): ValidatedDeploymentInput => {
-  const result = validateDeploymentRequest(decode(value), id);
+  const result = validateDeploymentRequest(decode(value), id, generatedId);
   if (Result.isFailure(result)) {
     throw new Error(result.failure);
   }
   return result.success;
 };
 
-const failure = (value: unknown, id: AwsIdentity = identity): string => {
-  const result = validateDeploymentRequest(decode(value), id);
+const failure = (
+  value: unknown,
+  id: AwsIdentity = identity,
+  generatedId: string = deploymentId,
+): string => {
+  const result = validateDeploymentRequest(decode(value), id, generatedId);
   if (Result.isSuccess(result)) {
     throw new Error("expected validation failure");
   }
@@ -41,8 +50,9 @@ const failure = (value: unknown, id: AwsIdentity = identity): string => {
 };
 
 describe("deployment request contract decode", () => {
-  it("applies the default stack id", () => {
-    expect(decode({}).stackId).toBe("OpenCodeBazook");
+  it("decodes without a stack id field", () => {
+    expect(decode({})).toEqual({});
+    expect(decode({})).not.toHaveProperty("stackId");
   });
 
   it.each([
@@ -56,8 +66,9 @@ describe("deployment request contract decode", () => {
     expect(() => decode({ [key]: value })).toThrow();
   });
 
-  it("rejects stack ids other than OpenCodeBazook", () => {
+  it("rejects a request that carries a stackId field", () => {
     expect(() => decode({ stackId: "OtherStack" })).toThrow();
+    expect(() => decode({ stackId: "OpenCodeBazook" })).toThrow();
   });
 
   it("rejects invalid regions", () => {
@@ -67,29 +78,48 @@ describe("deployment request contract decode", () => {
 
 describe("deployment request validation", () => {
   it("accepts only a decoded DeploymentRequest at the type boundary", () => {
+    const requestWithStackId: DeploymentRequest = {
+      // @ts-expect-error stackId is not a DeploymentRequest field
+      stackId: "OtherStack",
+    };
     const rejectUnchecked = () =>
-      // @ts-expect-error validateDeploymentRequest requires a decoded DeploymentRequest
-      validateDeploymentRequest({ stackId: "OtherStack" }, identity);
+      validateDeploymentRequest(requestWithStackId, identity, deploymentId);
     expect(typeof rejectUnchecked).toBe("function");
   });
 
   it("maps an empty request to infra defaults using the active identity", () => {
     const validated = success({});
-    expect(validated.stackId).toBe("OpenCodeBazook");
+    expect(validated.deploymentId).toBe(deploymentId);
+    expect(validated.stackId).toBe(stackId);
     expect(validated.account).toBe("123456789012");
     expect(validated.region).toBe("eu-west-2");
     expect(validated.profile).toBe("dev");
     expect(validated.config).toMatchObject({
+      deploymentId,
       hostname: "opencode.example.com",
       instanceName: "opencode-bazook",
       instanceType: "t3.medium",
       region: "eu-west-2",
-      bucketName: "opencode-bazook-123456789012",
+      bucketName: "opencode-bazook-" + deploymentId,
+      secretsParameterName: "/opencode-bazook/" + deploymentId + "/secrets.env",
       backupRetentionDays: 30,
       exposure: "caddy",
       tlsMode: "auto",
     });
-    expect(validated.context).toEqual({});
+    expect(validated.context).toEqual({ deploymentId });
+  });
+
+  it("namespaces defaults from the generated deployment id", () => {
+    const validated = success({}, identity, otherDeploymentId);
+    expect(validated.deploymentId).toBe(otherDeploymentId);
+    expect(validated.stackId).toBe("OpenCodeBazook-" + otherDeploymentId);
+    expect(validated.config).toMatchObject({
+      deploymentId: otherDeploymentId,
+      bucketName: "opencode-bazook-" + otherDeploymentId,
+      secretsParameterName:
+        "/opencode-bazook/" + otherDeploymentId + "/secrets.env",
+    });
+    expect(validated.context).toEqual({ deploymentId: otherDeploymentId });
   });
 
   it("accepts numeric-string fields accepted by the infra schema", () => {
@@ -120,16 +150,19 @@ describe("deployment request validation", () => {
       region: "us-east-1",
     });
     expect(validated.config).toMatchObject({
+      deploymentId,
       hostname: "oc.example.com",
       instanceName: "bazook",
       instanceType: "t3.large",
       opencodeVersion: "2.7.0",
       region: "us-east-1",
       bucketName: "my-bazook-bucket",
+      secretsParameterName: "/opencode-bazook/" + deploymentId + "/secrets.env",
       backupRetentionDays: 14,
     });
     expect(validated.region).toBe("us-east-1");
     expect(validated.context).toEqual({
+      deploymentId,
       hostname: "oc.example.com",
       instanceName: "bazook",
       instanceType: "t3.large",
@@ -156,6 +189,13 @@ describe("deployment request validation", () => {
     expect(validated.region).toBe("ap-southeast-2");
     expect(validated.profile).toBeNull();
     expect(validated.config.region).toBe("ap-southeast-2");
+  });
+
+  it("rejects a generated deployment id that is not a lowercase UUID", () => {
+    expect(failure({}, identity, "NOT-A-UUID")).toContain("deploymentId");
+    expect(
+      failure({}, identity, "123E4567-E89B-12D3-A456-426614174000"),
+    ).toContain("deploymentId");
   });
 
   it("rejects cross-field infra validation failures", () => {

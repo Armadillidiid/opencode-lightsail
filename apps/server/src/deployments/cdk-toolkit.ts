@@ -382,7 +382,6 @@ export const createCdkToolkitAdapter = (
                 ec2Client,
                 assetsDir: resolveAssetsDir(),
                 outdir: props.outdir,
-                stackId: input.stackId,
               });
               return built.app.synth();
             },

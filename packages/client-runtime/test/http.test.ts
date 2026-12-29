@@ -662,8 +662,8 @@ const identity = {
 };
 
 const queuedSnapshot: DeploymentSnapshot = {
-  id: "dep-1",
-  stackId: "OpenCodeBazook",
+  id: "123e4567-e89b-12d3-a456-426614174000",
+  stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
   status: "queued",
   phase: "queued",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -676,8 +676,8 @@ const queuedSnapshot: DeploymentSnapshot = {
 };
 
 const queuedSummary: DeploymentSummary = {
-  id: "dep-1",
-  stackId: "OpenCodeBazook",
+  id: "123e4567-e89b-12d3-a456-426614174000",
+  stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
   status: "queued",
   phase: "queued",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -719,7 +719,6 @@ it.effect(
         instanceType: "t3.medium",
         exposure: "caddy",
         tlsMode: "http",
-        stackId: "OpenCodeBazook",
       });
 
       assert.deepStrictEqual(created, { id: "dep-1" });
@@ -735,7 +734,7 @@ it.effect(
       assert.include(body, '"instanceType":"t3.medium"');
       assert.include(body, '"exposure":"caddy"');
       assert.include(body, '"tlsMode":"http"');
-      assert.include(body, '"stackId":"OpenCodeBazook"');
+      assert.notInclude(body, "stackId");
       for (const forbidden of [
         "opencodeVersion",
         "bucketName",
@@ -909,7 +908,6 @@ it.effect("preserves typed conflict and not-found contract errors", () => {
         instanceType: "t3.medium",
         exposure: "caddy",
         tlsMode: "http",
-        stackId: "OpenCodeBazook",
       }),
     );
     assert.instanceOf(conflict, ConnectorConflict);
@@ -945,7 +943,6 @@ it.effect("maps undeclared status failures to typed contract errors", () => {
         instanceType: "t3.medium",
         exposure: "caddy",
         tlsMode: "http",
-        stackId: "OpenCodeBazook",
       }),
     );
     assert.instanceOf(conflict, ConnectorConflict);

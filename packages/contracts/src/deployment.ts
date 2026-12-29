@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaGetter } from "effect";
+import { Schema, SchemaGetter } from "effect";
 
 const HostnamePattern =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -25,8 +25,6 @@ export const HostedZoneIdSchema = Schema.String.check(
 export const RegionSchema = Schema.String.check(
   Schema.isPattern(RegionPattern),
 );
-
-export const DeploymentStackId = "OpenCodeBazook" as const;
 
 const DigitStringPattern = /^[0-9]+$/;
 
@@ -115,9 +113,6 @@ export const DeploymentRequest = Schema.Struct({
     Schema.String.check(Schema.isPattern(SubnetIdPattern)),
   ),
   region: Schema.optional(RegionSchema),
-  stackId: Schema.Literal(DeploymentStackId).pipe(
-    Schema.withDecodingDefaultKey(Effect.succeed(DeploymentStackId)),
-  ),
 }).annotate({ identifier: "Connector.DeploymentRequest" });
 export interface DeploymentRequest extends Schema.Schema.Type<
   typeof DeploymentRequest

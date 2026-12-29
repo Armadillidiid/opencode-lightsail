@@ -170,7 +170,11 @@ const describeRouteTarget = (route: Route): RouteTarget => {
   return { kind: undefined, label: "unknown target", id: "unknown" };
 };
 
-const validateDefaultRoute = (
+/**
+ * Validates the effective route table's IPv4 default routes and selects the
+ * active route, preferring an internet gateway over a NAT gateway.
+ */
+const selectDefaultRoute = (
   routeTable: RouteTable | undefined,
   subnetId: string,
 ): ClassifiedRoute => {
@@ -503,7 +507,7 @@ const classifySubnetCandidate = (
     identity.subnetId,
     identity.vpcId,
   );
-  const route = validateDefaultRoute(routeTable, identity.subnetId);
+  const route = selectDefaultRoute(routeTable, identity.subnetId);
   validateExposureCompatibility(exposure, identity.subnetId, route);
   return { ...identity, route };
 };

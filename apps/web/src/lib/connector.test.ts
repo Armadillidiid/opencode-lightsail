@@ -547,6 +547,66 @@ describe("web connector orchestration", () => {
       },
     ));
 
+  it("retries an unreachable fragment candidate from memory and saves only after success", () => {
+    let attempts = 0;
+    const handler: FetchHandler = () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new TypeError("fetch failed");
+      }
+      return descriptorResponse();
+    };
+    return withHarness(
+      {
+        hash: "#token=" + tokenB + "&port=2222",
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        const unreachable = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+        expect(unreachable).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+
+        registry.mount(atoms.revalidateAtom);
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.url).toContain("http://127.0.0.1:2222/connector");
+        expect(requests[1]?.authorization).toBe("Bearer " + tokenB);
+        expect(requests[1]?.storedDuringRequest).toBeNull();
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+      },
+    );
+  });
+
   it("leaves an existing saved connection untouched when a fragment candidate is unreachable", () =>
     withHarness(
       {

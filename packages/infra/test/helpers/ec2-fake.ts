@@ -31,6 +31,8 @@ export interface FakeEc2Client extends Ec2ClientLike {
   readonly commands: Ec2Command[];
 }
 
+const commandName = (command: Ec2Command): string => command.constructor.name;
+
 export const createFakeEc2Client = (
   scenario: Ec2Scenario = {},
 ): FakeEc2Client => {
@@ -106,7 +108,7 @@ export const createFakeEc2Client = (
         };
       }
       throw new Error(
-        `Unexpected EC2 command in fake client: ${command.constructor.name}`,
+        `Unexpected EC2 command in fake client: ${commandName(command)}`,
       );
     },
   };
@@ -117,7 +119,7 @@ export interface NetworkScenarioOptions {
   readonly vpcId?: string;
   readonly subnetId?: string;
   readonly availabilityZone?: string;
-  readonly instanceType?: string;
+  readonly instanceType?: NonNullable<InstanceTypeOffering["InstanceType"]>;
   readonly igwId?: string;
   readonly natGatewayId?: string;
 }

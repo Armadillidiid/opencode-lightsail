@@ -26,8 +26,30 @@ export const retryRevalidateArg = (
     ? (connectorConnectedSnapshot(state) ?? null)
     : null;
 
-export const shouldProbeHealth = (state: ConnectorState): boolean =>
-  state.status === "disconnected";
+/**
+ * Health probing applies when no usable Connector session is known. Rejected
+ * token states (401/403) hold no saved credentials, just like disconnected,
+ * while states with a known session revalidate through the protected endpoint.
+ */
+export const shouldProbeHealth = (state: ConnectorState): boolean => {
+  switch (state.status) {
+    case "disconnected":
+    case "invalid-token":
+    case "forbidden":
+      return true;
+    case "initializing":
+    case "connecting":
+    case "connected":
+    case "unreachable":
+    case "connection-lost":
+    case "protocol-error":
+      return false;
+    default: {
+      const unreachable: never = state;
+      return unreachable;
+    }
+  }
+};
 
 export const healthProbePort = (
   state: ConnectorState,

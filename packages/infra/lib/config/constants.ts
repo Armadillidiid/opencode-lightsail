@@ -26,6 +26,7 @@ export const DEFAULTS = {
 
 /** Exact CDK context keys read by loadConfig. */
 export const CONFIG_CONTEXT_KEYS = [
+  "deploymentId",
   "hostname",
   "instanceName",
   "instanceType",
@@ -48,6 +49,8 @@ export const HOSTNAME_PATTERN =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 export const INSTANCE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const INSTANCE_TYPE_PATTERN = /^[a-z][a-z0-9-]*\.[a-z0-9]+$/;
+export const DEPLOYMENT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const SUBNET_ID_PATTERN = /^subnet-[0-9a-f]{8,17}$/;
 export const HOSTED_ZONE_ID_PATTERN = /^Z[A-Z0-9]{1,31}$/;
 export const BUCKET_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
@@ -61,8 +64,15 @@ export const TAILSCALE_AUTH_KEY_PARAMETER_PREFIX = PARAMETER_STORE_PREFIX;
 export const TAILSCALE_AUTH_KEY_PARAMETER_NAME_PATTERN =
   /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;
 export const defaultTailscaleAuthKeyParameterName = (
-  instanceName: string,
+  deploymentId: string,
 ): string =>
-  `${TAILSCALE_AUTH_KEY_PARAMETER_PREFIX}/${instanceName}/tailscale-auth-key`;
-export const defaultSecretsParameterName = (instanceName: string): string =>
-  `${PARAMETER_STORE_PREFIX}/${instanceName}/secrets.env`;
+  `${TAILSCALE_AUTH_KEY_PARAMETER_PREFIX}/${deploymentId}/tailscale-auth-key`;
+export const defaultSecretsParameterName = (deploymentId: string): string =>
+  `${PARAMETER_STORE_PREFIX}/${deploymentId}/secrets.env`;
+export const defaultBucketName = (deploymentId: string): string =>
+  `${PROJECT}-${deploymentId}`;
+export const defaultKeyPairName = (deploymentId: string): string =>
+  `${PROJECT}-${deploymentId}-key`;
+export const STACK_NAME_PREFIX = "OpenCodeBazook";
+export const stackNameFor = (deploymentId: string): string =>
+  `${STACK_NAME_PREFIX}-${deploymentId}`;

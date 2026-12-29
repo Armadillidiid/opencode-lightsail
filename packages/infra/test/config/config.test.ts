@@ -8,6 +8,7 @@ import {
 } from "../../lib/config/load-config.ts";
 
 const TEST_ACCOUNT = "123456789012";
+const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
 
 const defaultEnvironment: ConfigEnvironment = {
   CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
@@ -18,8 +19,13 @@ const loadConfig = (
   environment: ConfigEnvironment = defaultEnvironment,
 ) => loadConfigWithEnvironment(read, environment);
 
-const reader = (values: Record<string, unknown>) => (key: string) =>
+const rawReader = (values: Record<string, unknown>) => (key: string) =>
   values[key];
+
+const reader = (values: Record<string, unknown>) => (key: string) =>
+  key === "deploymentId" && !("deploymentId" in values)
+    ? TEST_DEPLOYMENT_ID
+    : values[key];
 
 const loadErrorMessage = (values: Record<string, unknown>): string => {
   try {
@@ -38,6 +44,7 @@ describe("loadConfig", () => {
   it("returns the resolved defaults when no context is set", () => {
     const config = loadConfig(reader({}));
     expect(config).toEqual({
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "opencode.example.com",
       instanceName: "opencode-bazook",
       instanceType: "t3.medium",
@@ -47,12 +54,47 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "opencode.example.com",
-      bucketName: "opencode-bazook-123456789012",
-      secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+      bucketName: `opencode-bazook-${TEST_DEPLOYMENT_ID}`,
+      secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
     });
+  });
+
+  it("requires a lowercase UUID deploymentId with no fallback", () => {
+    expect(() => loadConfig(rawReader({}))).toThrow(/Context "deploymentId"/);
+    for (const deploymentId of [
+      undefined,
+      null,
+      "",
+      42,
+      true,
+      {},
+      "123e4567-e89b-12d3-a456-42661417400",
+      "123e4567-e89b-12d3-a456-4266141740000",
+      "123E4567-E89B-12D3-A456-426614174000",
+      "123e4567e89b12d3a456426614174000",
+      "123e4567-e89b-12d3-a456-42661417400g",
+      "{123e4567-e89b-12d3-a456-426614174000}",
+      " 123e4567-e89b-12d3-a456-426614174000",
+    ]) {
+      expect(() => loadConfig(rawReader({ deploymentId }))).toThrow(
+        /Context "deploymentId"/,
+      );
+    }
+  });
+
+  it("accepts lowercase UUID deploymentIds", () => {
+    for (const deploymentId of [
+      "123e4567-e89b-12d3-a456-426614174000",
+      "00000000-0000-0000-0000-000000000000",
+      "abcdef01-2345-6789-abcd-ef0123456789",
+    ]) {
+      expect(loadConfig(rawReader({ deploymentId })).deploymentId).toBe(
+        deploymentId,
+      );
+    }
   });
 
   it("resolves the production environment from CDK environment variables", () => {
@@ -82,24 +124,27 @@ describe("loadConfig", () => {
     ).toThrow(/CDK_DEFAULT_ACCOUNT/);
   });
 
-  it("derives the default bucket name from project and CDK_DEFAULT_ACCOUNT", () => {
+  it("derives the default bucket name from the deployment id", () => {
+    const deploymentId = "11111111-2222-3333-4444-555555555555";
     const environment = { CDK_DEFAULT_ACCOUNT: "987654321098" };
-    expect(loadConfig(reader({}), environment).bucketName).toBe(
-      "opencode-bazook-987654321098",
+    expect(loadConfig(reader({ deploymentId }), environment).bucketName).toBe(
+      `opencode-bazook-${deploymentId}`,
     );
     expect(
-      loadConfig(reader({ instanceName: "custom-box" }), environment)
-        .bucketName,
-    ).toBe("opencode-bazook-987654321098");
+      loadConfig(
+        reader({ deploymentId, instanceName: "custom-box" }),
+        environment,
+      ).bucketName,
+    ).toBe(`opencode-bazook-${deploymentId}`);
   });
 
-  it("derives the secrets parameter name from the instance name", () => {
+  it("derives the secrets parameter name from the deployment id", () => {
     expect(loadConfig(reader({})).secretsParameterName).toBe(
-      "/opencode-bazook/opencode-bazook/secrets.env",
+      `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
     );
     expect(
       loadConfig(reader({ instanceName: "custom-box" })).secretsParameterName,
-    ).toBe("/opencode-bazook/custom-box/secrets.env");
+    ).toBe(`/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`);
   });
 
   it("applies context overrides", () => {
@@ -113,6 +158,7 @@ describe("loadConfig", () => {
       }),
     );
     expect(config).toEqual({
+      deploymentId: TEST_DEPLOYMENT_ID,
       hostname: "test.example.com",
       instanceName: "custom-box",
       instanceType: "t3.large",
@@ -122,8 +168,8 @@ describe("loadConfig", () => {
       dns: { mode: "manual" },
       tlsMode: "auto",
       recordName: "test.example.com",
-      bucketName: "opencode-bazook-123456789012",
-      secretsParameterName: "/opencode-bazook/custom-box/secrets.env",
+      bucketName: `opencode-bazook-${TEST_DEPLOYMENT_ID}`,
+      secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
       backupRetentionDays: 30,
       exposure: "caddy",
       tailscale: undefined,
@@ -364,10 +410,10 @@ describe("loadConfig", () => {
     );
   });
 
-  it("resolves the deployment region and account-scoped default bucket name", () => {
+  it("resolves the deployment region and deployment-scoped default bucket name", () => {
     expect(loadConfig(reader({})).region).toBe("eu-west-2");
     expect(loadConfig(reader({ instanceName: "custom-box" })).bucketName).toBe(
-      `opencode-bazook-${TEST_ACCOUNT}`,
+      `opencode-bazook-${TEST_DEPLOYMENT_ID}`,
     );
   });
 
@@ -416,13 +462,13 @@ describe("loadConfig", () => {
     );
   });
 
-  it("keeps the derived bucket name independent of a long instance name", () => {
+  it("keeps the derived bucket and secrets names independent of a long instance name", () => {
     const instanceName = "a".repeat(60);
     expect(loadConfig(reader({ instanceName })).bucketName).toBe(
-      `opencode-bazook-${TEST_ACCOUNT}`,
+      `opencode-bazook-${TEST_DEPLOYMENT_ID}`,
     );
     expect(loadConfig(reader({ instanceName })).secretsParameterName).toBe(
-      `/opencode-bazook/${instanceName}/secrets.env`,
+      `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
     );
     expect(
       loadConfig(reader({ instanceName, bucketName: "custom-bucket-123" }))
@@ -432,6 +478,7 @@ describe("loadConfig", () => {
 
   it("declares exactly the config context keys without Lightsail fields", () => {
     expect(CONFIG_CONTEXT_KEYS).toEqual([
+      "deploymentId",
       "hostname",
       "instanceName",
       "instanceType",
@@ -550,8 +597,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
     });
   });
 
@@ -568,8 +614,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "funnel",
       httpsPort: 8443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
     });
   });
 
@@ -589,7 +634,7 @@ describe("loadConfig", () => {
     }
   });
 
-  it("derives the Tailscale auth key parameter name from the instance name", () => {
+  it("derives the Tailscale auth key parameter name from the deployment id", () => {
     const config = loadConfig(
       reader({
         exposure: "tailscale",
@@ -598,7 +643,7 @@ describe("loadConfig", () => {
       }),
     );
     expect(config.tailscale?.authKeyParameterName).toBe(
-      "/opencode-bazook/custom-box/tailscale-auth-key",
+      `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
     );
     expect(config.tailscale).not.toHaveProperty("authKeyObject");
     expect(config.tailscale).not.toHaveProperty("setupScriptObject");
@@ -857,8 +902,7 @@ describe("loadConfig", () => {
       hostname: "box.tail1234.ts.net",
       access: "serve",
       httpsPort: 443,
-      authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+      authKeyParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`,
     });
     expect(JSON.stringify(config)).not.toContain("SENTINEL");
     expect(JSON.stringify(config)).not.toContain("authKeyObject");

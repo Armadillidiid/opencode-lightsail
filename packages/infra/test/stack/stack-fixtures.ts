@@ -4,6 +4,7 @@ import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
 import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { OpenCodeBazookStack } from "../../lib/stack/stack.ts";
+import { TEST_DEPLOYMENT_ID } from "../helpers.ts";
 
 export type JsonObject = Record<string, unknown>;
 
@@ -71,16 +72,19 @@ export const outputs = (template: Template): JsonObject =>
 export const createAppStack = (
   context: Record<string, unknown> = {},
   network: ResolvedNetwork = TEST_NETWORK,
-  id = "Test",
 ) => {
   const app = new App({
-    context: { ...context, [AMI_CONTEXT_KEY]: AMI_ID },
+    context: {
+      deploymentId: TEST_DEPLOYMENT_ID,
+      ...context,
+      [AMI_CONTEXT_KEY]: AMI_ID,
+    },
   });
   const config = loadConfig((key) => app.node.tryGetContext(key), {
     CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
     CDK_DEFAULT_REGION: TEST_REGION,
   });
-  const stack = new OpenCodeBazookStack(app, id, {
+  const stack = new OpenCodeBazookStack(app, {
     config,
     network,
     env: { account: TEST_ACCOUNT, region: TEST_REGION },
@@ -88,11 +92,8 @@ export const createAppStack = (
   return { app, config, stack };
 };
 
-export const templateFor = (
-  context: Record<string, unknown> = {},
-  id = "Test",
-): Template =>
-  Template.fromStack(createAppStack(context, TEST_NETWORK, id).stack);
+export const templateFor = (context: Record<string, unknown> = {}): Template =>
+  Template.fromStack(createAppStack(context, TEST_NETWORK).stack);
 
 export const stubFor = (template: Template): string => {
   const instance = firstResource(template, "AWS::EC2::Instance");

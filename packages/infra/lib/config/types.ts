@@ -40,6 +40,7 @@ export type DnsConfig = DnsManual | DnsRoute53;
 
 /** Fully validated config consumed by the stack and user-data renderer. */
 export interface ResolvedConfig {
+  deploymentId: string;
   hostname: string;
   instanceName: string;
   instanceType: string;

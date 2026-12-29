@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
-import { TAILSCALE_FIXTURE } from "../helpers.ts";
+import { TAILSCALE_FIXTURE, TEST_DEPLOYMENT_ID } from "../helpers.ts";
 
 const scriptPath = fileURLToPath(
   new URL("../../scripts/render-tailscale-setup.ts", import.meta.url),
@@ -28,6 +28,8 @@ const run = (args: string[]) => {
 describe("render-tailscale-setup command", () => {
   it("renders the setup script offline with the deployed context and new tokens", () => {
     const result = run([
+      "-c",
+      `deploymentId=${TEST_DEPLOYMENT_ID}`,
       "-c",
       "exposure=tailscale",
       "-c",
@@ -57,8 +59,10 @@ describe("render-tailscale-setup command", () => {
     expect(result.stdout).not.toMatch(/__[A-Z_]+__/g);
   });
 
-  it("defaults the auth-key parameter to the OpenCodeBazook path and uses serve on 443", () => {
+  it("defaults the auth-key parameter to the deployment path and uses serve on 443", () => {
     const result = run([
+      "--context",
+      `deploymentId=${TEST_DEPLOYMENT_ID}`,
       "--context",
       "exposure=tailscale",
       "--context",
@@ -66,7 +70,7 @@ describe("render-tailscale-setup command", () => {
     ]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(
-      'K="/opencode-bazook/opencode-bazook/tailscale-auth-key"',
+      `K="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
     );
     expect(result.stdout).toContain('A="serve"');
     expect(result.stdout).toContain('P="443"');
@@ -79,12 +83,31 @@ describe("render-tailscale-setup command", () => {
       "Usage: pnpm --filter @opencode-bazook/infra run render:tailscale-setup",
     );
 
-    const missing = run(["-c", "exposure=tailscale"]);
+    const missing = run([
+      "-c",
+      `deploymentId=${TEST_DEPLOYMENT_ID}`,
+      "-c",
+      "exposure=tailscale",
+    ]);
     expect(missing.status).toBe(1);
     expect(missing.stdout).toBe("");
     expect(missing.stderr).toContain("tailscaleHostname");
 
-    const caddy = run(["-c", "exposure=caddy"]);
+    const missingDeploymentId = run([
+      "-c",
+      "exposure=tailscale",
+      "-c",
+      "tailscaleHostname=box.tail1234.ts.net",
+    ]);
+    expect(missingDeploymentId.status).toBe(1);
+    expect(missingDeploymentId.stderr).toContain("deploymentId");
+
+    const caddy = run([
+      "-c",
+      `deploymentId=${TEST_DEPLOYMENT_ID}`,
+      "-c",
+      "exposure=caddy",
+    ]);
     expect(caddy.status).toBe(1);
     expect(caddy.stderr).toContain("requires exposure=tailscale");
   });

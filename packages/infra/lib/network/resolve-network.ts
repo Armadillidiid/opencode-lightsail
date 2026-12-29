@@ -459,47 +459,49 @@ const resolveVpc = async (
   return onlyVpc;
 };
 
-const validateSubnetBasics = (subnet: Subnet, region: string): void => {
-  if (subnet.SubnetId === undefined || subnet.VpcId === undefined) {
+interface SubnetIdentity {
+  readonly subnetId: string;
+  readonly vpcId: string;
+  readonly availabilityZone: string;
+}
+
+const validateSubnetBasics = (
+  subnet: Subnet,
+  region: string,
+): SubnetIdentity => {
+  const {
+    SubnetId: subnetId,
+    VpcId: vpcId,
+    AvailabilityZone: availabilityZone,
+  } = subnet;
+  if (subnetId === undefined || vpcId === undefined) {
     throw new Error(
       `Subnet in region "${region}" is missing SubnetId or VpcId`,
     );
   }
   if (subnet.State !== undefined && subnet.State !== AWS_AVAILABLE_STATE) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" is not available (state: ${subnet.State})`,
+      `Subnet "${subnetId}" is not available (state: ${subnet.State})`,
     );
   }
-  if (
-    subnet.AvailabilityZone === undefined ||
-    subnet.AvailabilityZone.length === 0
-  ) {
+  if (availabilityZone === undefined || availabilityZone.length === 0) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" does not report an Availability Zone`,
+      `Subnet "${subnetId}" does not report an Availability Zone`,
     );
   }
+  return { subnetId, vpcId, availabilityZone };
 };
 
 const validateSubnet = async (
   client: Ec2ClientLike,
   subnet: Subnet,
+  identity: SubnetIdentity,
   routeTables: readonly RouteTable[],
   natState: NatCutoffState,
   instanceType: string,
   exposure: ExposureMode,
 ): Promise<ResolvedNetwork> => {
-  const {
-    SubnetId: subnetId,
-    VpcId: vpcId,
-    AvailabilityZone: availabilityZone,
-  } = subnet;
-  if (
-    subnetId === undefined ||
-    vpcId === undefined ||
-    availabilityZone === undefined
-  ) {
-    throw new Error("Subnet is missing required identifiers after validation");
-  }
+  const { subnetId, vpcId, availabilityZone } = identity;
   const routeTable = activeRouteTableFor(routeTables, subnetId, vpcId);
   const route = validateDefaultRoute(routeTable, subnetId);
   validateExposureCompatibility(exposure, subnetId, route);
@@ -537,17 +539,12 @@ export const resolveNetwork = async (
 
   if (input.subnetId !== undefined) {
     const subnet = await describeExplicitSubnet(client, region, input.subnetId);
-    validateSubnetBasics(subnet, region);
-    const vpcId = subnet.VpcId;
-    if (vpcId === undefined) {
-      throw new Error(
-        `Subnet "${input.subnetId}" is missing VpcId in region "${region}"`,
-      );
-    }
-    const routeTables = await describeRouteTablesForVpc(client, vpcId);
+    const identity = validateSubnetBasics(subnet, region);
+    const routeTables = await describeRouteTablesForVpc(client, identity.vpcId);
     return validateSubnet(
       client,
       subnet,
+      identity,
       routeTables,
       createNatCutoffState([subnet]),
       input.instanceType,
@@ -577,10 +574,11 @@ export const resolveNetwork = async (
   let natCandidate: ResolvedNetwork | undefined;
   for (const subnet of sortedSubnets) {
     try {
-      validateSubnetBasics(subnet, region);
+      const identity = validateSubnetBasics(subnet, region);
       const candidate = await validateSubnet(
         client,
         subnet,
+        identity,
         routeTables,
         natState,
         input.instanceType,

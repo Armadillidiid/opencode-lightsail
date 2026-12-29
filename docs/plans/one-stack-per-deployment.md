@@ -4,6 +4,8 @@ Move the Local connector and manual CDK path from the shared fixed `OpenCodeBazo
 
 Recorded in [ADR 0006](../adr/0006-one-stack-per-deployment.md). [GLOSSARY.md](../../GLOSSARY.md) already reflects the per-Deployment naming model.
 
+**Status update (2026-12-29):** Implemented. Follow-up Deployment management slices now also add versioned canonical resource tags (`opencode-bazook-version`), connector HTTP raw-target/request-site hardening, the Deployment list as the default authenticated screen with `/new` and `/deployments/$id` navigation, and asynchronous Deployment deletion with live status and retry. Statements below about deferred destroy/list UI describe the earlier slice and are superseded by those follow-ups.
+
 ## Decisions
 
 - **One Deployment owns one stack.** Every Deployment creates a stack named `OpenCodeBazook-<deploymentId>`. The Local connector generates the Deployment id (lowercase UUID) and exposes the generated stack name as `stackId`.
@@ -18,8 +20,8 @@ Recorded in [ADR 0006](../adr/0006-one-stack-per-deployment.md). [GLOSSARY.md](.
     `instanceName` remains a display name/tag and may repeat across Deployments. Explicit request overrides remain operator responsibility.
 - **Snapshot policy scoping.** Resource tags add `deployment=<deploymentId>` alongside `project=opencode-bazook` and `managed-by=cdk`; the DLM target tags include `deployment=<deploymentId>` so policies snapshots only their own Deployment's volume.
 - **Operator-owned access uniqueness.** Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment. No cross-stack uniqueness validation and no DNS retain behavior in this slice.
-- **Boundaries kept.** One active Deployment per connector remains. Records stay in memory with no restart discovery/persistence. A failed create/rollback stack remains for diagnostics and manual cleanup but no longer blocks the next Deployment. Existing manually deployed `OpenCodeBazook` stacks are left untouched. Client changes are copy/label only; no deployment history/list UI.
-- **Deferred follow-up work.** Destroy/cancel behavior, persistent history/restart discovery, parallel Deployments, and deployment list/history/destroy UI are separate slices. Per-Deployment stack ownership makes a later destroy operation target only the chosen Deployment's stack.
+- **Boundaries.** One active Deployment or Deployment deletion per connector. Records stay in memory with no restart discovery/persistence. A failed create/rollback stack remains for diagnostics and manual cleanup or connector deletion but no longer blocks the next Deployment. Existing manually deployed `OpenCodeBazook` stacks are left untouched.
+- **Follow-up slices (implemented).** Per-Deployment stack ownership enables the implemented Deployment list/default navigation, details deletion, list deletion with live status, versioned canonical tags, and request hardening; deletion targets only the chosen Deployment's stack using its stored target metadata and retryable deletion state. Cancellation of an in-flight Deployment, persistent history/restart discovery, parallel Deployments, and SSE event streaming remain out of scope.
 
 ## Implementation
 

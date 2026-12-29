@@ -1,12 +1,13 @@
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import type { Writable } from "node:stream";
 import type { AwsCliResult, AwsCliRunner } from "./cli.ts";
 import {
   hasAwsProfile,
   isSsoProfile,
-  loadAwsConfigFiles,
+  loadAwsProfiles,
   resolveDefaultRegion,
   resolveEffectiveAwsProfile,
+  type AwsProfiles,
 } from "./profile.ts";
 
 export { AwsCliError } from "./cli.ts";
@@ -19,18 +20,28 @@ export class AwsAuthError extends Schema.TaggedError<AwsAuthError>()(
   },
 ) {}
 
+export type AwsProfilesLoader = (
+  env: NodeJS.ProcessEnv,
+) => Effect.Effect<AwsProfiles, AwsAuthError>;
+
 export interface ResolveAwsIdentityOptions {
   readonly profile?: string | undefined;
   readonly interactive: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly runAwsCli: AwsCliRunner;
   readonly forwardOutputTo?: Writable | undefined;
+  readonly loadAwsProfiles?: AwsProfilesLoader | undefined;
 }
 
 interface CallerIdentity {
   readonly account: string;
   readonly arn: string;
 }
+
+const CallerIdentityResponse = Schema.Struct({
+  Account: Schema.NonEmptyString,
+  Arn: Schema.NonEmptyString,
+});
 
 const missingCliMessage =
   'AWS CLI is required for Local connector startup, but "aws" was not found. Install AWS CLI v2 and ensure "aws" is available on PATH, then retry.';
@@ -60,19 +71,14 @@ const parseCallerIdentity = (
   } catch {
     return undefined;
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("Account" in parsed) ||
-    !("Arn" in parsed) ||
-    typeof parsed.Account !== "string" ||
-    typeof parsed.Arn !== "string" ||
-    parsed.Account.length === 0 ||
-    parsed.Arn.length === 0
-  ) {
+  const decoded = Schema.decodeUnknownResult(CallerIdentityResponse)(parsed);
+  if (Result.isFailure(decoded)) {
     return undefined;
   }
-  return { account: parsed.Account, arn: parsed.Arn };
+  return {
+    account: decoded.success.Account,
+    arn: decoded.success.Arn,
+  };
 };
 
 const isUnsupportedLoginResult = (result: AwsCliResult): boolean => {
@@ -169,14 +175,42 @@ const runLogin = (options: {
       }),
     );
 
-const nonInteractiveMessage = (profile: string | undefined): string =>
-  profile === undefined
+const nonInteractiveMessage = (
+  profile: string | undefined,
+  useSso: boolean,
+  effectiveProfile: string,
+): string => {
+  if (useSso) {
+    const command = "aws sso login --profile " + effectiveProfile;
+    return profile === undefined
+      ? 'AWS authentication failed for the default credential chain and no interactive terminal is available to run "aws sso login". Configure AWS credentials or run "' +
+          command +
+          '" in an interactive terminal, then retry.'
+      : 'AWS authentication failed for profile "' +
+          profile +
+          '" and no interactive terminal is available to run "aws sso login". Run "' +
+          command +
+          '" in an interactive terminal, then retry.';
+  }
+  return profile === undefined
     ? 'AWS authentication failed for the default credential chain and no interactive terminal is available to run "aws login". Configure AWS credentials or run "aws login" in an interactive terminal, then retry.'
     : 'AWS authentication failed for profile "' +
-      profile +
-      '" and no interactive terminal is available to run "aws login". Run "aws login --profile ' +
-      profile +
-      '" in an interactive terminal, then retry.';
+        profile +
+        '" and no interactive terminal is available to run "aws login". Run "aws login --profile ' +
+        profile +
+        '" in an interactive terminal, then retry.';
+};
+
+const defaultLoadAwsProfiles: AwsProfilesLoader = (env) =>
+  Effect.tryPromise({
+    try: () => loadAwsProfiles(env),
+    catch: (error) =>
+      new AwsAuthError({
+        message:
+          "Failed to load AWS config or credentials files: " +
+          (error instanceof Error ? error.message : String(error)),
+      }),
+  });
 
 /**
  * Resolve and verify the active AWS identity for the Local connector lifetime.
@@ -200,8 +234,9 @@ export const resolveAwsIdentity = Effect.fn("resolveAwsIdentity")(function* (
     };
   }
 
-  const files = loadAwsConfigFiles(options.env);
-  if (profile !== undefined && !hasAwsProfile(profile, files)) {
+  const loadProfiles = options.loadAwsProfiles ?? defaultLoadAwsProfiles;
+  const profiles = yield* loadProfiles(options.env);
+  if (profile !== undefined && !hasAwsProfile(profile, profiles)) {
     return yield* Effect.fail(
       new AwsAuthError({
         message:
@@ -212,14 +247,17 @@ export const resolveAwsIdentity = Effect.fn("resolveAwsIdentity")(function* (
     );
   }
 
+  const effectiveProfile = resolveEffectiveAwsProfile(profile, options.env);
+  const useSso = isSsoProfile(effectiveProfile, profiles);
+
   if (!options.interactive) {
     return yield* Effect.fail(
-      new AwsAuthError({ message: nonInteractiveMessage(profile) }),
+      new AwsAuthError({
+        message: nonInteractiveMessage(profile, useSso, effectiveProfile),
+      }),
     );
   }
 
-  const effectiveProfile = resolveEffectiveAwsProfile(profile, options.env);
-  const useSso = isSsoProfile(effectiveProfile, files);
   const loginArgs = useSso
     ? ["sso", "login", "--profile", effectiveProfile]
     : profile === undefined

@@ -1,63 +1,17 @@
-import { readFileSync } from "node:fs";
+import { parseKnownFiles } from "@smithy/core/config";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const DefaultAwsRegion = "eu-west-2";
-
-export interface AwsConfigFiles {
-  readonly config: string;
-  readonly credentials: string;
-}
 
 export interface AwsConfigPaths {
   readonly config: string;
   readonly credentials: string;
 }
 
-export type AwsIniSections = Readonly<
-  Record<string, Readonly<Record<string, string>> | undefined>
->;
+export type AwsProfile = Readonly<Record<string, string | undefined>>;
 
-/** Parse the INI syntax used by AWS config and credentials files. */
-export const parseAwsIni = (text: string): AwsIniSections => {
-  const sections: Record<string, Record<string, string> | undefined> = {};
-  let current: Record<string, string> | undefined;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) {
-      continue;
-    }
-    if (line.startsWith("[") && line.endsWith("]")) {
-      const name = line.slice(1, -1).trim();
-      if (name.length === 0) {
-        current = undefined;
-        continue;
-      }
-      const existing = sections[name];
-      if (existing === undefined) {
-        const created: Record<string, string> = {};
-        sections[name] = created;
-        current = created;
-      } else {
-        current = existing;
-      }
-      continue;
-    }
-    if (current === undefined) {
-      continue;
-    }
-    const equals = line.indexOf("=");
-    if (equals <= 0) {
-      continue;
-    }
-    const key = line.slice(0, equals).trim().toLowerCase();
-    const value = line.slice(equals + 1).trim();
-    if (key.length > 0) {
-      current[key] = value;
-    }
-  }
-  return sections;
-};
+export type AwsProfiles = Readonly<Record<string, AwsProfile | undefined>>;
 
 const nonEmpty = (value: string | undefined): string | undefined =>
   value !== undefined && value.length > 0 ? value : undefined;
@@ -72,60 +26,6 @@ export const resolveEffectiveAwsProfile = (
   nonEmpty(env.AWS_DEFAULT_PROFILE) ??
   "default";
 
-const profileConfigSection = (profile: string): string =>
-  profile === "default" ? "default" : `profile ${profile}`;
-
-/** Whether a profile is defined in the AWS config or shared credentials files. */
-export const hasAwsProfile = (
-  profile: string,
-  files: AwsConfigFiles,
-): boolean => {
-  const config = parseAwsIni(files.config);
-  const credentials = parseAwsIni(files.credentials);
-  if (profile === "default") {
-    return config.default !== undefined || credentials.default !== undefined;
-  }
-  return (
-    config[profileConfigSection(profile)] !== undefined ||
-    credentials[profile] !== undefined
-  );
-};
-
-const ssoKeys = [
-  "sso_start_url",
-  "sso_session",
-  "sso_account_id",
-  "sso_role_name",
-] as const;
-
-/** Detect IAM Identity Center profiles from profile or sso-session config. */
-export const isSsoProfile = (
-  profile: string | undefined,
-  files: AwsConfigFiles,
-): boolean => {
-  const config = parseAwsIni(files.config);
-  const credentials = parseAwsIni(files.credentials);
-  const profileSection =
-    profile === undefined
-      ? config.default
-      : (config[profileConfigSection(profile)] ?? credentials[profile]);
-  const credentialsSection =
-    profile === undefined ? credentials.default : credentials[profile];
-  const sessionName = profileSection?.["sso_session"];
-  const sections = [
-    profileSection,
-    credentialsSection,
-    ...(sessionName === undefined
-      ? []
-      : [config[`sso-session ${sessionName}`]]),
-  ];
-  return sections.some(
-    (section) =>
-      section !== undefined &&
-      ssoKeys.some((key) => Object.hasOwn(section, key)),
-  );
-};
-
 export const resolveAwsConfigPaths = (
   env: NodeJS.ProcessEnv,
 ): AwsConfigPaths => {
@@ -138,23 +38,53 @@ export const resolveAwsConfigPaths = (
   };
 };
 
-const readTextFile = (path: string): string => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
+/**
+ * Load merged AWS config and credentials profiles through the AWS SDK shared
+ * INI loader, honoring the injected environment's file path overrides.
+ */
+export const loadAwsProfiles = async (
+  env: NodeJS.ProcessEnv,
+): Promise<AwsProfiles> => {
+  const paths = resolveAwsConfigPaths(env);
+  return parseKnownFiles({
+    filepath: paths.credentials,
+    configFilepath: paths.config,
+    ignoreCache: true,
+  });
 };
 
-export const loadAwsConfigFiles = (
-  env: NodeJS.ProcessEnv,
-  readFile: (path: string) => string = readTextFile,
-): AwsConfigFiles => {
-  const paths = resolveAwsConfigPaths(env);
-  return {
-    config: readFile(paths.config),
-    credentials: readFile(paths.credentials),
-  };
+const profileSection = (
+  profiles: AwsProfiles,
+  profile: string,
+): AwsProfile | undefined =>
+  Object.hasOwn(profiles, profile) ? profiles[profile] : undefined;
+
+/** Whether a profile is defined in the AWS config or shared credentials files. */
+export const hasAwsProfile = (
+  profile: string,
+  profiles: AwsProfiles,
+): boolean => Object.hasOwn(profiles, profile);
+
+const ssoKeys = [
+  "sso_start_url",
+  "sso_session",
+  "sso_account_id",
+  "sso_region",
+  "sso_role_name",
+] as const;
+
+/** Detect IAM Identity Center profiles using the AWS SDK's SSO key set. */
+export const isSsoProfile = (
+  profile: string | undefined,
+  profiles: AwsProfiles,
+): boolean => {
+  const section = profileSection(profiles, profile ?? "default");
+  return (
+    section !== undefined &&
+    ssoKeys.some(
+      (key) => Object.hasOwn(section, key) && typeof section[key] === "string",
+    )
+  );
 };
 
 export const resolveDefaultRegion = (env: NodeJS.ProcessEnv): string =>

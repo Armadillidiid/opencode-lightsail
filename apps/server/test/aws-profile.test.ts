@@ -1,57 +1,66 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   hasAwsProfile,
   isSsoProfile,
-  loadAwsConfigFiles,
-  parseAwsIni,
+  loadAwsProfiles,
   resolveAwsConfigPaths,
   resolveDefaultRegion,
   resolveEffectiveAwsProfile,
+  type AwsProfiles,
 } from "../src/aws/profile.ts";
 
-const files = (config: string, credentials = "") => ({
-  config,
-  credentials,
-});
+const withTempAwsFiles = <A, E>(
+  options: {
+    readonly config?: string;
+    readonly credentials?: string;
+  },
+  run: (env: NodeJS.ProcessEnv) => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.promise(async () => {
+      const dir = await mkdtemp(join(tmpdir(), "aws-profile-"));
+      const config = join(dir, "config");
+      const credentials = join(dir, "credentials");
+      await Promise.all([
+        writeFile(config, options.config ?? ""),
+        writeFile(credentials, options.credentials ?? ""),
+      ]);
+      const env: NodeJS.ProcessEnv = {
+        AWS_CONFIG_FILE: config,
+        AWS_SHARED_CREDENTIALS_FILE: credentials,
+        HOME: dir,
+      };
+      return { dir, env };
+    }),
+    ({ env }) => run(env),
+    ({ dir }) =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+  );
 
 describe("AWS profile config detection", () => {
-  it("parses INI sections, comments, and key/value pairs", () => {
-    const parsed = parseAwsIni(
-      [
-        "# comment",
-        "[default]",
-        "region = eu-west-2",
-        "[profile dev]",
-        "sso_session = corp",
-        "; another comment",
-        "[sso-session corp]",
-        "sso_start_url = https://example.awsapps.com/start",
-      ].join("\n"),
-    );
-    assert.deepStrictEqual(parsed.profile, undefined);
-    assert.strictEqual(parsed["default"]?.region, "eu-west-2");
-    assert.strictEqual(parsed["profile dev"]?.sso_session, "corp");
-    assert.strictEqual(
-      parsed["sso-session corp"]?.sso_start_url,
-      "https://example.awsapps.com/start",
-    );
+  it("detects profiles in parsed config and credentials maps", () => {
+    const profiles: AwsProfiles = {
+      default: { region: "eu-west-2" },
+      dev: { region: "us-east-1" },
+      ci: { aws_access_key_id: "example" },
+    };
+    assert.strictEqual(hasAwsProfile("default", profiles), true);
+    assert.strictEqual(hasAwsProfile("dev", profiles), true);
+    assert.strictEqual(hasAwsProfile("ci", profiles), true);
+    assert.strictEqual(hasAwsProfile("missing", profiles), false);
+    assert.strictEqual(hasAwsProfile("dev", {}), false);
   });
 
-  it("detects profiles in config and credentials files", () => {
-    const config = files(
-      [
-        "[default]",
-        "region = eu-west-2",
-        "[profile dev]",
-        "region = us-east-1",
-      ].join("\n"),
-      ["[ci]", "aws_access_key_id = example"].join("\n"),
-    );
-    assert.strictEqual(hasAwsProfile("default", config), true);
-    assert.strictEqual(hasAwsProfile("dev", config), true);
-    assert.strictEqual(hasAwsProfile("ci", config), true);
-    assert.strictEqual(hasAwsProfile("missing", config), false);
-    assert.strictEqual(hasAwsProfile("dev", files("")), false);
+  it("ignores inherited prototype properties when checking profiles", () => {
+    assert.strictEqual(hasAwsProfile("__proto__", {}), false);
+    assert.strictEqual(hasAwsProfile("toString", {}), false);
+    assert.strictEqual(isSsoProfile("__proto__", {}), false);
+    assert.strictEqual(isSsoProfile("toString", {}), false);
+    assert.strictEqual(isSsoProfile(undefined, {}), false);
   });
 
   it("reads AWS config and credentials paths from environment overrides", () => {
@@ -72,73 +81,51 @@ describe("AWS profile config detection", () => {
     });
   });
 
-  it("detects IAM Identity Center profiles from profile or session config", () => {
+  it("detects IAM Identity Center profiles across SDK SSO keys", () => {
     assert.strictEqual(
-      isSsoProfile(
-        "dev",
-        files(
-          [
-            "[profile dev]",
-            "sso_start_url = https://example.awsapps.com/start",
-          ].join("\n"),
-        ),
-      ),
+      isSsoProfile("dev", {
+        dev: { sso_start_url: "https://example.awsapps.com/start" },
+      }),
       true,
     );
     assert.strictEqual(
-      isSsoProfile(
-        "dev",
-        files(
-          [
-            "[profile dev]",
-            "sso_session = corp",
-            "[sso-session corp]",
-            "sso_region = eu-west-2",
-          ].join("\n"),
-        ),
-      ),
+      isSsoProfile("dev", {
+        dev: { sso_session: "corp" },
+        "sso-session.corp": { sso_region: "eu-west-2" },
+      }),
       true,
     );
     assert.strictEqual(
-      isSsoProfile(
-        "dev",
-        files("", ["[dev]", "sso_role_name = AdministratorAccess"].join("\n")),
-      ),
+      isSsoProfile("dev", {
+        dev: { sso_region: "eu-west-2" },
+      }),
       true,
     );
     assert.strictEqual(
-      isSsoProfile(
-        "dev",
-        files(["[profile dev]", "region = eu-west-2"].join("\n")),
-      ),
+      isSsoProfile("dev", {
+        dev: { sso_account_id: "123456789012" },
+      }),
+      true,
+    );
+    assert.strictEqual(
+      isSsoProfile("dev", {
+        dev: { sso_role_name: "AdministratorAccess" },
+      }),
+      true,
+    );
+    assert.strictEqual(
+      isSsoProfile("dev", {
+        dev: { region: "eu-west-2" },
+      }),
       false,
     );
     assert.strictEqual(
-      isSsoProfile(
-        undefined,
-        files(["[default]", "sso_account_id = 123456789012"].join("\n")),
-      ),
+      isSsoProfile(undefined, {
+        default: { sso_account_id: "123456789012" },
+      }),
       true,
     );
-  });
-
-  it("loads config files through an injected reader without touching the filesystem", () => {
-    const paths: string[] = [];
-    const loaded = loadAwsConfigFiles({ HOME: "/home/operator" }, (path) => {
-      paths.push(path);
-      return path.endsWith("config")
-        ? "[default]\nregion = eu-west-2\n"
-        : "[ci]\naws_access_key_id = example\n";
-    });
-    assert.deepStrictEqual(paths, [
-      "/home/operator/.aws/config",
-      "/home/operator/.aws/credentials",
-    ]);
-    assert.strictEqual(loaded.config, "[default]\nregion = eu-west-2\n");
-    assert.strictEqual(
-      loaded.credentials,
-      "[ci]\naws_access_key_id = example\n",
-    );
+    assert.strictEqual(isSsoProfile("missing", {}), false);
   });
 
   it("resolves the effective profile from explicit profile, AWS_PROFILE, AWS_DEFAULT_PROFILE, then default", () => {
@@ -183,4 +170,89 @@ describe("AWS profile config detection", () => {
       "eu-west-2",
     );
   });
+
+  it.live(
+    "loads and normalizes AWS config and credentials from environment paths",
+    () =>
+      withTempAwsFiles(
+        {
+          config: [
+            "# comment",
+            "[default]",
+            "region = eu-west-2 # inline comment",
+            "[profile dev]",
+            "sso_session = corp",
+            "; another comment",
+            "[sso-session corp]",
+            "sso_start_url = https://example.awsapps.com/start",
+          ].join("\n"),
+          credentials: ["[ci]", "aws_access_key_id = example"].join("\n"),
+        },
+        (env) =>
+          Effect.gen(function* () {
+            const loaded = yield* Effect.promise(() => loadAwsProfiles(env));
+            assert.strictEqual(hasAwsProfile("default", loaded), true);
+            assert.strictEqual(hasAwsProfile("dev", loaded), true);
+            assert.strictEqual(hasAwsProfile("ci", loaded), true);
+            assert.strictEqual(hasAwsProfile("missing", loaded), false);
+            assert.strictEqual(loaded.default?.region, "eu-west-2");
+            assert.strictEqual(loaded.dev?.sso_session, "corp");
+            assert.strictEqual(
+              loaded["sso-session.corp"]?.sso_start_url,
+              "https://example.awsapps.com/start",
+            );
+            assert.strictEqual(isSsoProfile("dev", loaded), true);
+            assert.strictEqual(isSsoProfile("default", loaded), false);
+          }),
+      ),
+  );
+
+  it.live("returns no profiles when the AWS config files are missing", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() =>
+        mkdtemp(join(tmpdir(), "aws-profile-missing-")),
+      );
+      try {
+        const loaded = yield* Effect.promise(() =>
+          loadAwsProfiles({
+            AWS_CONFIG_FILE: join(dir, "missing-config"),
+            AWS_SHARED_CREDENTIALS_FILE: join(dir, "missing-credentials"),
+            HOME: dir,
+          }),
+        );
+        assert.deepStrictEqual(loaded, {});
+      } finally {
+        yield* Effect.promise(() => rm(dir, { recursive: true, force: true }));
+      }
+    }),
+  );
+
+  it.live(
+    "rejects blocked __proto__ profile sections without prototype pollution",
+    () =>
+      withTempAwsFiles(
+        {
+          config: [
+            "[__proto__]",
+            "polluted = yes",
+            "[profile dev]",
+            "region = eu-west-2",
+          ].join("\n"),
+        },
+        (env) =>
+          Effect.gen(function* () {
+            try {
+              const loaded = yield* Effect.promise(() => loadAwsProfiles(env));
+              assert.strictEqual(
+                Object.hasOwn(Object.prototype, "polluted"),
+                false,
+              );
+              assert.strictEqual(hasAwsProfile("__proto__", loaded), false);
+              assert.strictEqual(hasAwsProfile("dev", loaded), false);
+            } finally {
+              Reflect.deleteProperty(Object.prototype, "polluted");
+            }
+          }),
+      ),
+  );
 });

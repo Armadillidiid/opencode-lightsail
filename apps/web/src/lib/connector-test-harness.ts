@@ -1,13 +1,13 @@
 import { Duration, Option, Redacted } from "effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime/connector/credentials";
+import type { ConnectorState } from "@opencode-bazook/client-runtime/connector/session-state";
 import {
   ConnectorStorageKey,
   makeConnectorStorage,
-  type ConnectorCredentials,
   type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/storage";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import type { ConnectorState } from "@opencode-bazook/client-runtime";
 
 export const tokenA = "A".repeat(43);
 export const tokenB = "B".repeat(43);

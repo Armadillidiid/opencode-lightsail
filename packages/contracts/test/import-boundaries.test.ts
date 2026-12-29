@@ -28,6 +28,20 @@ const packageNames: ReadonlyArray<keyof typeof packagePaths> = [
   "@opencode-bazook/web",
 ];
 
+const expectedClientRuntimeSubpaths = [
+  "./connector/connection",
+  "./connector/credentials",
+  "./connector/failure",
+  "./connector/health",
+  "./connector/http",
+  "./connector/http-cache",
+  "./connector/lifecycle",
+  "./connector/schedules",
+  "./connector/session",
+  "./connector/session-state",
+  "./connector/storage",
+] as const;
+
 const expectedWorkspaceDependencies: Readonly<
   Record<keyof typeof packagePaths, ReadonlyArray<string>>
 > = {
@@ -375,6 +389,51 @@ describe("workspace import boundaries", () => {
             ", expected " +
             JSON.stringify(expected),
         );
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("exposes client-runtime as explicit connector subpaths without a root barrel", () => {
+    const clientRuntime = readPackageJson("@opencode-bazook/client-runtime");
+    const exports = clientRuntime.exports;
+    expect(isRecord(exports)).toBe(true);
+    if (!isRecord(exports)) {
+      return;
+    }
+    expect(Object.keys(exports).sort()).toEqual(
+      [...expectedClientRuntimeSubpaths].sort(),
+    );
+    for (const subpath of expectedClientRuntimeSubpaths) {
+      expect(exports[subpath]).toBe(
+        "./src/connector/" + subpath.slice("./connector/".length) + ".ts",
+      );
+    }
+  });
+
+  it("imports client-runtime through explicit subpaths in web sources", () => {
+    const packageName = "@opencode-bazook/client-runtime";
+    const allowedSpecifiers = new Set(
+      expectedClientRuntimeSubpaths.map(
+        (subpath) => packageName + "/" + subpath.slice(2),
+      ),
+    );
+    const violations: string[] = [];
+    for (const filePath of listSourceFiles(resolve(repoRoot, "apps/web/src"))) {
+      for (const { specifier, line } of findImports(filePath)) {
+        if (!isPackageOrSubpath(specifier, packageName)) {
+          continue;
+        }
+        if (!allowedSpecifiers.has(specifier)) {
+          violations.push(
+            relative(repoRoot, filePath).replaceAll(sep, "/") +
+              ":" +
+              String(line) +
+              " imports " +
+              specifier +
+              " instead of an explicit client-runtime subpath",
+          );
+        }
       }
     }
     expect(violations).toEqual([]);

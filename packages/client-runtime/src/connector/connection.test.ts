@@ -7,19 +7,20 @@ import {
 import {
   ConnectorConnection,
   ConnectorFragmentError,
-  ConnectorHttp,
-  ConnectorStorageKey,
-  connectorBaseUrl,
   layerConnectorConnection,
-  layerConnectorHttp,
-  layerConnectorStorage,
-  makeConnectorStorage,
   parseConnectorFragment,
   takeConnectorFragment,
   type ConnectorHistoryLike,
-  type ConnectorKeyValueStorage,
   type ConnectorLocationLike,
-} from "../index.ts";
+} from "./connection.ts";
+import { connectorBaseUrl } from "./credentials.ts";
+import { ConnectorHttp, layerConnectorHttp } from "./http.ts";
+import {
+  ConnectorStorageKey,
+  layerConnectorStorage,
+  makeConnectorStorage,
+  type ConnectorKeyValueStorage,
+} from "./storage.ts";
 
 const token = "B".repeat(43);
 const port = 48456;

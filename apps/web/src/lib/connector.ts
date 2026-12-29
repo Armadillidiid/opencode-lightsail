@@ -1,4 +1,4 @@
-import type { ConnectorKeyValueStorage } from "@opencode-bazook/client-runtime";
+import type { ConnectorKeyValueStorage } from "@opencode-bazook/client-runtime/connector/storage";
 import type { Duration } from "effect";
 import { createConnectorHealth } from "#/lib/connector-health.ts";
 import { createConnectorSchedules } from "#/lib/connector-schedules.ts";
@@ -6,7 +6,7 @@ import { createConnectorSession } from "#/lib/connector-session.ts";
 import { createDeploymentAtoms } from "#/lib/deployment-atoms.ts";
 
 export type { GetDeploymentArg } from "#/lib/deployment-atoms.ts";
-export type { RevalidateConnectorArg } from "@opencode-bazook/client-runtime";
+export type { RevalidateConnectorArg } from "@opencode-bazook/client-runtime/connector/session";
 
 export interface ConnectorAtomsOptions {
   readonly sessionStorage?: ConnectorKeyValueStorage | null;

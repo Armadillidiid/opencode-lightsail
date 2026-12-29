@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { ConnectorConflict } from "@opencode-bazook/client-runtime";
+import { ConnectorConflict } from "@opencode-bazook/client-runtime/connector/failure";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

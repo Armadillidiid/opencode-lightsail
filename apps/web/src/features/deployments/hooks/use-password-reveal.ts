@@ -2,7 +2,7 @@ import type {
   DeploymentPasswordReveal,
   DeploymentPasswordRevealResponse,
 } from "@opencode-bazook/contracts";
-import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
+import { classifyConnectorFailure } from "@opencode-bazook/client-runtime/connector/failure";
 import {
   useCallback,
   useEffect,

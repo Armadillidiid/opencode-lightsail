@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Redacted } from "effect";
-import { ConnectorStorageKey } from "@opencode-bazook/client-runtime";
+import { ConnectorStorageKey } from "@opencode-bazook/client-runtime/connector/storage";
 import {
   createAtomHarness,
   descriptor,

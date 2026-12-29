@@ -1,4 +1,4 @@
-import { ConnectorSession } from "@opencode-bazook/client-runtime";
+import { ConnectorSession } from "@opencode-bazook/client-runtime/connector/session";
 import type { DeploymentRequest } from "@opencode-bazook/contracts";
 import { Effect } from "effect";
 import { Atom } from "effect/reactivity";

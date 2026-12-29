@@ -16,9 +16,11 @@ import { Spinner } from "#/components/ui/spinner.tsx";
 import {
   ConnectorRetryIntervalMs,
   deriveConnectorLifecycle,
-  type ConnectorHealthState,
-  type ConnectorState,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/lifecycle";
+import type {
+  ConnectorHealthState,
+  ConnectorState,
+} from "@opencode-bazook/client-runtime/connector/session-state";
 import { defaultConnectorPort } from "./commands.ts";
 import {
   presentConnectorHealth,

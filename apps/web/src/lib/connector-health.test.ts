@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Duration, Redacted } from "effect";
-import {
-  ConnectorStorageKey,
-  type ConnectorHealthState,
-} from "@opencode-bazook/client-runtime";
+import type { ConnectorHealthState } from "@opencode-bazook/client-runtime/connector/session-state";
+import { ConnectorStorageKey } from "@opencode-bazook/client-runtime/connector/storage";
 import {
   createAtomHarness,
   descriptorResponse,

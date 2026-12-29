@@ -2,7 +2,7 @@ import {
   DefaultConnectorPort,
   parseConnectorPortInput,
   parseConnectorTokenString,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/credentials";
 import { Option } from "effect";
 
 export { parseConnectorPortInput };

@@ -5,9 +5,11 @@ import {
   ConnectorRetryIntervalMs,
   deriveConnectorLifecycle,
   type ConnectorActionKind,
-  type ConnectorHealthState,
-  type ConnectorState,
-} from "../src/index.ts";
+} from "../src/connector/lifecycle.ts";
+import type {
+  ConnectorHealthState,
+  ConnectorState,
+} from "../src/connector/session-state.ts";
 
 const descriptor = { name: "bazook", version: "1.2.3" };
 

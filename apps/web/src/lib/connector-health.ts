@@ -1,7 +1,5 @@
-import {
-  ConnectorSession,
-  type ConnectorHealthState,
-} from "@opencode-bazook/client-runtime";
+import { ConnectorSession } from "@opencode-bazook/client-runtime/connector/session";
+import type { ConnectorHealthState } from "@opencode-bazook/client-runtime/connector/session-state";
 import { Effect } from "effect";
 import { Atom } from "effect/reactivity";
 import type { ConnectorRuntime } from "#/lib/connector-session.ts";

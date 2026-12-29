@@ -2,12 +2,14 @@ import {
   ConnectorHealthIntervalMs,
   ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
+} from "@opencode-bazook/client-runtime/connector/lifecycle";
+import {
   deriveConnectorHealthSchedule,
   deriveConnectorMonitorSchedule,
   deriveConnectorRetrySchedule,
   nextConnectorRetryProgress,
   type ConnectorRetryProgress,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/schedules";
 import { Duration, Effect } from "effect";
 import { Atom } from "effect/reactivity";
 import type { ConnectorHealthAtoms } from "#/lib/connector-health.ts";

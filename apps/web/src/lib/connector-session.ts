@@ -1,17 +1,19 @@
+import { layerConnectorConnection } from "@opencode-bazook/client-runtime/connector/connection";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime/connector/credentials";
+import { layerConnectorHealth } from "@opencode-bazook/client-runtime/connector/health";
+import { layerConnectorHttpCache } from "@opencode-bazook/client-runtime/connector/http-cache";
 import {
   ConnectorSession as RuntimeConnectorSession,
-  browserSessionStorage,
-  layerConnectorConnection,
-  layerConnectorHealth,
-  layerConnectorHttpCache,
   layerConnectorSession,
-  layerConnectorStorage,
-  type ConnectorCredentials,
-  type ConnectorKeyValueStorage,
   type ConnectorSessionSink,
-  type ConnectorState,
   type RevalidateConnectorArg,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/session";
+import type { ConnectorState } from "@opencode-bazook/client-runtime/connector/session-state";
+import {
+  browserSessionStorage,
+  layerConnectorStorage,
+  type ConnectorKeyValueStorage,
+} from "@opencode-bazook/client-runtime/connector/storage";
 import { Effect, Layer, type Duration } from "effect";
 import { Atom } from "effect/reactivity";
 

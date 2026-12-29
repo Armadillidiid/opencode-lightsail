@@ -4,8 +4,8 @@ import {
   deriveConnectorMonitorSchedule,
   deriveConnectorRetrySchedule,
   nextConnectorRetryProgress,
-  type ConnectorState,
-} from "../src/index.ts";
+} from "../src/connector/schedules.ts";
+import type { ConnectorState } from "../src/connector/session-state.ts";
 
 const descriptor = { name: "bazook", version: "1.2.3" };
 const unreachable: ConnectorState = {

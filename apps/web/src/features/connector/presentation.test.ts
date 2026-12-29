@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  deriveConnectorLifecycle,
-  type ConnectorState,
-} from "@opencode-bazook/client-runtime";
+import { deriveConnectorLifecycle } from "@opencode-bazook/client-runtime/connector/lifecycle";
+import type { ConnectorState } from "@opencode-bazook/client-runtime/connector/session-state";
 import {
   presentConnectorHealth,
   presentConnectorStatus,

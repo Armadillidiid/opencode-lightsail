@@ -1,11 +1,13 @@
+import { connectorBaseUrl } from "@opencode-bazook/client-runtime/connector/credentials";
 import {
-  connectorBaseUrl,
   deriveConnectorLifecycle,
   type ConnectorActionKind,
-  type ConnectorHealthState,
-  type ConnectorState,
-  type DisconnectedNotice,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/lifecycle";
+import type {
+  ConnectorHealthState,
+  ConnectorState,
+  DisconnectedNotice,
+} from "@opencode-bazook/client-runtime/connector/session-state";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 
 type BadgeVariant = "default" | "secondary" | "destructive" | "outline";

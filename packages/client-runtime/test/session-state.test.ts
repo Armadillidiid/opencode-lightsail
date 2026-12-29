@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import {
   ConnectorForbidden,
   ConnectorInvalidRequest,
@@ -6,15 +7,14 @@ import {
   ConnectorTimeout,
   ConnectorUnauthorized,
   ConnectorUnreachable,
-} from "@opencode-bazook/client-runtime";
-import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+} from "../src/connector/failure.ts";
 import {
   connectorConnectedSnapshot,
   describeConnectorFailure,
   describeConnectorHealthFailure,
   fragmentErrorNotice,
   isConnectorRetryable,
-} from "../src/index.ts";
+} from "../src/connector/session-state.ts";
 
 const descriptor: ConnectorDescriptor = { name: "bazook", version: "1.2.3" };
 

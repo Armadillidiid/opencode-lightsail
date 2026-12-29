@@ -4,7 +4,17 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./connector/connection": "./src/connector/connection.ts",
+    "./connector/credentials": "./src/connector/credentials.ts",
+    "./connector/failure": "./src/connector/failure.ts",
+    "./connector/health": "./src/connector/health.ts",
+    "./connector/http": "./src/connector/http.ts",
+    "./connector/http-cache": "./src/connector/http-cache.ts",
+    "./connector/lifecycle": "./src/connector/lifecycle.ts",
+    "./connector/schedules": "./src/connector/schedules.ts",
+    "./connector/session": "./src/connector/session.ts",
+    "./connector/session-state": "./src/connector/session-state.ts",
+    "./connector/storage": "./src/connector/storage.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",

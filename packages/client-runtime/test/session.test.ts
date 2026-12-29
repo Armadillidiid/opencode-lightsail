@@ -1,22 +1,26 @@
 import { assert, it } from "@effect/vitest";
 import { Duration, Effect, Layer, Redacted } from "effect";
 import { encodeConnectorFragment } from "@opencode-bazook/contracts";
+import { layerConnectorConnection } from "../src/connector/connection.ts";
+import type { ConnectorCredentials } from "../src/connector/credentials.ts";
+import { ConnectorUnauthorized } from "../src/connector/failure.ts";
+import { layerConnectorHealth } from "../src/connector/health.ts";
+import { layerConnectorHttpCache } from "../src/connector/http-cache.ts";
 import {
   ConnectorSession,
-  ConnectorStorageKey,
-  ConnectorUnauthorized,
-  layerConnectorConnection,
-  layerConnectorHealth,
-  layerConnectorHttpCache,
   layerConnectorSession,
+  type ConnectorSessionSink,
+} from "../src/connector/session.ts";
+import type {
+  ConnectorHealthState,
+  ConnectorState,
+} from "../src/connector/session-state.ts";
+import {
+  ConnectorStorageKey,
   layerConnectorStorage,
   makeConnectorStorage,
-  type ConnectorCredentials,
-  type ConnectorHealthState,
   type ConnectorKeyValueStorage,
-  type ConnectorSessionSink,
-  type ConnectorState,
-} from "../src/index.ts";
+} from "../src/connector/storage.ts";
 
 const tokenA = "A".repeat(43);
 const tokenB = "B".repeat(43);

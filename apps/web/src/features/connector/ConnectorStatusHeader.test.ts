@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type {
   ConnectorHealthState,
   ConnectorState,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/session-state";
 import { ConnectorStatusHeader } from "./ConnectorStatusHeader.tsx";
 import type { ConnectorActionKind } from "./presentation.ts";
 

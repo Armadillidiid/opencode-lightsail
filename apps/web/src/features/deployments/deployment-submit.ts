@@ -1,4 +1,4 @@
-import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
+import { classifyConnectorFailure } from "@opencode-bazook/client-runtime/connector/failure";
 import type { DeploymentFieldError } from "./deployment-form-state.ts";
 
 export type DeploymentSubmitFailureKind =

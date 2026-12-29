@@ -8,7 +8,7 @@ import {
   layerConnectorStorage,
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
-} from "../src/index.ts";
+} from "../index.ts";
 
 const token = "C".repeat(43);
 const port = 48456;

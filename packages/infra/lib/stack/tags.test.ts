@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import packageJson from "../../package.json" with { type: "json" };
-import { PROJECT } from "../../lib/config/environment.ts";
-import { canonicalTags, VERSION_TAG_KEY } from "../../lib/stack/tags.ts";
-import { BAZOOK_VERSION } from "../../lib/version.ts";
-import { TEST_DEPLOYMENT_ID } from "../helpers.ts";
+import { PROJECT } from "../config/environment.ts";
+import { canonicalTags, VERSION_TAG_KEY } from "./tags.ts";
+import { BAZOOK_VERSION } from "../version.ts";
+import { TEST_DEPLOYMENT_ID } from "../../test/helpers.ts";
 
 describe("canonical stack tags", () => {
   it("derives the version tag key from the project and its value from the infra manifest", () => {

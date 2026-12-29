@@ -16,7 +16,7 @@ import {
   DeploymentStatus,
   DeploymentSummary,
   RevealDeploymentPasswordSuccess,
-} from "../src/index.ts";
+} from "./index.ts";
 
 describe("deployment contracts", () => {
   it("decodes an empty request without a stackId field", () => {

@@ -10,7 +10,7 @@ import {
   classifyConnectorFailure,
   decodeConnectorError,
   isConnectorClientError,
-} from "../src/index.ts";
+} from "../index.ts";
 
 it.effect("recognizes typed client errors and rejects unknown errors", () =>
   Effect.sync(() => {

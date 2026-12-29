@@ -19,7 +19,7 @@ import {
   type ConnectorHistoryLike,
   type ConnectorKeyValueStorage,
   type ConnectorLocationLike,
-} from "../src/index.ts";
+} from "../index.ts";
 
 const token = "B".repeat(43);
 const port = 48456;

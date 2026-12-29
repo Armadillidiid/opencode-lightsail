@@ -8,8 +8,8 @@ import {
   validateNatCutoff,
   type NatGatewaySubnetLookup,
   type SubnetRecord,
-} from "../../lib/network/network-policy.ts";
-import type { ClassifiedRoute } from "../../lib/network/route-table.ts";
+} from "./network-policy.ts";
+import type { ClassifiedRoute } from "./route-table.ts";
 
 const AZ = "eu-west-2a";
 const IGW_ID = "igw-0123456789abcdef0";

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -63,6 +70,7 @@ const dependencySections = [
 ] as const;
 
 const sourceFilePattern = /\.[cm]?[tj]sx?$/;
+const testFilePattern = /\.test\.[cm]?[tj]sx?$/;
 const importSpecifierPattern =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(["'])([^"'\r\n]+)\1/g;
 
@@ -228,18 +236,39 @@ const strictBareImportRules: Partial<
     isPackageOrSubpath(specifier, "@opencode-bazook/contracts"),
 };
 
-const findSourceBoundaryViolations = (
+const testOnlyBareImportAllowances: ReadonlyArray<string> = [
+  "@effect/vitest",
+  "vitest",
+];
+
+const isTestFile = (filePath: string): boolean =>
+  testFilePattern.test(basename(filePath));
+
+const isTestOnlyBareImport = (specifier: string): boolean =>
+  testOnlyBareImportAllowances.some((allowed) =>
+    isPackageOrSubpath(specifier, allowed),
+  );
+
+const listPackageSourceFiles = (
   packageName: keyof typeof packagePaths,
 ): ReadonlyArray<string> => {
   const packageRoot = resolve(repoRoot, packagePaths[packageName]);
   const sourceRoot = resolve(packageRoot, "src");
-  const sourceFiles =
-    packageName === "@opencode-bazook/infra"
-      ? [
-          ...listSourceFiles(resolve(packageRoot, "lib")),
-          ...listSourceFiles(resolve(packageRoot, "bin")),
-        ]
-      : listSourceFiles(sourceRoot);
+  return packageName === "@opencode-bazook/infra"
+    ? [
+        ...listSourceFiles(resolve(packageRoot, "lib")),
+        ...listSourceFiles(resolve(packageRoot, "bin")),
+      ]
+    : listSourceFiles(sourceRoot);
+};
+
+const findImportBoundaryViolations = (
+  packageName: keyof typeof packagePaths,
+  sourceFiles: ReadonlyArray<string>,
+  options: { readonly testFile: boolean },
+): ReadonlyArray<string> => {
+  const packageRoot = resolve(repoRoot, packagePaths[packageName]);
+  const sourceRoot = resolve(packageRoot, "src");
   const allowedWorkspace = allowedWorkspaceImports[packageName];
   const strictBareImportRule = strictBareImportRules[packageName];
   const violations: string[] = [];
@@ -302,7 +331,8 @@ const findSourceBoundaryViolations = (
 
       if (
         strictBareImportRule !== undefined &&
-        !strictBareImportRule(specifier)
+        !strictBareImportRule(specifier) &&
+        !(options.testFile && isTestOnlyBareImport(specifier))
       ) {
         violations.push(location + " imports disallowed module: " + specifier);
       }
@@ -310,6 +340,26 @@ const findSourceBoundaryViolations = (
   }
   return violations;
 };
+
+const findSourceBoundaryViolations = (
+  packageName: keyof typeof packagePaths,
+): ReadonlyArray<string> =>
+  findImportBoundaryViolations(
+    packageName,
+    listPackageSourceFiles(packageName).filter(
+      (filePath) => !isTestFile(filePath),
+    ),
+    { testFile: false },
+  );
+
+const findTestBoundaryViolations = (
+  packageName: keyof typeof packagePaths,
+): ReadonlyArray<string> =>
+  findImportBoundaryViolations(
+    packageName,
+    listPackageSourceFiles(packageName).filter(isTestFile),
+    { testFile: true },
+  );
 
 describe("workspace import boundaries", () => {
   it("keeps package manifests pointed in the allowed dependency direction", () => {
@@ -364,5 +414,12 @@ describe("workspace import boundaries", () => {
 
   it("keeps server from importing apps/web or client-runtime", () => {
     expect(findSourceBoundaryViolations("@opencode-bazook/server")).toEqual([]);
+  });
+
+  it("keeps colocated test files within workspace and test-only import allowances", () => {
+    const violations = packageNames.flatMap((packageName) =>
+      findTestBoundaryViolations(packageName),
+    );
+    expect(violations).toEqual([]);
   });
 });

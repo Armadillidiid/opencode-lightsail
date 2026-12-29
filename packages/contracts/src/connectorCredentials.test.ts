@@ -9,7 +9,7 @@ import {
   parseConnectorPortString,
   parseConnectorTokenString,
   parseOriginList,
-} from "../src/index.ts";
+} from "./index.ts";
 
 const token = "B".repeat(43);
 const port = 48456;

@@ -19,6 +19,7 @@ import {
   DeploymentService,
   DeploymentServiceLive,
   makeDeploymentServiceLive,
+  type DeploymentServiceOptions,
   type DeploymentServiceService,
 } from "../src/deployments/service.ts";
 
@@ -43,11 +44,12 @@ const makeRequest = (input: unknown = {}): DeploymentRequest =>
 const withService = <A, E>(
   adapter: CdkToolkitAdapter,
   f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
+  options: DeploymentServiceOptions = {},
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        makeDeploymentServiceLive({ toolkit: adapter }),
+        makeDeploymentServiceLive({ ...options, toolkit: adapter }),
       );
       return yield* f(Context.get(context, DeploymentService));
     }),
@@ -361,5 +363,378 @@ describe("DeploymentService", () => {
           assert.instanceOf(notFound, ConnectorNotFound);
         }),
     ),
+  );
+
+  it.live("rejects invalid afterSeq cursors", () =>
+    withService(
+      {
+        deploy: () => Effect.die(new Error("must not run")),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          for (const afterSeq of [-1, 1.5, Number.NaN]) {
+            const invalid = yield* service
+              .get("any-id", { afterSeq })
+              .pipe(Effect.flip);
+            assert.instanceOf(invalid, ConnectorInvalidRequest);
+          }
+        }),
+    ),
+  );
+
+  it.live("filters events by afterSeq without repeating earlier events", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("synthesizing");
+              yield* input.onEvent("info", "first event");
+              yield* Deferred.await(gate);
+              yield* input.onEvent("info", "second event");
+              yield* input.onPhase("finalizing");
+              return outputs;
+            }),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const created = yield* service.create(makeRequest(), identity);
+            yield* waitForSnapshot(service, created.id, (snapshot) =>
+              snapshot.events.some((event) => event.message === "first event"),
+            );
+
+            const initial = yield* service.get(created.id);
+            const firstEvent = required(
+              initial.events.find((event) => event.message === "first event"),
+              "first event",
+            );
+            const before = yield* service.get(created.id, {
+              afterSeq: firstEvent.seq - 1,
+            });
+            assert.ok(
+              before.events.some((event) => event.seq === firstEvent.seq),
+            );
+            assert.ok(
+              before.events.every((event) => event.seq >= firstEvent.seq),
+            );
+            assert.strictEqual(before.lastSeq, initial.lastSeq);
+            assert.strictEqual(before.truncated, initial.truncated);
+
+            const atCursor = yield* service.get(created.id, {
+              afterSeq: firstEvent.seq,
+            });
+            assert.ok(
+              atCursor.events.every((event) => event.seq > firstEvent.seq),
+            );
+            assert.ok(
+              atCursor.events.every((event) => event.message !== "first event"),
+            );
+            assert.strictEqual(atCursor.lastSeq, initial.lastSeq);
+
+            const idlePoll = yield* service.get(created.id, {
+              afterSeq: atCursor.lastSeq,
+            });
+            assert.deepStrictEqual(idlePoll.events, []);
+            assert.strictEqual(idlePoll.lastSeq, atCursor.lastSeq);
+
+            yield* Deferred.succeed(gate, undefined);
+            const terminal = yield* waitForSnapshot(
+              service,
+              created.id,
+              (snapshot) => snapshot.status === "succeeded",
+            );
+            const afterPoll = yield* service.get(created.id, {
+              afterSeq: atCursor.lastSeq,
+            });
+            assert.isAbove(afterPoll.events.length, 0);
+            assert.ok(
+              afterPoll.events.every((event) => event.seq > atCursor.lastSeq),
+            );
+            assert.strictEqual(
+              afterPoll.events[afterPoll.events.length - 1]?.seq,
+              terminal.lastSeq,
+            );
+            assert.ok(
+              afterPoll.events.some(
+                (event) => event.message === "second event",
+              ),
+            );
+
+            const repeated = yield* service.get(created.id, {
+              afterSeq: terminal.lastSeq,
+            });
+            assert.deepStrictEqual(repeated.events, []);
+            assert.strictEqual(repeated.lastSeq, terminal.lastSeq);
+            assert.strictEqual(repeated.status, "succeeded");
+            assert.deepStrictEqual(repeated.outputs, outputs);
+          }),
+      );
+    }),
+  );
+
+  it.live("redacts and truncates event messages to 4 KiB", () =>
+    withService(
+      {
+        deploy: (input) =>
+          Effect.gen(function* () {
+            const long = "x".repeat(5000);
+            yield* input.onEvent(
+              "info",
+              "Authorization: Bearer super-secret-token",
+            );
+            yield* input.onEvent(
+              "warn",
+              "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            );
+            yield* input.onEvent(
+              "info",
+              "export TAILSCALE_AUTHKEY=tskey-auth-secret123\nOPENCODE_PASSWORD=hunter2",
+            );
+            yield* input.onEvent("info", long);
+            yield* input.onEvent("info", "😀".repeat(2000));
+            return outputs;
+          }),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const created = yield* service.create(makeRequest(), identity);
+          const final = yield* waitForSnapshot(
+            service,
+            created.id,
+            (snapshot) => snapshot.status === "succeeded",
+          );
+          const serialized = JSON.stringify(final.events);
+          assert.notInclude(serialized, "super-secret-token");
+          assert.notInclude(serialized, "AKIAIOSFODNN7EXAMPLE");
+          assert.notInclude(
+            serialized,
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          );
+          assert.notInclude(serialized, "tskey-auth-secret123");
+          assert.notInclude(serialized, "hunter2");
+          assert.include(serialized, "REDACTED");
+
+          const longEvent = required(
+            final.events.find((event) => event.message.startsWith("xxxx")),
+            "truncated event",
+          );
+          assert.isAtMost(
+            new TextEncoder().encode(longEvent.message).length,
+            4096,
+          );
+          assert.isAtMost(longEvent.message.length, 4096);
+          assert.isAbove(longEvent.message.length, 0);
+
+          const unicodeEvent = required(
+            final.events.find((event) => event.message.startsWith("😀")),
+            "truncated unicode event",
+          );
+          assert.isAtMost(
+            new TextEncoder().encode(unicodeEvent.message).length,
+            4096,
+          );
+          assert.notInclude(unicodeEvent.message, "\uFFFD");
+        }),
+    ),
+  );
+
+  it.live("keeps at most 1000 events and marks snapshots truncated", () =>
+    withService(
+      {
+        deploy: (input) =>
+          Effect.gen(function* () {
+            yield* input.onPhase("synthesizing");
+            for (let index = 1; index <= 1005; index += 1) {
+              yield* input.onEvent("info", "event " + index);
+            }
+            return outputs;
+          }),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const created = yield* service.create(makeRequest(), identity);
+          const final = yield* waitForSnapshot(
+            service,
+            created.id,
+            (snapshot) => snapshot.status === "succeeded",
+          );
+          assert.strictEqual(final.truncated, true);
+          assert.strictEqual(final.events.length, 1000);
+          assert.strictEqual(
+            final.events[0]?.seq,
+            final.lastSeq - final.events.length + 1,
+          );
+          assert.strictEqual(final.events.at(-1)?.seq, final.lastSeq);
+          for (let index = 1; index < final.events.length; index += 1) {
+            assert.strictEqual(
+              final.events[index]?.seq,
+              final.events[index - 1].seq + 1,
+            );
+          }
+          assert.isAbove(final.lastSeq, 1005);
+        }),
+    ),
+  );
+
+  it.live(
+    "lists recent summaries newest first without events or outputs",
+    () => {
+      let tick = 0;
+      const now = () =>
+        new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)).toISOString();
+      return Effect.gen(function* () {
+        yield* withService(
+          {
+            deploy: (input) =>
+              Effect.gen(function* () {
+                yield* input.onEvent("info", "ok");
+                return outputs;
+              }),
+          },
+          (service) =>
+            Effect.gen(function* () {
+              const first = yield* service.create(makeRequest(), identity);
+              yield* waitForSnapshot(
+                service,
+                first.id,
+                (snapshot) => snapshot.status === "succeeded",
+              );
+              const second = yield* service.create(makeRequest(), identity);
+              yield* waitForSnapshot(
+                service,
+                second.id,
+                (snapshot) => snapshot.status === "succeeded",
+              );
+              const list = yield* service.list();
+              assert.deepStrictEqual(
+                list.map((summary) => summary.id),
+                [second.id, first.id],
+              );
+              for (const summary of list) {
+                assert.strictEqual(summary.status, "succeeded");
+                assert.isString(summary.createdAt);
+                assert.isUndefined(Reflect.get(summary, "events"));
+                assert.isUndefined(Reflect.get(summary, "outputs"));
+                assert.isUndefined(Reflect.get(summary, "error"));
+              }
+            }),
+          { now },
+        );
+      });
+    },
+  );
+
+  it.live(
+    "retains the last 20 finished deployments and never evicts the active one",
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        let hold = false;
+        yield* withService(
+          {
+            deploy: () =>
+              Effect.gen(function* () {
+                if (hold) {
+                  yield* Deferred.await(gate);
+                }
+                return outputs;
+              }),
+          },
+          (service) =>
+            Effect.gen(function* () {
+              const completed: Array<string> = [];
+              for (let index = 0; index < 20; index += 1) {
+                const created = yield* service.create(makeRequest(), identity);
+                completed.push(created.id);
+                yield* waitForSnapshot(
+                  service,
+                  created.id,
+                  (snapshot) => snapshot.status === "succeeded",
+                );
+              }
+
+              hold = true;
+              const active = yield* service.create(makeRequest(), identity);
+              yield* waitForSnapshot(
+                service,
+                active.id,
+                (snapshot) => snapshot.status === "running",
+              );
+
+              const withActive = yield* service.list();
+              assert.strictEqual(withActive.length, 21);
+              assert.strictEqual(withActive[0]?.id, active.id);
+              assert.strictEqual(withActive[0]?.status, "running");
+              for (const id of completed) {
+                assert.ok(withActive.some((summary) => summary.id === id));
+              }
+
+              yield* Deferred.succeed(gate, undefined);
+              yield* waitForSnapshot(
+                service,
+                active.id,
+                (snapshot) => snapshot.status === "succeeded",
+              );
+
+              const afterFinish = yield* service.list();
+              assert.strictEqual(afterFinish.length, 20);
+              assert.strictEqual(afterFinish[0]?.id, active.id);
+              assert.ok(
+                afterFinish.every((summary) => summary.status === "succeeded"),
+              );
+              assert.ok(
+                afterFinish.every((summary) => summary.id !== completed[0]),
+              );
+              for (const id of completed.slice(1)) {
+                assert.ok(afterFinish.some((summary) => summary.id === id));
+              }
+              const evicted = yield* service
+                .get(completed[0])
+                .pipe(Effect.flip);
+              assert.instanceOf(evicted, ConnectorNotFound);
+            }),
+        );
+      }),
+  );
+
+  it.live(
+    "releases single-flight after failure so a later deployment can run",
+    () => {
+      let attempts = 0;
+      return withService(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              attempts += 1;
+              yield* input.onPhase("synthesizing");
+              if (attempts === 1) {
+                return yield* Effect.fail(
+                  new CdkToolkitError("deploy", "Deployment failed: first"),
+                );
+              }
+              return outputs;
+            }),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const first = yield* service.create(makeRequest(), identity);
+            const failed = yield* waitForSnapshot(
+              service,
+              first.id,
+              (snapshot) => snapshot.status === "failed",
+            );
+            assert.strictEqual(failed.status, "failed");
+
+            const second = yield* service.create(makeRequest(), identity);
+            const succeeded = yield* waitForSnapshot(
+              service,
+              second.id,
+              (snapshot) => snapshot.status === "succeeded",
+            );
+            assert.deepStrictEqual(succeeded.outputs, outputs);
+          }),
+      );
+    },
   );
 });

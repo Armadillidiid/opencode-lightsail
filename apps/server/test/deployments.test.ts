@@ -8,6 +8,7 @@ import {
   ConnectorUnauthorized,
   DeploymentCreated,
   DeploymentSnapshot,
+  DeploymentSummary,
   type AwsIdentity,
   type DeploymentOutputs,
 } from "@opencode-bazook/contracts";
@@ -124,6 +125,34 @@ const readSnapshot = (
     return Schema.decodeUnknownSync(DeploymentSnapshot)(body);
   });
 
+const readSummaries = (
+  response: Response,
+): Effect.Effect<ReadonlyArray<Schema.Schema.Type<typeof DeploymentSummary>>> =>
+  Effect.gen(function* () {
+    const body = yield* readJson(response);
+    return Schema.decodeUnknownSync(Schema.Array(DeploymentSummary))(body);
+  });
+
+const waitForSnapshot = (
+  handler: Handler,
+  id: string,
+  predicate: (
+    snapshot: Schema.Schema.Type<typeof DeploymentSnapshot>,
+  ) => boolean,
+) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const response = yield* sendJson(handler, "/deployments/" + id);
+      assert.strictEqual(response.status, 200);
+      const snapshot = yield* readSnapshot(response);
+      if (predicate(snapshot)) {
+        return snapshot;
+      }
+      yield* Effect.sleep("10 millis");
+    }
+    return yield* Effect.die(new Error("timed out waiting for deployment"));
+  });
+
 const waitForTerminal = (handler: Handler, id: string) =>
   Effect.gen(function* () {
     for (let attempt = 0; attempt < 300; attempt += 1) {
@@ -160,6 +189,11 @@ describe("deployment HTTP API", () => {
             token: null,
           });
           assert.strictEqual(unauthGet.status, 401);
+
+          const unauthList = yield* sendJson(handler, "/deployments", {
+            token: null,
+          });
+          assert.strictEqual(unauthList.status, 401);
 
           const health = yield* sendJson(handler, "/health", { token: null });
           assert.strictEqual(health.status, 200);
@@ -382,5 +416,226 @@ describe("deployment HTTP API", () => {
           hostname: "oc.example.com",
         });
       }),
+  );
+
+  it.live(
+    "polls events incrementally with afterSeq and rejects invalid cursors",
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        yield* withHttp(
+          {
+            deploy: (input) =>
+              Effect.gen(function* () {
+                yield* input.onPhase("synthesizing");
+                yield* input.onEvent("info", "first event");
+                yield* Deferred.await(gate);
+                yield* input.onEvent("info", "second event");
+                yield* input.onPhase("finalizing");
+                return outputs;
+              }),
+          },
+          (handler) =>
+            Effect.gen(function* () {
+              const createdResponse = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {},
+              });
+              assert.strictEqual(createdResponse.status, 202);
+              const created = Schema.decodeUnknownSync(DeploymentCreated)(
+                yield* readJson(createdResponse),
+              );
+
+              const running = yield* waitForSnapshot(
+                handler,
+                created.id,
+                (snapshot) =>
+                  snapshot.events.some(
+                    (event) => event.message === "first event",
+                  ),
+              );
+              const firstEvent = running.events.find(
+                (event) => event.message === "first event",
+              )!;
+              const atCursor = yield* sendJson(
+                handler,
+                "/deployments/" +
+                  created.id +
+                  "?afterSeq=" +
+                  String(firstEvent.seq),
+              );
+              assert.strictEqual(atCursor.status, 200);
+              const cursorSnapshot = yield* readSnapshot(atCursor);
+              assert.ok(
+                cursorSnapshot.events.every(
+                  (event) => event.seq > firstEvent.seq,
+                ),
+              );
+              assert.ok(
+                cursorSnapshot.events.every(
+                  (event) => event.message !== "first event",
+                ),
+              );
+              assert.strictEqual(cursorSnapshot.lastSeq, running.lastSeq);
+              assert.strictEqual(cursorSnapshot.truncated, running.truncated);
+
+              yield* Deferred.succeed(gate, undefined);
+              const final = yield* waitForTerminal(handler, created.id);
+              assert.strictEqual(final.status, "succeeded");
+
+              yield* Effect.sleep("20 millis");
+              const afterCursor = yield* sendJson(
+                handler,
+                "/deployments/" +
+                  created.id +
+                  "?afterSeq=" +
+                  String(firstEvent.seq),
+              );
+              assert.strictEqual(afterCursor.status, 200);
+              const afterSnapshot = yield* readSnapshot(afterCursor);
+              assert.ok(
+                afterSnapshot.events.every(
+                  (event) => event.seq > firstEvent.seq,
+                ),
+              );
+              assert.ok(
+                afterSnapshot.events.some(
+                  (event) => event.message === "second event",
+                ),
+              );
+              assert.ok(
+                afterSnapshot.events.every(
+                  (event) => event.message !== "first event",
+                ),
+              );
+              assert.strictEqual(afterSnapshot.lastSeq, final.lastSeq);
+
+              const repeated = yield* sendJson(
+                handler,
+                "/deployments/" +
+                  created.id +
+                  "?afterSeq=" +
+                  String(final.lastSeq),
+              );
+              assert.strictEqual(repeated.status, 200);
+              const repeatedSnapshot = yield* readSnapshot(repeated);
+              assert.deepStrictEqual(repeatedSnapshot.events, []);
+              assert.strictEqual(repeatedSnapshot.lastSeq, final.lastSeq);
+              assert.strictEqual(repeatedSnapshot.status, "succeeded");
+
+              const all = yield* sendJson(
+                handler,
+                "/deployments/" + created.id + "?afterSeq=0",
+              );
+              assert.strictEqual(all.status, 200);
+              const allSnapshot = yield* readSnapshot(all);
+              assert.deepStrictEqual(
+                allSnapshot.events.map((event) => event.seq),
+                final.events.map((event) => event.seq),
+              );
+
+              for (const cursor of ["-1", "abc", "1.5", ""]) {
+                const invalid = yield* sendJson(
+                  handler,
+                  "/deployments/" +
+                    created.id +
+                    "?afterSeq=" +
+                    encodeURIComponent(cursor),
+                );
+                assert.strictEqual(invalid.status, 400, cursor);
+                const invalidError = Schema.decodeUnknownSync(
+                  ConnectorInvalidRequest,
+                )(yield* readJson(invalid));
+                assert.strictEqual(
+                  invalidError._tag,
+                  "ConnectorInvalidRequest",
+                );
+              }
+            }),
+        );
+      }),
+  );
+
+  it.live(
+    "lists recent deployment summaries newest first without outputs or events",
+    () =>
+      withHttp(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onEvent("info", "worked");
+              return outputs;
+            }),
+        },
+        (handler) =>
+          Effect.gen(function* () {
+            const ids: Array<string> = [];
+            for (let index = 0; index < 2; index += 1) {
+              const response = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {},
+              });
+              assert.strictEqual(response.status, 202);
+              const created = Schema.decodeUnknownSync(DeploymentCreated)(
+                yield* readJson(response),
+              );
+              ids.push(created.id);
+              yield* waitForTerminal(handler, created.id);
+            }
+
+            const response = yield* sendJson(handler, "/deployments");
+            assert.strictEqual(response.status, 200);
+            const summaries = yield* readSummaries(response);
+            assert.deepStrictEqual(
+              summaries.map((summary) => summary.id),
+              [ids[1], ids[0]],
+            );
+            for (const summary of summaries) {
+              assert.strictEqual(summary.status, "succeeded");
+              assert.isUndefined(Reflect.get(summary, "events"));
+              assert.isUndefined(Reflect.get(summary, "outputs"));
+              assert.isUndefined(Reflect.get(summary, "error"));
+            }
+          }),
+      ),
+  );
+
+  it.live("returns truncated and redacted events over HTTP", () =>
+    withHttp(
+      {
+        deploy: (input) =>
+          Effect.gen(function* () {
+            yield* input.onEvent(
+              "info",
+              "Authorization: Bearer http-secret-token",
+            );
+            yield* input.onEvent("info", "y".repeat(5000));
+            return outputs;
+          }),
+      },
+      (handler) =>
+        Effect.gen(function* () {
+          const response = yield* sendJson(handler, "/deployments", {
+            method: "POST",
+            body: {},
+          });
+          assert.strictEqual(response.status, 202);
+          const created = Schema.decodeUnknownSync(DeploymentCreated)(
+            yield* readJson(response),
+          );
+          const final = yield* waitForTerminal(handler, created.id);
+          const serialized = JSON.stringify(final.events);
+          assert.notInclude(serialized, "http-secret-token");
+          assert.include(serialized, "REDACTED");
+          const longEvent = final.events.find((event) =>
+            event.message.startsWith("yyy"),
+          );
+          assert.isDefined(longEvent);
+          assert.isAtMost(
+            new TextEncoder().encode(longEvent.message).length,
+            4096,
+          );
+        }),
+    ),
   );
 });

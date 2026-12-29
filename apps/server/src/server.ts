@@ -13,6 +13,7 @@ import {
   type ConnectorNotFound,
   type DeploymentCreated,
   type DeploymentSnapshot,
+  type DeploymentSummary,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
@@ -91,16 +92,30 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           return yield* deployments.create(payload, identity);
         },
       ),
+      listDeployments: Effect.fn("ConnectorHandlers.listDeployments")(
+        function* (): Effect.fn.Return<
+          Array<DeploymentSummary>,
+          never,
+          ConnectorPrincipal | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.list();
+        },
+      ),
       getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
         params,
+        query,
       }): Effect.fn.Return<
         DeploymentSnapshot,
-        ConnectorNotFound,
+        ConnectorInvalidRequest | ConnectorNotFound,
         ConnectorPrincipal | DeploymentService
       > {
         yield* ConnectorPrincipal;
         const deployments = yield* DeploymentService;
-        return yield* deployments.get(params.id);
+        return yield* deployments.get(params.id, {
+          ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
+        });
       }),
     }),
 );

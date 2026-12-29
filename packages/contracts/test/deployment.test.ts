@@ -5,9 +5,11 @@ import {
   ConnectorConflict,
   ConnectorNotFound,
   DeploymentOutputs,
+  DeploymentQuery,
   DeploymentRequest,
   DeploymentSnapshot,
   DeploymentStatus,
+  DeploymentSummary,
 } from "../src/index.ts";
 
 describe("deployment contracts", () => {
@@ -132,11 +134,51 @@ describe("deployment contracts", () => {
     const get = endpoints.getDeployment;
     expect(get.path).toBe("/deployments/:id");
     expect(get.method).toBe("GET");
+    expect(get.query).toBeDefined();
+    const list = endpoints.listDeployments;
+    expect(list.path).toBe("/deployments");
+    expect(list.method).toBe("GET");
+    expect([...list.success]).toHaveLength(1);
     expect(DeploymentStatus.literals).toEqual([
       "queued",
       "running",
       "succeeded",
       "failed",
     ]);
+  });
+
+  it("validates non-negative integer afterSeq query cursors", () => {
+    expect(Schema.decodeUnknownSync(DeploymentQuery)({})).toEqual({});
+    expect(Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: 0 })).toEqual({
+      afterSeq: 0,
+    });
+    expect(
+      Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: 1_000 }),
+    ).toEqual({ afterSeq: 1_000 });
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: -1 }),
+    ).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: 1.5 }),
+    ).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentQuery)({ afterSeq: Number.NaN }),
+    ).toThrow();
+  });
+
+  it("models deployment summaries without events or outputs", () => {
+    const summary = Schema.decodeUnknownSync(DeploymentSummary)({
+      id: "123e4567-e89b-12d3-a456-426614174000",
+      stackId: "OpenCodeBazook",
+      status: "queued",
+      phase: "queued",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      startedAt: null,
+      finishedAt: null,
+      lastSeq: 1,
+      truncated: false,
+    });
+    expect(summary).not.toHaveProperty("events");
+    expect(summary).not.toHaveProperty("outputs");
   });
 });

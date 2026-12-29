@@ -22,6 +22,7 @@ import {
   describeConnectorFailure,
   describeConnectorHealthFailure,
   fragmentErrorNotice,
+  isConnectorRetryable,
   type ConnectorAuthValidationError,
   type ConnectorConnectedSnapshot,
   type ConnectorHealthState,
@@ -78,6 +79,11 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   const healthStateAtom = Atom.make<ConnectorHealthState>({
     status: "idle",
   }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:health"));
+
+  // A manual token that failed with a retryable transport or protocol error
+  // stays only in memory until the connector accepts or rejects it so retries
+  // keep using it without persisting an unconfirmed credential.
+  let manualCandidate: ConnectorCandidate | undefined;
 
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
@@ -155,6 +161,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     ConnectorConnection | ConnectorHttpCache
   > {
     get.set(stateAtom, { status: "initializing" });
+    manualCandidate = undefined;
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
     const fragment = yield* Effect.result(connection.takeFragment());
@@ -231,6 +238,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       return;
     }
     get.set(authErrorAtom, undefined);
+    manualCandidate = undefined;
     const previous = connectorConnectedSnapshot(get(stateAtom));
     const credentials: ConnectorCredentials = {
       token: Redacted.make(input.token),
@@ -242,6 +250,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       ...(previous === undefined ? {} : { previous }),
     });
     const next = yield* validateCredentials(credentials, "manual", previous);
+    if (isConnectorRetryable(next)) {
+      manualCandidate = { origin: "manual", credentials };
+    }
     get.set(stateAtom, next);
   });
 
@@ -298,20 +309,33 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   ) {
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
-    const stored = yield* connection.load();
-    if (Option.isNone(stored)) {
+    let candidate: ConnectorCandidate | undefined = manualCandidate;
+    if (candidate === undefined) {
+      const stored = yield* connection.load();
+      if (Option.isSome(stored)) {
+        candidate = { origin: "stored", credentials: stored.value };
+      }
+    }
+    if (candidate === undefined) {
       yield* httpCache.invalidate();
       get.set(stateAtom, { status: "disconnected" });
       return;
     }
-    const credentials = stored.value;
+    const { credentials } = candidate;
     const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
     get.set(stateAtom, {
       status: "connecting",
       port: credentials.port,
       ...(snapshot === undefined ? {} : { previous: snapshot }),
     });
-    const next = yield* validateCredentials(credentials, "stored", snapshot);
+    const next = yield* validateCredentials(
+      credentials,
+      candidate.origin,
+      snapshot,
+    );
+    if (candidate.origin === "manual" && !isConnectorRetryable(next)) {
+      manualCandidate = undefined;
+    }
     get.set(stateAtom, next);
   });
 
@@ -324,6 +348,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   ) {
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
+    manualCandidate = undefined;
     yield* connection.clear();
     yield* httpCache.invalidate();
     get.set(stateAtom, { status: "disconnected" });

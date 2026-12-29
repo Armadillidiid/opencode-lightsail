@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { RegistryContext } from "@effect/atom-react";
 import type { DeploymentSummary } from "@opencode-bazook/contracts";
 import { createElement } from "react";

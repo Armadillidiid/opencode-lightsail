@@ -12,7 +12,8 @@
     "build": "vite build && node scripts/verify-production-headers.ts",
     "preview": "vite preview",
     "verify:headers": "node scripts/verify-production-headers.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config ../../vitest.config.ts --project web-node --project web-happy-dom"
   },
   "dependencies": {
     "@base-ui/react": "catalog:",

@@ -16,7 +16,8 @@
     "deploy": "cdk deploy",
     "destroy": "cdk destroy",
     "render:tailscale-setup": "node scripts/render-tailscale-setup.ts",
-    "typecheck": "tsc --noEmit --emitDeclarationOnly false"
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false",
+    "test": "vitest run --config ../../vitest.config.ts --project infra"
   },
   "dependencies": {
     "@aws-sdk/client-ec2": "catalog:",

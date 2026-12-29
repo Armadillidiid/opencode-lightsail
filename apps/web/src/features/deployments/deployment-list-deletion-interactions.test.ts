@@ -28,6 +28,9 @@ vi.mock("@tanstack/react-router", () => ({
 
 const token = "A".repeat(43);
 const pollIntervalMs = 20;
+// Keep the deleting state observable long enough for assertions even when the
+// test runner is under load; each poll is only one pollIntervalMs.
+const pollsBeforeDeletionSettles = 10;
 
 const summary = (
   id: string,
@@ -477,7 +480,7 @@ describe("deployment list deletion interactions", () => {
       }
       if (deleteStarted) {
         pollsAfterDelete += 1;
-        if (pollsAfterDelete >= 2) {
+        if (pollsAfterDelete >= pollsBeforeDeletionSettles) {
           rows = [other];
         }
       }
@@ -571,12 +574,12 @@ describe("deployment list deletion interactions", () => {
       }
       if (deletionCount === 1) {
         pollsSinceDelete += 1;
-        if (pollsSinceDelete >= 2) {
+        if (pollsSinceDelete >= pollsBeforeDeletionSettles) {
           rows = [failedTarget];
         }
       } else if (deletionCount >= 2) {
         pollsSinceDelete += 1;
-        if (pollsSinceDelete >= 2) {
+        if (pollsSinceDelete >= pollsBeforeDeletionSettles) {
           rows = [];
         }
       }

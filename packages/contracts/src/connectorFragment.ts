@@ -1,26 +1,23 @@
 import { Option, Redacted, Result, Schema } from "effect";
 import {
-  ConnectorCredentialsSchema,
+  ConnectorCredentials,
   parseConnectorPortString,
   parseConnectorTokenString,
-  type ConnectorCredentials,
 } from "./connectorCredentials.ts";
 
+export const ConnectorFragmentErrorReason = Schema.Literals([
+  "missing-fragment",
+  "malformed-fragment",
+  "invalid-token",
+  "invalid-port",
+]).annotate({ identifier: "Connector.FragmentErrorReason" });
 export type ConnectorFragmentErrorReason =
-  | "missing-fragment"
-  | "malformed-fragment"
-  | "invalid-token"
-  | "invalid-port";
+  typeof ConnectorFragmentErrorReason.Type;
 
 export class ConnectorFragmentError extends Schema.TaggedError<ConnectorFragmentError>()(
   "ConnectorFragmentError",
   {
-    reason: Schema.Literals([
-      "missing-fragment",
-      "malformed-fragment",
-      "invalid-token",
-      "invalid-port",
-    ]),
+    reason: ConnectorFragmentErrorReason,
     message: Schema.String,
   },
 ) {}
@@ -64,7 +61,7 @@ const decodeFragmentValue = (value: string): string | undefined => {
 export const encodeConnectorFragment = (
   credentials: ConnectorCredentials,
 ): string => {
-  const encoded = Schema.encodeSync(ConnectorCredentialsSchema)(credentials);
+  const encoded = Schema.encodeSync(ConnectorCredentials)(credentials);
   return (
     "#token=" +
     encodeURIComponent(encoded.token) +

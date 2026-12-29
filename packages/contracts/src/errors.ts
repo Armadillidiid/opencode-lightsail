@@ -25,7 +25,7 @@ export const ConnectorConflictKind = Schema.Literals([
   "deployment_not_deletable",
   "deletion_in_progress",
   "already_deleted",
-]).annotate({ identifier: "Connector.ConnectorConflictKind" });
+]).annotate({ identifier: "Connector.ConflictKind" });
 export type ConnectorConflictKind = typeof ConnectorConflictKind.Type;
 
 export class ConnectorConflict extends Schema.TaggedError<ConnectorConflict>()(

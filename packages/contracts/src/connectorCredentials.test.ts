@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Option, Redacted, Result, Schema } from "effect";
 import {
-  ConnectorCredentialsSchema,
+  ConnectorCredentials,
   decodeConnectorFragment,
   encodeConnectorFragment,
   normalizeOrigin,
@@ -36,9 +36,7 @@ describe("connector credential codec", () => {
     );
     expect(Result.isSuccess(decoded)).toBe(true);
     if (Result.isSuccess(decoded)) {
-      const encoded = Schema.encodeSync(ConnectorCredentialsSchema)(
-        decoded.success,
-      );
+      const encoded = Schema.encodeSync(ConnectorCredentials)(decoded.success);
       expect(encoded).toEqual({ token, port });
     }
   });

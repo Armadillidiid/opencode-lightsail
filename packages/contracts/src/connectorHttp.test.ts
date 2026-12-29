@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Api, ConnectorApi, ConnectorDescriptor, Health } from "./index.ts";
+import { Api, ConnectorDescriptor, Health } from "./index.ts";
 
 describe("connector HTTP contract", () => {
   it("exports stable domain-qualified schema identifiers", () => {
@@ -10,8 +10,6 @@ describe("connector HTTP contract", () => {
   });
 
   it("uses the canonical schemas from the shared HTTP API", () => {
-    expect(ConnectorApi).toBe(Api);
-
     const healthSchemas = [...Api.groups.system.endpoints.health.success];
     expect(healthSchemas).toHaveLength(1);
     expect(healthSchemas[0]?.ast.annotations?.identifier).toBe(

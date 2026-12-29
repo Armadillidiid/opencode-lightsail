@@ -5,7 +5,7 @@ import { ConnectorInternalError } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
 import { DeploymentService } from "../src/deployments/service.ts";
-import { defectResponseLayer } from "../src/http/errors.ts";
+import { failedRequestLayer } from "../src/http/failed-request.ts";
 import { ApiLive } from "../src/server.ts";
 import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
@@ -45,7 +45,7 @@ const makeLogCollector = () => {
 const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
   Layer.mergeAll(
     ApiLive,
-    defectResponseLayer,
+    failedRequestLayer,
     HttpRouter.add("GET", "/defect", Effect.die(new Error("boom"))),
     HttpRouter.add(
       "GET",
@@ -158,6 +158,24 @@ describe("Defect response middleware", () => {
           assert.strictEqual(explicit.status, 503);
           const explicitBody = yield* Effect.tryPromise(() => explicit.text());
           assert.strictEqual(explicitBody, "explicit response");
+
+          assert.strictEqual(collector.logs.length, 3);
+          assert.strictEqual(collector.logs[0].annotations["http.status"], 404);
+          assert.strictEqual(
+            collector.logs[0].annotations["http.url"],
+            "/does-not-exist",
+          );
+          assert.strictEqual(collector.logs[1].annotations["http.status"], 401);
+          assert.strictEqual(
+            collector.logs[1].annotations["http.url"],
+            "/connector",
+          );
+          assert.strictEqual(collector.logs[2].annotations["http.status"], 503);
+          assert.strictEqual(
+            collector.logs[2].annotations["http.url"],
+            "/explicit-response",
+          );
+          assert.strictEqual(collector.logs[2].message, "request failed");
         }),
       );
     },

@@ -28,7 +28,7 @@ import {
 } from "./deployments/service.ts";
 import { SsmSecretsLive } from "./deployments/ssm.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
-import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
+import { schemaErrorLayer } from "./http/failed-request.ts";
 import {
   HeaderRedactionLive,
   RedactedLoggerLive,
@@ -174,7 +174,6 @@ export const SecurityLive = Layer.unwrap(
 export const AppLive = Layer.mergeAll(
   ApiLive,
   SecurityLive,
-  defectResponseLayer,
   UrlRedactionLive,
   HeaderRedactionLive,
   RedactedLoggerLive,
@@ -186,7 +185,7 @@ export const makeServerLiveForToken = (
   config: ConnectorConfigService,
   identity: AwsIdentityService,
 ) =>
-  HttpRouter.serve(AppLive).pipe(
+  HttpRouter.serve(AppLive, { disableLogger: true }).pipe(
     Layer.provide(
       DeploymentServiceLive.pipe(
         Layer.provide(Layer.mergeAll(CdkToolkitLive, SsmSecretsLive)),

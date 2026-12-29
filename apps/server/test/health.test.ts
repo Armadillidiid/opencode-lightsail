@@ -5,7 +5,7 @@ import { HttpApiMiddleware, HttpApiTest } from "effect/http-api";
 import { Api, ConnectorAuth } from "@opencode-bazook/contracts";
 import { ConnectorAuthLive } from "../src/auth/middleware.ts";
 import { ConnectorToken } from "../src/auth/token.ts";
-import { schemaErrorLayer } from "../src/http/errors.ts";
+import { schemaErrorLayer } from "../src/http/failed-request.ts";
 import { SystemLive } from "../src/server.ts";
 
 const makeClient = HttpApiTest.groups(Api, ["system"]);

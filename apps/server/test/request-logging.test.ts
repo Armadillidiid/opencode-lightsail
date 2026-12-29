@@ -8,7 +8,6 @@ import {
   DeploymentService,
   type DeploymentServiceService,
 } from "../src/deployments/service.ts";
-import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
 import { webRawRequestTarget } from "../src/http/request-target-adapters.ts";
 import {
@@ -68,7 +67,6 @@ const makeAppLayer = (
       }),
       webRawRequestTarget,
     ),
-    defectResponseLayer,
     UrlRedactionLive,
     loggerLayer,
   ).pipe(

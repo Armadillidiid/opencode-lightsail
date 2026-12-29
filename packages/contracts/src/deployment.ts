@@ -177,15 +177,30 @@ export const DeploymentDeletionState = Schema.Literals([
 ]).annotate({ identifier: "Connector.DeploymentDeletionState" });
 export type DeploymentDeletionState = typeof DeploymentDeletionState.Type;
 
-export const DeploymentDeletion = Schema.Struct({
-  state: DeploymentDeletionState,
-  startedAt: Schema.NullOr(Schema.String),
-  finishedAt: Schema.NullOr(Schema.String),
-  error: Schema.optional(DeploymentError),
-}).annotate({ identifier: "Connector.DeploymentDeletion" });
-export interface DeploymentDeletion extends Schema.Schema.Type<
-  typeof DeploymentDeletion
-> {}
+export const DeploymentDeletion = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal("none"),
+    startedAt: Schema.Null,
+    finishedAt: Schema.Null,
+  }),
+  Schema.Struct({
+    state: Schema.Literal("deleting"),
+    startedAt: Schema.String,
+    finishedAt: Schema.Null,
+  }),
+  Schema.Struct({
+    state: Schema.Literal("deleted"),
+    startedAt: Schema.String,
+    finishedAt: Schema.String,
+  }),
+  Schema.Struct({
+    state: Schema.Literal("failed"),
+    startedAt: Schema.String,
+    finishedAt: Schema.String,
+    error: DeploymentError,
+  }),
+]).annotate({ identifier: "Connector.DeploymentDeletion" });
+export type DeploymentDeletion = Schema.Schema.Type<typeof DeploymentDeletion>;
 
 export const DeploymentOutputs = Schema.Struct({
   PublicIp: Schema.String,

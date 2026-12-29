@@ -15,7 +15,7 @@ describe("deployment submit feedback rendering", () => {
         failure: describeDeploymentFailure(
           new ConnectorConflict({
             message: "A deployment is already queued or running",
-            kind: "active_deployment",
+            kind: "active_operation",
           }),
         ),
       }),

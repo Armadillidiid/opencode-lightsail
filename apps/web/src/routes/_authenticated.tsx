@@ -1,15 +1,16 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { AuthenticatedShell } from "#/features/app/AuthenticatedApp.tsx";
 import { RequireConnectorSession } from "#/features/app/RequireConnectorSession.tsx";
-import { DeploymentForm } from "#/features/deployments/DeploymentForm.tsx";
 
-export const Route = createFileRoute("/new")({ component: NewDeploymentRoute });
+export const Route = createFileRoute("/_authenticated")({
+  component: AuthenticatedLayout,
+});
 
-function NewDeploymentRoute() {
+function AuthenticatedLayout() {
   return (
     <RequireConnectorSession>
       <AuthenticatedShell>
-        <DeploymentForm />
+        <Outlet />
       </AuthenticatedShell>
     </RequireConnectorSession>
   );

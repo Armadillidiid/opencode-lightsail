@@ -199,8 +199,9 @@ describe("deployment deletion details interactions", () => {
   it("keeps the dialog open with an error and does not navigate on failure", async () => {
     mocks.deleteDeployment.mockRejectedValueOnce(
       new ConnectorConflict({
-        message: "Conflict",
-        kind: "active_deployment",
+        message:
+          "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
+        kind: "active_operation",
       }),
     );
     const container = await renderScreen();

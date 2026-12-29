@@ -179,6 +179,7 @@ describe("deployment progress view error states", () => {
         onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
       }),
     );
 
@@ -201,6 +202,7 @@ describe("deployment progress view error states", () => {
         onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
       }),
     );
 
@@ -297,6 +299,7 @@ describe("deployment progress view error states", () => {
         onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
       }),
     );
 

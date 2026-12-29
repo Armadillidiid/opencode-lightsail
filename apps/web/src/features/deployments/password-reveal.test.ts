@@ -276,6 +276,7 @@ describe("password reveal rendering", () => {
         onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "generated-secret" }),
+        onDelete: noop,
       }),
     );
     expect(html).toContain(PasswordRevealButtonLabel);
@@ -297,6 +298,7 @@ describe("password reveal rendering", () => {
         onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "generated-secret" }),
+        onDelete: noop,
       }),
     );
     expect(existing).toContain(

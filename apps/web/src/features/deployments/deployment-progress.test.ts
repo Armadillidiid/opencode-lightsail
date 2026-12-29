@@ -126,6 +126,7 @@ const renderView = (progress: DeploymentProgressState): string =>
       onBackToList: () => {},
       onNewDeployment: () => {},
       onRevealPassword: async () => ({ password: "revealed-secret" }),
+      onDelete: () => {},
     }),
   );
 

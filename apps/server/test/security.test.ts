@@ -8,6 +8,7 @@ import type {
 } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { webRawRequestTarget } from "../src/http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -38,6 +39,7 @@ const TestAppLayer = Layer.mergeAll(
       port: Port,
       allowedOrigins: AllowedOrigins,
     }),
+    webRawRequestTarget,
   ),
 ).pipe(
   HttpRouter.provideRequest(

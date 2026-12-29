@@ -53,14 +53,12 @@ export function DeploymentProgressDetails({
           <AlertTitle>{deletionStateTitle(snapshot.deletion.state)}</AlertTitle>
           <AlertDescription className="space-y-1">
             <p>{deletionStateMessage(snapshot.deletion)}</p>
-            {snapshot.deletion.error !== undefined && (
+            {snapshot.deletion.state === "failed" && (
               <p>{snapshot.deletion.error.message}</p>
             )}
-            {snapshot.deletion.startedAt !== null && (
-              <p className="font-mono text-xs">
-                Deletion started: {snapshot.deletion.startedAt}
-              </p>
-            )}
+            <p className="font-mono text-xs">
+              Deletion started: {snapshot.deletion.startedAt}
+            </p>
             {snapshot.deletion.finishedAt !== null && (
               <p className="font-mono text-xs">
                 Deletion finished: {snapshot.deletion.finishedAt}

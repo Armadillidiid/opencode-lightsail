@@ -34,6 +34,7 @@ export interface TypedConfirmDialogProps {
   readonly confirmPhrase?: string;
   readonly confirmLabel?: string;
   readonly pendingLabel?: string;
+  readonly formatError?: (error: unknown) => string;
   readonly onConfirm: () => Promise<void>;
 }
 
@@ -51,6 +52,7 @@ export function TypedConfirmDialog({
   confirmPhrase = DefaultConfirmPhrase,
   confirmLabel = "Delete",
   pendingLabel = "Deleting",
+  formatError = failureMessage,
   onConfirm,
 }: TypedConfirmDialogProps) {
   const inputId = useId();
@@ -88,7 +90,7 @@ export function TypedConfirmDialog({
       }
     } catch (failure) {
       if (mountedRef.current) {
-        setError(failureMessage(failure));
+        setError(formatError(failure));
       }
     } finally {
       if (mountedRef.current) {

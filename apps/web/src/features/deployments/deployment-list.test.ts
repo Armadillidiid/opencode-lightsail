@@ -39,8 +39,8 @@ describe("deployment list ordering", () => {
 
 describe("deployment route navigation targets", () => {
   it("targets the list, the new form, and deployment details", () => {
-    expect(deploymentListTarget()).toEqual({ to: "/" });
-    expect(newDeploymentTarget()).toEqual({ to: "/new" });
+    expect(deploymentListTarget).toEqual({ to: "/" });
+    expect(newDeploymentTarget).toEqual({ to: "/new" });
     expect(deploymentProgressTarget("deployment-123")).toEqual({
       to: "/deployments/$id",
       params: { id: "deployment-123" },

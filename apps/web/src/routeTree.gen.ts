@@ -10,13 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
 import { Route as ConnectRouteImport } from './routes/connect'
-import { Route as NewRouteImport } from './routes/new'
-import { Route as DeploymentsIdRouteImport } from './routes/deployments.$id'
+import { Route as AuthenticatedNewRouteImport } from './routes/_authenticated/new'
+import { Route as AuthenticatedDeploymentsIdRouteImport } from './routes/_authenticated/deployments.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthenticatedRoute = AuthenticatedRouteImport.update({
+  id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ConnectRoute = ConnectRouteImport.update({
@@ -24,49 +29,56 @@ const ConnectRoute = ConnectRouteImport.update({
   path: '/connect',
   getParentRoute: () => rootRouteImport,
 } as any)
-const NewRoute = NewRouteImport.update({
+const AuthenticatedNewRoute = AuthenticatedNewRouteImport.update({
   id: '/new',
   path: '/new',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AuthenticatedRoute,
 } as any)
-const DeploymentsIdRoute = DeploymentsIdRouteImport.update({
-  id: '/deployments/$id',
-  path: '/deployments/$id',
-  getParentRoute: () => rootRouteImport,
-} as any)
+const AuthenticatedDeploymentsIdRoute =
+  AuthenticatedDeploymentsIdRouteImport.update({
+    id: '/deployments/$id',
+    path: '/deployments/$id',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/connect': typeof ConnectRoute
-  '/new': typeof NewRoute
-  '/deployments/$id': typeof DeploymentsIdRoute
+  '/new': typeof AuthenticatedNewRoute
+  '/deployments/$id': typeof AuthenticatedDeploymentsIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/connect': typeof ConnectRoute
-  '/new': typeof NewRoute
-  '/deployments/$id': typeof DeploymentsIdRoute
+  '/new': typeof AuthenticatedNewRoute
+  '/deployments/$id': typeof AuthenticatedDeploymentsIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/connect': typeof ConnectRoute
-  '/new': typeof NewRoute
-  '/deployments/$id': typeof DeploymentsIdRoute
+  '/_authenticated/new': typeof AuthenticatedNewRoute
+  '/_authenticated/deployments/$id': typeof AuthenticatedDeploymentsIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths: '/' | '/connect' | '/new' | '/deployments/$id'
   fileRoutesByTo: FileRoutesByTo
   to: '/' | '/connect' | '/new' | '/deployments/$id'
-  id: '__root__' | '/' | '/connect' | '/new' | '/deployments/$id'
+  id:
+    | '__root__'
+    | '/'
+    | '/_authenticated'
+    | '/connect'
+    | '/_authenticated/new'
+    | '/_authenticated/deployments/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   ConnectRoute: typeof ConnectRoute
-  NewRoute: typeof NewRoute
-  DeploymentsIdRoute: typeof DeploymentsIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -78,6 +90,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated': {
+      id: '/_authenticated'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AuthenticatedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/connect': {
       id: '/connect'
       path: '/connect'
@@ -85,28 +104,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConnectRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/new': {
-      id: '/new'
+    '/_authenticated/new': {
+      id: '/_authenticated/new'
       path: '/new'
       fullPath: '/new'
-      preLoaderRoute: typeof NewRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof AuthenticatedNewRouteImport
+      parentRoute: typeof AuthenticatedRoute
     }
-    '/deployments/$id': {
-      id: '/deployments/$id'
+    '/_authenticated/deployments/$id': {
+      id: '/_authenticated/deployments/$id'
       path: '/deployments/$id'
       fullPath: '/deployments/$id'
-      preLoaderRoute: typeof DeploymentsIdRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof AuthenticatedDeploymentsIdRouteImport
+      parentRoute: typeof AuthenticatedRoute
     }
   }
 }
 
+interface AuthenticatedRouteChildren {
+  AuthenticatedNewRoute: typeof AuthenticatedNewRoute
+  AuthenticatedDeploymentsIdRoute: typeof AuthenticatedDeploymentsIdRoute
+}
+
+const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
+  AuthenticatedNewRoute: AuthenticatedNewRoute,
+  AuthenticatedDeploymentsIdRoute: AuthenticatedDeploymentsIdRoute,
+}
+
+const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
+  AuthenticatedRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AuthenticatedRoute: AuthenticatedRouteWithChildren,
   ConnectRoute: ConnectRoute,
-  NewRoute: NewRoute,
-  DeploymentsIdRoute: DeploymentsIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

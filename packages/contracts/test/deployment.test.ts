@@ -342,13 +342,47 @@ describe("deployment contracts", () => {
       state: "failed",
       error: { message: "Stack deletion failed: denied", kind: "delete" },
     });
-    expect(() =>
+    expect(
       Schema.decodeUnknownSync(DeploymentDeletion)({
-        state: "pending",
-        startedAt: null,
-        finishedAt: null,
+        state: "deleted",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: "2026-01-01T00:00:04.000Z",
       }),
-    ).toThrow();
+    ).toMatchObject({ state: "deleted" });
+    for (const invalid of [
+      { state: "pending", startedAt: null, finishedAt: null },
+      {
+        state: "none",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: null,
+      },
+      { state: "deleting", startedAt: null, finishedAt: null },
+      {
+        state: "deleting",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: "2026-01-01T00:00:04.000Z",
+      },
+      {
+        state: "deleted",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: null,
+      },
+      {
+        state: "failed",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: "2026-01-01T00:00:04.000Z",
+      },
+      {
+        state: "failed",
+        startedAt: "2026-01-01T00:00:03.000Z",
+        finishedAt: null,
+        error: { message: "failed" },
+      },
+    ]) {
+      expect(() =>
+        Schema.decodeUnknownSync(DeploymentDeletion)(invalid),
+      ).toThrow();
+    }
   });
 
   it("declares DELETE /deployments/:id returning 202 and typed conflicts", () => {

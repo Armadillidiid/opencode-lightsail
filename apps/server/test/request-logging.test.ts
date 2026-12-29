@@ -10,6 +10,7 @@ import {
 } from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
+import { webRawRequestTarget } from "../src/http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -65,6 +66,7 @@ const makeAppLayer = (
         port: Port,
         allowedOrigins: [HostedWebOrigin, ...DefaultDevWebOrigins],
       }),
+      webRawRequestTarget,
     ),
     defectResponseLayer,
     UrlRedactionLive,

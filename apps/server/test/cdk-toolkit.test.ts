@@ -20,10 +20,6 @@ import {
   type SynthOptions,
   type ToolkitOptions,
 } from "@aws-cdk/toolkit-lib";
-import {
-  DeleteStackCommand,
-  DescribeStacksCommand,
-} from "@aws-sdk/client-cloudformation";
 import { App } from "aws-cdk-lib";
 import { CloudAssembly } from "aws-cdk-lib/cx-api";
 import type {
@@ -255,18 +251,17 @@ const fakeBuildApp =
 const fakeEc2Client = () => ({ send: async () => ({}) });
 
 const fakeCloudFormation = (
-  onCommand?: (command: {
-    readonly input: { readonly StackName?: string };
-  }) => void,
+  onDescribe?: (stackId: string) => void,
   outputOverride: ReadonlyArray<{
     readonly OutputKey: string;
     readonly OutputValue: string;
   }> = outputList,
 ): CloudFormationClientLike => ({
-  send: async (command) => {
-    onCommand?.(command);
+  describeStacks: async (stackId) => {
+    onDescribe?.(stackId);
     return { Stacks: [{ Outputs: outputOverride }] };
   },
+  deleteStack: async () => {},
 });
 
 describe("CDK toolkit adapter", () => {
@@ -308,9 +303,7 @@ describe("CDK toolkit adapter", () => {
           | undefined;
         let capturedCfnConfig: AwsClientConfig | undefined;
         let capturedToolkitOptions: ToolkitOptions | undefined;
-        const cloudFormationCommands: Array<{
-          readonly input: { readonly StackName?: string };
-        }> = [];
+        const describedStacks: string[] = [];
 
         const adapter = createCdkToolkitAdapter({
           baseCredentials: createFakeBaseCredentials(credentialCalls),
@@ -330,8 +323,8 @@ describe("CDK toolkit adapter", () => {
           },
           createCloudFormationClient: (clientConfig) => {
             capturedCfnConfig = clientConfig;
-            return fakeCloudFormation((command) => {
-              cloudFormationCommands.push(command);
+            return fakeCloudFormation((stackId) => {
+              describedStacks.push(stackId);
             });
           },
           resolveAssetsDir: () => "/packaged/infra/assets",
@@ -420,10 +413,7 @@ describe("CDK toolkit adapter", () => {
         );
         assert.strictEqual(build.assetsDir, "/packaged/infra/assets");
         assert.strictEqual(build.outdir, "/fake/outdir");
-        assert.deepStrictEqual(
-          cloudFormationCommands.map((command) => command.input.StackName),
-          ["CDKToolkit", TEST_STACK_ID],
-        );
+        assert.deepStrictEqual(describedStacks, ["CDKToolkit", TEST_STACK_ID]);
       }),
   );
 
@@ -451,8 +441,8 @@ describe("CDK toolkit adapter", () => {
             ]);
           },
           createCloudFormationClient: () => ({
-            send: async (command) => {
-              if (command.input.StackName === "CDKToolkit") {
+            describeStacks: async (stackId) => {
+              if (stackId === "CDKToolkit") {
                 const missing = new Error(
                   "Stack with id CDKToolkit does not exist",
                 );
@@ -461,6 +451,7 @@ describe("CDK toolkit adapter", () => {
               }
               return { Stacks: [{ Outputs: outputList }] };
             },
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -504,10 +495,11 @@ describe("CDK toolkit adapter", () => {
           buildApp: fakeBuildApp(),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async (command) =>
-              command.input.StackName === "CDKToolkit"
+            describeStacks: async (stackId) =>
+              stackId === "CDKToolkit"
                 ? { Stacks: [] }
                 : { Stacks: [{ Outputs: outputList }] },
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -544,13 +536,14 @@ describe("CDK toolkit adapter", () => {
           }),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async () => {
+            describeStacks: async () => {
               const denied = new Error(
                 "User is not authorized to perform: cloudformation:DescribeStacks",
               );
               denied.name = "AccessDeniedException";
               throw denied;
             },
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -587,8 +580,8 @@ describe("CDK toolkit adapter", () => {
           }),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async (command) => {
-              if (command.input.StackName === "CDKToolkit") {
+            describeStacks: async (stackId) => {
+              if (stackId === "CDKToolkit") {
                 const missing = new Error(
                   "Stack with id CDKToolkit does not exist",
                 );
@@ -597,6 +590,7 @@ describe("CDK toolkit adapter", () => {
               }
               return { Stacks: [{ Outputs: outputList }] };
             },
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -679,10 +673,11 @@ describe("CDK toolkit adapter", () => {
           buildApp: fakeBuildApp(),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async (command) => {
-              cfnStacks.push(command.input.StackName);
+            describeStacks: async (stackId) => {
+              cfnStacks.push(stackId);
               return { Stacks: [{ Outputs: outputList }] };
             },
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -715,8 +710,8 @@ describe("CDK toolkit adapter", () => {
           buildApp: fakeBuildApp(),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () =>
-            fakeCloudFormation((command) => {
-              cfnStacks.push(command.input.StackName);
+            fakeCloudFormation((stackId) => {
+              cfnStacks.push(stackId);
             }),
           resolveAssetsDir: () => "/assets",
         });
@@ -744,7 +739,7 @@ describe("CDK toolkit adapter", () => {
           buildApp: fakeBuildApp(),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async () => ({
+            describeStacks: async () => ({
               Stacks: [
                 {
                   Outputs: outputList.filter(
@@ -753,6 +748,7 @@ describe("CDK toolkit adapter", () => {
                 },
               ],
             }),
+            deleteStack: async () => {},
           }),
           resolveAssetsDir: () => "/assets",
         });
@@ -776,17 +772,20 @@ describe("CDK toolkit adapter", () => {
     "deletes the deployment stack with target region and profile and waits until it is gone",
     () => {
       const configs: AwsClientConfig[] = [];
-      const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+      const calls: Array<{
+        readonly kind: "describe" | "delete";
+        readonly stackId: string;
+      }> = [];
       const adapter = createCdkToolkitAdapter({
         createCloudFormationClient: (clientConfig) => {
           configs.push(clientConfig);
           return {
-            send: async (command) => {
-              commands.push(command);
-              if (command instanceof DeleteStackCommand) {
-                return {};
-              }
+            describeStacks: async (stackId) => {
+              calls.push({ kind: "describe", stackId });
               return { Stacks: [] };
+            },
+            deleteStack: async (stackId) => {
+              calls.push({ kind: "delete", stackId });
             },
           };
         },
@@ -795,69 +794,51 @@ describe("CDK toolkit adapter", () => {
       return Effect.gen(function* () {
         yield* adapter.delete({
           identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-          account: "123456789012",
           region: "us-west-2",
           profile: "ops",
         });
         assert.deepStrictEqual(configs, [
           { region: "us-west-2", profile: "ops" },
         ]);
-        const deleteCommand = commands[0];
-        assert.instanceOf(deleteCommand, DeleteStackCommand);
-        if (!(deleteCommand instanceof DeleteStackCommand)) {
-          throw new Error("expected DeleteStackCommand");
-        }
-        assert.strictEqual(deleteCommand.input.StackName, TEST_STACK_ID);
-        const describeCommand = commands[1];
-        assert.instanceOf(describeCommand, DescribeStacksCommand);
-        if (!(describeCommand instanceof DescribeStacksCommand)) {
-          throw new Error("expected DescribeStacksCommand");
-        }
-        assert.strictEqual(describeCommand.input.StackName, TEST_STACK_ID);
-        assert.strictEqual(commands.length, 2);
+        assert.deepStrictEqual(calls, [
+          { kind: "delete", stackId: TEST_STACK_ID },
+          { kind: "describe", stackId: TEST_STACK_ID },
+        ]);
       });
     },
   );
 
   it.effect("treats a missing stack as successful deletion", () => {
-    const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+    const calls: Array<string> = [];
     const adapter = createCdkToolkitAdapter({
       createCloudFormationClient: () => ({
-        send: async (command) => {
-          commands.push(command);
-          if (command instanceof DeleteStackCommand) {
-            const error = new Error(
-              "Stack with id " + TEST_STACK_ID + " does not exist",
-            );
-            error.name = "ValidationError";
-            throw error;
-          }
-          return { Stacks: [] };
+        describeStacks: async () => ({ Stacks: [] }),
+        deleteStack: async (stackId) => {
+          calls.push(stackId);
+          const error = new Error(
+            "Stack with id " + TEST_STACK_ID + " does not exist",
+          );
+          error.name = "ValidationError";
+          throw error;
         },
       }),
     });
     return Effect.gen(function* () {
       yield* adapter.delete({
         identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-        account: "123456789012",
         region: "us-east-1",
         profile: null,
       });
-      assert.strictEqual(commands.length, 1);
-      assert.instanceOf(commands[0], DeleteStackCommand);
+      assert.deepStrictEqual(calls, [TEST_STACK_ID]);
     });
   });
 
   it.effect("treats a missing stack during deletion polling as success", () => {
-    const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+    let deleteCalls = 0;
     let describeCalls = 0;
     const adapter = createCdkToolkitAdapter({
       createCloudFormationClient: () => ({
-        send: async (command) => {
-          commands.push(command);
-          if (command instanceof DeleteStackCommand) {
-            return {};
-          }
+        describeStacks: async () => {
           describeCalls += 1;
           if (describeCalls === 1) {
             return { Stacks: [{ StackStatus: "DELETE_IN_PROGRESS" }] };
@@ -868,17 +849,19 @@ describe("CDK toolkit adapter", () => {
           error.name = "ValidationError";
           throw error;
         },
+        deleteStack: async () => {
+          deleteCalls += 1;
+        },
       }),
       deletePollIntervalMs: 0,
     });
     return Effect.gen(function* () {
       yield* adapter.delete({
         identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-        account: "123456789012",
         region: "us-east-1",
         profile: null,
       });
-      assert.strictEqual(commands.length, 3);
+      assert.strictEqual(deleteCalls, 1);
       assert.strictEqual(describeCalls, 2);
     });
   });
@@ -888,19 +871,16 @@ describe("CDK toolkit adapter", () => {
     () => {
       const adapter = createCdkToolkitAdapter({
         createCloudFormationClient: () => ({
-          send: async (command) => {
-            if (command instanceof DeleteStackCommand) {
-              return {};
-            }
-            return { Stacks: [{ StackStatus: "DELETE_FAILED" }] };
-          },
+          describeStacks: async () => ({
+            Stacks: [{ StackStatus: "DELETE_FAILED" }],
+          }),
+          deleteStack: async () => {},
         }),
       });
       return Effect.gen(function* () {
         const error = yield* Effect.flip(
           adapter.delete({
             identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-            account: "123456789012",
             region: "us-east-1",
             profile: null,
           }),
@@ -1161,7 +1141,8 @@ describe("CDK toolkit adapter", () => {
 
   it("rejects a missing CloudFormation stack when fetching outputs", async () => {
     const client: CloudFormationClientLike = {
-      send: async () => ({ Stacks: [] }),
+      describeStacks: async () => ({ Stacks: [] }),
+      deleteStack: async () => {},
     };
     let error: unknown;
     try {

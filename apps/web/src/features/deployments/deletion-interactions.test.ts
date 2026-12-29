@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { ConnectorConflict } from "@opencode-bazook/client-runtime";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";

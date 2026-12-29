@@ -68,8 +68,11 @@ const HeaderCredentialPattern =
 
 const BearerCredentialPattern = /\b(Bearer|Basic)\s+[^\s,;"'}\]]+/gi;
 
+const AwsAccessKeyPattern =
+  /\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b/g;
+
 const SensitiveFieldNameSource =
-  "[A-Za-z0-9_-]*(?:authorization|cookie|token|secret|password|credential|api[-_]?key|signature)[A-Za-z0-9_-]*";
+  "[A-Za-z0-9_-]*(?:authorization|cookie|token|secret|password|credential|api[-_]?key|auth[-_]?key|access[-_]?key(?:[-_]?id)?|private[-_]?key|signature)[A-Za-z0-9_-]*";
 
 const SensitiveFieldPattern = new RegExp(
   `\\b(${SensitiveFieldNameSource}|key|sig)\\b["']?(\\s*[:=]\\s*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;&}]+)`,
@@ -91,6 +94,7 @@ export const redactLogText = (text: string): string =>
       BearerCredentialPattern,
       (_match, scheme: string) => `${scheme} ${RedactedValue}`,
     )
+    .replace(AwsAccessKeyPattern, RedactedValue)
     .replace(
       SensitiveFieldPattern,
       (_match, name: string, separator: string) =>

@@ -143,6 +143,18 @@ export interface DeploymentSnapshot extends Schema.Schema.Type<
   typeof DeploymentSnapshot
 > {}
 
+export const DeploymentQuery = Schema.Struct({
+  afterSeq: Schema.optional(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+    ),
+  ),
+}).annotate({ identifier: "Connector.DeploymentQuery" });
+export interface DeploymentQuery extends Schema.Schema.Type<
+  typeof DeploymentQuery
+> {}
+
 export const DeploymentSummary = Schema.Struct({
   id: Schema.String,
   stackId: Schema.String,

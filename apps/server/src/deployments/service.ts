@@ -20,16 +20,24 @@ import {
   type DeploymentPhase,
   type DeploymentRequest,
   type DeploymentSnapshot,
+  type DeploymentSummary,
   type AwsIdentity,
   type DeploymentStatus,
 } from "@opencode-bazook/contracts";
+import { redactLogText } from "../http/logging.ts";
 import {
   CdkToolkit,
   CdkToolkitError,
   createCdkToolkitAdapter,
   type CdkToolkitAdapter,
 } from "./cdk-toolkit.ts";
+import {
+  MaxDeploymentEvents,
+  sanitizeDeploymentEventMessage,
+} from "./events.ts";
 import { validateDeploymentRequest } from "./request.ts";
+
+const FinishedRetentionLimit = 20;
 
 interface DeploymentRecord {
   readonly id: string;
@@ -42,6 +50,7 @@ interface DeploymentRecord {
   readonly events: Array<DeploymentEvent>;
   lastSeq: number;
   truncated: boolean;
+  order: number;
   outputs?: DeploymentOutputs;
   error?: DeploymentErrorPayload;
 }
@@ -49,6 +58,11 @@ interface DeploymentRecord {
 interface RegistryState {
   readonly records: ReadonlyMap<string, DeploymentRecord>;
   activeId: string | null;
+  readonly nextOrder: number;
+}
+
+export interface DeploymentGetOptions {
+  readonly afterSeq?: number;
 }
 
 export interface DeploymentServiceService {
@@ -59,9 +73,14 @@ export interface DeploymentServiceService {
     DeploymentCreated,
     ConnectorInvalidRequest | ConnectorConflict
   >;
+  readonly list: () => Effect.Effect<Array<DeploymentSummary>>;
   readonly get: (
     id: string,
-  ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound>;
+    options?: DeploymentGetOptions,
+  ) => Effect.Effect<
+    DeploymentSnapshot,
+    ConnectorInvalidRequest | ConnectorNotFound
+  >;
 }
 
 export class DeploymentService extends Context.Service<
@@ -83,7 +102,10 @@ export interface DeploymentServiceOptions {
 const isTerminal = (status: DeploymentStatus): boolean =>
   status === "succeeded" || status === "failed";
 
-const snapshotOf = (record: DeploymentRecord): DeploymentSnapshot => ({
+const snapshotOf = (
+  record: DeploymentRecord,
+  afterSeq = 0,
+): DeploymentSnapshot => ({
   id: record.id,
   stackId: record.stackId,
   status: record.status,
@@ -93,12 +115,14 @@ const snapshotOf = (record: DeploymentRecord): DeploymentSnapshot => ({
   finishedAt: record.finishedAt,
   lastSeq: record.lastSeq,
   truncated: record.truncated,
-  events: record.events.map((event) => ({
-    seq: event.seq,
-    timestamp: event.timestamp,
-    level: event.level,
-    message: event.message,
-  })),
+  events: record.events
+    .filter((event) => event.seq > afterSeq)
+    .map((event) => ({
+      seq: event.seq,
+      timestamp: event.timestamp,
+      level: event.level,
+      message: event.message,
+    })),
   ...(record.outputs === undefined
     ? {}
     : {
@@ -119,6 +143,41 @@ const snapshotOf = (record: DeploymentRecord): DeploymentSnapshot => ({
             : { message: record.error.message, kind: record.error.kind },
       }),
 });
+
+const summaryOf = (record: DeploymentRecord): DeploymentSummary => ({
+  id: record.id,
+  stackId: record.stackId,
+  status: record.status,
+  phase: record.phase,
+  createdAt: record.createdAt,
+  startedAt: record.startedAt,
+  finishedAt: record.finishedAt,
+  lastSeq: record.lastSeq,
+  truncated: record.truncated,
+});
+
+const isValidAfterSeq = (afterSeq: number): boolean =>
+  Number.isInteger(afterSeq) &&
+  afterSeq >= 0 &&
+  afterSeq <= Number.MAX_SAFE_INTEGER;
+
+const pruneFinished = (
+  records: ReadonlyMap<string, DeploymentRecord>,
+  activeId: string | null,
+): ReadonlyMap<string, DeploymentRecord> => {
+  const finished = [...records.values()]
+    .filter((record) => isTerminal(record.status) && record.id !== activeId)
+    .sort((left, right) => left.order - right.order);
+  if (finished.length <= FinishedRetentionLimit) {
+    return records;
+  }
+  const evicted = finished.slice(0, finished.length - FinishedRetentionLimit);
+  const next = new Map(records);
+  for (const record of evicted) {
+    next.delete(record.id);
+  }
+  return next;
+};
 
 const describeFailure = (
   error: unknown,
@@ -157,6 +216,7 @@ export const makeDeploymentServiceLive = (
       const stateRef = yield* Ref.make<RegistryState>({
         records: new Map(),
         activeId: null,
+        nextOrder: 0,
       });
 
       const appendEvent = (
@@ -169,8 +229,12 @@ export const makeDeploymentServiceLive = (
           seq: record.lastSeq,
           timestamp: now(),
           level,
-          message,
+          message: sanitizeDeploymentEventMessage(message),
         });
+        if (record.events.length > MaxDeploymentEvents) {
+          record.events.splice(0, record.events.length - MaxDeploymentEvents);
+          record.truncated = true;
+        }
       };
 
       const updateRecord = (
@@ -209,48 +273,50 @@ export const makeDeploymentServiceLive = (
           appendEvent(record, level, message);
         });
 
+      const finishRecord = (
+        id: string,
+        update: (record: DeploymentRecord) => void,
+      ): Effect.Effect<void> =>
+        Ref.update(stateRef, (state) => {
+          const record = state.records.get(id);
+          if (record === undefined || isTerminal(record.status)) {
+            return state;
+          }
+          update(record);
+          const activeId = state.activeId === id ? null : state.activeId;
+          return {
+            ...state,
+            activeId,
+            records: pruneFinished(state.records, activeId),
+          };
+        });
+
       const finishSuccess = (
         id: string,
         outputs: DeploymentOutputs,
       ): Effect.Effect<void> =>
-        updateRecord(id, (record) => {
-          if (isTerminal(record.status)) return;
+        finishRecord(id, (record) => {
           record.status = "succeeded";
           record.outputs = outputs;
           record.finishedAt = now();
           appendEvent(record, "info", "Deployment succeeded");
-        }).pipe(
-          Effect.andThen(
-            Ref.update(stateRef, (state) => {
-              if (state.activeId !== id) return state;
-              return { ...state, activeId: null };
-            }),
-          ),
-          Effect.asVoid,
-        );
+        });
 
       const finishFailure = (
         id: string,
         failure: { readonly message: string; readonly kind?: string },
-      ): Effect.Effect<void> =>
-        updateRecord(id, (record) => {
-          if (isTerminal(record.status)) return;
+      ): Effect.Effect<void> => {
+        const message = redactLogText(failure.message);
+        return finishRecord(id, (record) => {
           record.status = "failed";
           record.error =
             failure.kind === undefined
-              ? { message: failure.message }
-              : { message: failure.message, kind: failure.kind };
+              ? { message }
+              : { message, kind: failure.kind };
           record.finishedAt = now();
-          appendEvent(record, "error", failure.message);
-        }).pipe(
-          Effect.andThen(
-            Ref.update(stateRef, (state) => {
-              if (state.activeId !== id) return state;
-              return { ...state, activeId: null };
-            }),
-          ),
-          Effect.asVoid,
-        );
+          appendEvent(record, "error", message);
+        });
+      };
 
       const runDeployment = (
         id: string,
@@ -319,6 +385,7 @@ export const makeDeploymentServiceLive = (
           events: [],
           lastSeq: 0,
           truncated: false,
+          order: 0,
         };
         appendEvent(record, "info", "Deployment queued");
 
@@ -326,9 +393,14 @@ export const makeDeploymentServiceLive = (
           if (state.activeId !== null) {
             return [false, state] as const;
           }
+          const order = state.nextOrder;
+          record.order = order;
           const records = new Map(state.records);
           records.set(id, record);
-          return [true, { records, activeId: id }] as const;
+          return [
+            true,
+            { records, activeId: id, nextOrder: order + 1 },
+          ] as const;
         });
         if (!inserted) {
           return yield* Effect.fail(
@@ -346,7 +418,27 @@ export const makeDeploymentServiceLive = (
         return { id };
       });
 
-      const get = Effect.fn("DeploymentService.get")(function* (id: string) {
+      const list = Effect.fn("DeploymentService.list")(function* () {
+        const state = yield* Ref.get(stateRef);
+        return [...state.records.values()]
+          .sort((left, right) => right.order - left.order)
+          .map(summaryOf);
+      });
+
+      const get = Effect.fn("DeploymentService.get")(function* (
+        id: string,
+        options: DeploymentGetOptions = {},
+      ) {
+        const afterSeq = options.afterSeq;
+        if (afterSeq !== undefined && !isValidAfterSeq(afterSeq)) {
+          return yield* Effect.fail(
+            new ConnectorInvalidRequest({
+              message:
+                "Query parameter afterSeq must be a non-negative integer",
+              kind: "afterSeq",
+            }),
+          );
+        }
         const state = yield* Ref.get(stateRef);
         const record = state.records.get(id);
         if (record === undefined) {
@@ -357,10 +449,10 @@ export const makeDeploymentServiceLive = (
             }),
           );
         }
-        return snapshotOf(record);
+        return snapshotOf(record, afterSeq ?? 0);
       });
 
-      return { create, get };
+      return { create, get, list };
     }),
   );
 };

@@ -13,8 +13,10 @@ import {
 import { AwsIdentity } from "./aws.ts";
 import {
   DeploymentCreated,
+  DeploymentQuery,
   DeploymentRequest,
   DeploymentSnapshot,
+  DeploymentSummary,
 } from "./deployment.ts";
 import {
   ConnectorConflict,
@@ -68,10 +70,22 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
     }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" }),
   )
   .add(
+    HttpApiEndpoint.get("listDeployments", "/deployments", {
+      success: Schema.Array(DeploymentSummary),
+      error: [ConnectorUnauthorized, ConnectorForbidden],
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("getDeployment", "/deployments/:id", {
       params: { id: Schema.String },
+      query: DeploymentQuery,
       success: DeploymentSnapshot,
-      error: [ConnectorUnauthorized, ConnectorForbidden, ConnectorNotFound],
+      error: [
+        ConnectorUnauthorized,
+        ConnectorForbidden,
+        ConnectorInvalidRequest,
+        ConnectorNotFound,
+      ],
     }),
   )
   .middleware(ConnectorAuth);

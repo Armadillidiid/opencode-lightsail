@@ -8,7 +8,8 @@ import {
   type AwsProfilesLoader,
 } from "../src/aws/auth.ts";
 import type { AwsProfiles } from "../src/aws/profile.ts";
-import { cliUsage, parseCliArgs, runCli, runCliProgram } from "../src/cli.ts";
+import { cliUsage, parseCliArgs } from "../src/cli/args.ts";
+import { runCli, runCliProgram } from "../src/cli.ts";
 import { defaultIdentity, makeDeps, testToken } from "./helpers/cli.ts";
 
 const identityJson = JSON.stringify({

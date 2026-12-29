@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { ConnectorOrigin } from "@opencode-bazook/client-runtime";
+import { Result } from "effect";
 import { cn } from "cn";
 import {
   Card,
@@ -222,14 +223,16 @@ export function ConnectorConnectPage() {
     () => parseConnectorPortInput(portInput),
     [portInput],
   );
-  const healthPort = parsedPort.ok ? parsedPort.port : undefined;
+  const healthPort = Result.isSuccess(parsedPort)
+    ? parsedPort.success
+    : undefined;
   const connector = useConnector({ healthPort });
   const { state, authError } = connector;
 
   const presentation = presentConnectorStatus(state);
   const command = buildConnectorCommand(
     packageManager,
-    parsedPort.ok ? parsedPort.port : defaultConnectorPort,
+    Result.isSuccess(parsedPort) ? parsedPort.success : defaultConnectorPort,
   );
   const visibleHealth = visibleHealthState(connector.healthState, healthPort);
   const healthPresentation = presentConnectorHealth(
@@ -294,12 +297,12 @@ export function ConnectorConnectPage() {
   const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsed = parseConnectorPortInput(portInput);
-    if (!parsed.ok) {
-      setLocalPortError(parsed.message);
+    if (Result.isFailure(parsed)) {
+      setLocalPortError(parsed.failure.message);
       return;
     }
     setLocalPortError(undefined);
-    connector.authenticate(tokenInput.trim(), parsed.port);
+    connector.authenticate(tokenInput.trim(), parsed.success);
   };
 
   const handleDisconnect = () => {

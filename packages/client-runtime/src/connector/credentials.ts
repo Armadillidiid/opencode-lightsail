@@ -10,12 +10,15 @@ export {
   ConnectorTokenSchema,
   DefaultConnectorPort,
   InvalidConnectorCredentials,
+  InvalidConnectorPort,
   decodeConnectorFragment,
   encodeConnectorFragment,
   isValidConnectorPort,
   isValidConnectorToken,
+  parseConnectorPortInput,
   type ConnectorCredentials,
   type ConnectorFragmentErrorReason,
+  type ConnectorPortInputResult,
 } from "@opencode-bazook/contracts";
 
 export const connectorBaseUrl = (port: number): string =>

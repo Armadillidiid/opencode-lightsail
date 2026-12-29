@@ -1,5 +1,8 @@
 import type { Readable, Writable } from "node:stream";
-import { encodeConnectorFragment } from "@opencode-bazook/contracts";
+import {
+  encodeConnectorFragment,
+  parseConnectorPortInput,
+} from "@opencode-bazook/contracts";
 import {
   Cause,
   Effect,
@@ -65,17 +68,6 @@ const invalidPort = (value: string): ParsedCliArgs => ({
     cliUsage,
 });
 
-const parsePortValue = (value: string): ParsedCliArgs | number => {
-  if (!/^[0-9]+$/.test(value)) {
-    return invalidPort(value);
-  }
-  const port = Number(value);
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-    return invalidPort(value);
-  }
-  return port;
-};
-
 /**
  * Parse CLI flags. Supports --port, --yes, --open, --help, and --version;
  * unknown arguments and invalid port values fail clearly instead of being
@@ -98,33 +90,27 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
       help = true;
     } else if (arg === "--version") {
       version = true;
-    } else if (arg === "--port") {
-      const value = argv.at(index + 1);
-      if (value === undefined || value.startsWith("--")) {
+    } else if (arg === "--port" || arg.startsWith("--port=")) {
+      const inline = arg.startsWith("--port=");
+      const value = inline ? arg.slice("--port=".length) : argv.at(index + 1);
+      if (
+        value === undefined ||
+        (inline && value.length === 0) ||
+        (!inline && value.startsWith("--"))
+      ) {
         return {
           ok: false,
           error: "Missing value for --port\n" + cliUsage,
         };
       }
-      const parsedPort = parsePortValue(value);
-      if (typeof parsedPort !== "number") {
-        return parsedPort;
+      if (!inline) {
+        index += 1;
       }
-      port = parsedPort;
-      index += 1;
-    } else if (arg.startsWith("--port=")) {
-      const value = arg.slice("--port=".length);
-      if (value.length === 0) {
-        return {
-          ok: false,
-          error: "Missing value for --port\n" + cliUsage,
-        };
+      const parsedPort = parseConnectorPortInput(value);
+      if (Result.isFailure(parsedPort)) {
+        return invalidPort(value);
       }
-      const parsedPort = parsePortValue(value);
-      if (typeof parsedPort !== "number") {
-        return parsedPort;
-      }
-      port = parsedPort;
+      port = parsedPort.success;
     } else {
       return {
         ok: false,

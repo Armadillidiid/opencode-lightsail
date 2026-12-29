@@ -217,6 +217,8 @@ describe("CLI argument parsing", () => {
       [["--port", "abc"], "Invalid --port value: abc"],
       [["--port=abc"], "Invalid --port value: abc"],
       [["--port", "12.5"], "Invalid --port value: 12.5"],
+      [["--port", "080"], "Invalid --port value: 080"],
+      [["--port=048456"], "Invalid --port value: 048456"],
       [["--port", "1234x"], "Invalid --port value: 1234x"],
       [["--port", "-1"], "Invalid --port value: -1"],
     ];

@@ -201,7 +201,7 @@ const actionIcons: Record<ConnectorActionKind, typeof RefreshCw> = {
   disconnect: X,
 };
 
-export function ConnectorConnectPage() {
+export function ConnectGate() {
   const [packageManager, setPackageManager] = useState<PackageManagerId>(
     defaultPackageManager,
   );

@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { AuthenticatedApp } from "#/features/app/AuthenticatedApp.tsx";
-import { ConnectorConnectPage } from "#/features/connector/ConnectorConnectPage.tsx";
+import { ConnectGate } from "#/features/connector/ConnectGate.tsx";
 import { rootViewForConnectorState } from "#/features/connector/route-gate.ts";
 import {
   connectorStateAtom,
@@ -17,6 +17,6 @@ function Home() {
   return rootViewForConnectorState(state) === "app" ? (
     <AuthenticatedApp />
   ) : (
-    <ConnectorConnectPage />
+    <ConnectGate />
   );
 }

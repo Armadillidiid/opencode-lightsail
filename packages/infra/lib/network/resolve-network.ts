@@ -101,89 +101,53 @@ interface ClassifiedRoute {
   readonly target: RouteTarget;
 }
 
+interface RouteTargetField {
+  readonly property: keyof Route;
+  readonly label: string;
+  readonly prefix?: string;
+  readonly prefixedLabel?: string;
+  readonly prefixedKind?: EgressKind;
+}
+
+const ROUTE_TARGET_FIELDS: readonly RouteTargetField[] = [
+  {
+    property: "GatewayId",
+    label: "gateway",
+    prefix: INTERNET_GATEWAY_PREFIX,
+    prefixedLabel: "internet gateway",
+    prefixedKind: "igw",
+  },
+  {
+    property: "NatGatewayId",
+    label: "NAT gateway",
+    prefix: NAT_GATEWAY_PREFIX,
+    prefixedKind: "nat",
+  },
+  { property: "TransitGatewayId", label: "transit gateway" },
+  { property: "InstanceId", label: "instance" },
+  { property: "NetworkInterfaceId", label: "network interface" },
+  { property: "VpcPeeringConnectionId", label: "VPC peering connection" },
+  {
+    property: "EgressOnlyInternetGatewayId",
+    label: "egress-only internet gateway",
+  },
+  { property: "CarrierGatewayId", label: "carrier gateway" },
+  { property: "LocalGatewayId", label: "local gateway" },
+  { property: "CoreNetworkArn", label: "core network" },
+];
+
 const describeRouteTarget = (route: Route): RouteTarget => {
-  if (typeof route.GatewayId === "string" && route.GatewayId.length > 0) {
-    return route.GatewayId.startsWith(INTERNET_GATEWAY_PREFIX)
-      ? { kind: "igw", label: "internet gateway", id: route.GatewayId }
-      : { kind: undefined, label: "gateway", id: route.GatewayId };
-  }
-  if (typeof route.NatGatewayId === "string" && route.NatGatewayId.length > 0) {
-    return route.NatGatewayId.startsWith(NAT_GATEWAY_PREFIX)
-      ? { kind: "nat", label: "NAT gateway", id: route.NatGatewayId }
-      : { kind: undefined, label: "NAT gateway", id: route.NatGatewayId };
-  }
-  if (
-    typeof route.TransitGatewayId === "string" &&
-    route.TransitGatewayId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "transit gateway",
-      id: route.TransitGatewayId,
-    };
-  }
-  if (typeof route.InstanceId === "string" && route.InstanceId.length > 0) {
-    return { kind: undefined, label: "instance", id: route.InstanceId };
-  }
-  if (
-    typeof route.NetworkInterfaceId === "string" &&
-    route.NetworkInterfaceId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "network interface",
-      id: route.NetworkInterfaceId,
-    };
-  }
-  if (
-    typeof route.VpcPeeringConnectionId === "string" &&
-    route.VpcPeeringConnectionId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "VPC peering connection",
-      id: route.VpcPeeringConnectionId,
-    };
-  }
-  if (
-    typeof route.EgressOnlyInternetGatewayId === "string" &&
-    route.EgressOnlyInternetGatewayId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "egress-only internet gateway",
-      id: route.EgressOnlyInternetGatewayId,
-    };
-  }
-  if (
-    typeof route.CarrierGatewayId === "string" &&
-    route.CarrierGatewayId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "carrier gateway",
-      id: route.CarrierGatewayId,
-    };
-  }
-  if (
-    typeof route.LocalGatewayId === "string" &&
-    route.LocalGatewayId.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "local gateway",
-      id: route.LocalGatewayId,
-    };
-  }
-  if (
-    typeof route.CoreNetworkArn === "string" &&
-    route.CoreNetworkArn.length > 0
-  ) {
-    return {
-      kind: undefined,
-      label: "core network",
-      id: route.CoreNetworkArn,
-    };
+  for (const field of ROUTE_TARGET_FIELDS) {
+    const value = route[field.property];
+    if (typeof value !== "string" || value.length === 0) continue;
+    if (field.prefix !== undefined && value.startsWith(field.prefix)) {
+      return {
+        kind: field.prefixedKind,
+        label: field.prefixedLabel ?? field.label,
+        id: value,
+      };
+    }
+    return { kind: undefined, label: field.label, id: value };
   }
   return { kind: undefined, label: "unknown target", id: "unknown" };
 };

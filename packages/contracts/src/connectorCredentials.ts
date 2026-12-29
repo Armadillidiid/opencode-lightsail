@@ -6,48 +6,50 @@ export const DefaultConnectorPort = 48456;
 const TokenPattern = /^[A-Za-z0-9_-]{1,1024}$/;
 const PortStringPattern = /^[1-9][0-9]{0,4}$/;
 
-export const ConnectorTokenSchema = Schema.String.check(
+export const ConnectorToken = Schema.String.check(
   Schema.isPattern(TokenPattern),
-);
+).annotate({ identifier: "Connector.Token" });
 
-export const ConnectorPortSchema = Schema.Int.check(
+export const ConnectorPort = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 65535 }),
-);
+).annotate({ identifier: "Connector.Port" });
 
 /** Canonical decimal port string from the handoff fragment. */
-export const ConnectorPortStringSchema = Schema.String.check(
+export const ConnectorPortString = Schema.String.check(
   Schema.isPattern(PortStringPattern),
-).pipe(
-  Schema.decodeTo(ConnectorPortSchema, {
-    decode: SchemaGetter.transform((value) => Number(value)),
-    encode: SchemaGetter.transform((value) => String(value)),
-  }),
-);
+)
+  .pipe(
+    Schema.decodeTo(ConnectorPort, {
+      decode: SchemaGetter.transform((value) => Number(value)),
+      encode: SchemaGetter.transform((value) => String(value)),
+    }),
+  )
+  .annotate({ identifier: "Connector.PortString" });
 
 /** Parse a token string against the shared connector token rule. */
 export const parseConnectorTokenString = (
   value: string,
-): Option.Option<string> =>
-  Schema.decodeUnknownOption(ConnectorTokenSchema)(value);
+): Option.Option<string> => Schema.decodeUnknownOption(ConnectorToken)(value);
 
 /** Parse a canonical decimal port string from 1 to 65535. */
 export const parseConnectorPortString = (
   value: string,
 ): Option.Option<number> =>
-  Schema.decodeUnknownOption(ConnectorPortStringSchema)(value);
+  Schema.decodeUnknownOption(ConnectorPortString)(value);
 
-export const ConnectorCredentialsSchema = Schema.Struct({
-  token: Schema.RedactedFromValue(ConnectorTokenSchema),
-  port: ConnectorPortSchema,
-});
-
-export type ConnectorCredentials = typeof ConnectorCredentialsSchema.Type;
+export interface ConnectorCredentials extends Schema.Schema.Type<
+  typeof ConnectorCredentials
+> {}
+export const ConnectorCredentials = Schema.Struct({
+  token: Schema.RedactedFromValue(ConnectorToken),
+  port: ConnectorPort,
+}).annotate({ identifier: "Connector.Credentials" });
 
 export const isValidConnectorToken = (value: string): boolean =>
-  Schema.is(ConnectorTokenSchema)(value);
+  Schema.is(ConnectorToken)(value);
 
 export const isValidConnectorPort = (value: number): boolean =>
-  Schema.is(ConnectorPortSchema)(value);
+  Schema.is(ConnectorPort)(value);
 
 /** Typed failure for operator-supplied port input. */
 export class InvalidConnectorPort extends Schema.TaggedError<InvalidConnectorPort>()(
@@ -81,7 +83,7 @@ export const parseConnectorPortInput = (
     );
   }
   const port = Option.getOrUndefined(
-    Schema.decodeUnknownOption(ConnectorPortStringSchema)(trimmed),
+    Schema.decodeUnknownOption(ConnectorPortString)(trimmed),
   );
   if (port === undefined) {
     return Result.fail(

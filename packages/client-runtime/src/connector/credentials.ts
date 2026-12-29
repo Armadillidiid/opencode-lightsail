@@ -1,13 +1,13 @@
 import { ConnectorOrigin } from "@opencode-bazook/contracts";
 
 export {
-  ConnectorCredentialsSchema,
+  ConnectorCredentials,
   ConnectorFragmentError,
   ConnectorHost,
   ConnectorOrigin,
-  ConnectorPortSchema,
-  ConnectorPortStringSchema,
-  ConnectorTokenSchema,
+  ConnectorPort,
+  ConnectorPortString,
+  ConnectorToken,
   DefaultConnectorPort,
   InvalidConnectorCredentials,
   InvalidConnectorPort,
@@ -18,7 +18,6 @@ export {
   parseConnectorPortInput,
   parseConnectorPortString,
   parseConnectorTokenString,
-  type ConnectorCredentials,
   type ConnectorFragmentErrorReason,
   type ConnectorPortInputResult,
 } from "@opencode-bazook/contracts";

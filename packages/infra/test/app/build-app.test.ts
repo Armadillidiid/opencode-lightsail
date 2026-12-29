@@ -131,7 +131,10 @@ describe("buildOpenCodeBazookApp", () => {
     expect(result.app.node.tryGetContext("instanceName")).toBe("custom-box");
     expect(snapshotEnv()).toEqual(before);
 
-    const expectedBootstrap = renderBootstrap(result.config, assetsDir);
+    const expectedBootstrap = renderBootstrap(
+      { ...result.config, stackName: result.stack.stackName },
+      assetsDir,
+    );
     expect(expectedBootstrap).toContain("# injected-assets-marker");
     const expectedSha = createHash("sha256")
       .update(expectedBootstrap, "utf8")

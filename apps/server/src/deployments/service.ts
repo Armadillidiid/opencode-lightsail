@@ -3,25 +3,38 @@ import {
   ConnectorConflict,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   DeploymentErrorKind,
+  type AwsIdentity,
   type DeploymentCreated,
   type DeploymentError as DeploymentErrorPayload,
   type DeploymentEvent,
   type DeploymentEventLevel,
   type DeploymentOutputs,
+  type DeploymentPasswordRevealResponse,
   type DeploymentPhase,
   type DeploymentRequest,
   type DeploymentSnapshot,
-  type DeploymentSummary,
-  type AwsIdentity,
   type DeploymentStatus,
+  type DeploymentSummary,
 } from "@opencode-bazook/contracts";
 import { redactLogText } from "../redaction.ts";
 import { CdkToolkit, CdkToolkitError } from "./cdk-toolkit.ts";
+import { SsmSecrets, type SecretsParameterInput } from "./ssm.ts";
 import {
   MaxDeploymentEvents,
   sanitizeDeploymentEventMessage,
 } from "./events.ts";
+import {
+  consumeRevealSlot,
+  InitialRevealSlot,
+  passwordRevealOf,
+  precheckReveal,
+  resolveRevealAfterRead,
+  revealUnavailableMessage,
+  type RevealResolution,
+  type RevealSlot,
+} from "./password-reveal.ts";
 import {
   validateDeploymentRequest,
   type ValidatedDeploymentInput,
@@ -43,6 +56,11 @@ interface DeploymentRecord {
   order: number;
   outputs?: DeploymentOutputs;
   error?: DeploymentErrorPayload;
+  /**
+   * In-memory only. Never copied verbatim into snapshots, summaries, events,
+   * logs, or persisted storage. Snapshots derive only its non-secret shape.
+   */
+  revealSlot: RevealSlot;
 }
 
 interface RegistryState {
@@ -68,6 +86,12 @@ export interface DeploymentServiceService {
     id: string,
     options?: DeploymentGetOptions,
   ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound>;
+  readonly revealPassword: (
+    id: string,
+  ) => Effect.Effect<
+    DeploymentPasswordRevealResponse,
+    ConnectorNotFound | ConnectorPasswordRevealUnavailable
+  >;
 }
 
 export class DeploymentService extends Context.Service<
@@ -108,6 +132,7 @@ const snapshotOf = (
   events: record.events.filter((event) => event.seq > afterSeq),
   ...(record.outputs === undefined ? {} : { outputs: record.outputs }),
   ...(record.error === undefined ? {} : { error: record.error }),
+  passwordReveal: passwordRevealOf(record.revealSlot),
 });
 
 const pruneFinished = (
@@ -142,7 +167,7 @@ const describeFailure = (
 
 export const makeDeploymentServiceLive = (
   options: DeploymentServiceOptions = {},
-): Layer.Layer<DeploymentService, never, CdkToolkit> => {
+): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> => {
   const now = options.now ?? (() => new Date().toISOString());
   const makeId = options.makeId ?? (() => crypto.randomUUID());
 
@@ -150,6 +175,7 @@ export const makeDeploymentServiceLive = (
     DeploymentService,
     Effect.gen(function* () {
       const toolkit = yield* CdkToolkit;
+      const ssm = yield* SsmSecrets;
       const scope = yield* Effect.scope;
       const stateRef = yield* Ref.make<RegistryState>({
         records: new Map(),
@@ -232,12 +258,15 @@ export const makeDeploymentServiceLive = (
       const finishSuccess = (
         id: string,
         outputs: DeploymentOutputs,
+        reveal: RevealResolution,
       ): Effect.Effect<void> =>
         finishRecord(id, (record) => {
           record.status = "succeeded";
           record.outputs = outputs;
           record.finishedAt = now();
+          record.revealSlot = reveal.slot;
           appendEvent(record, "info", "Deployment succeeded");
+          appendEvent(record, reveal.eventLevel, reveal.eventMessage);
         });
 
       const finishFailure = (
@@ -255,9 +284,25 @@ export const makeDeploymentServiceLive = (
               ? { message }
               : { message, kind: failure.kind };
           record.finishedAt = now();
+          record.revealSlot = InitialRevealSlot;
           appendEvent(record, "error", message);
         });
       };
+
+      const resolveRevealAfterSuccess = (
+        precheck: ReturnType<typeof precheckReveal>,
+        secretsInput: SecretsParameterInput,
+      ): Effect.Effect<RevealResolution> =>
+        Effect.gen(function* () {
+          if (precheck.kind === "resolved") {
+            return precheck.resolution;
+          }
+          const result = yield* ssm.getSecretsParameter({
+            ...secretsInput,
+            withDecryption: true,
+          });
+          return resolveRevealAfterRead(result);
+        });
 
       const runDeployment = (
         id: string,
@@ -271,6 +316,17 @@ export const makeDeploymentServiceLive = (
             record.startedAt = now();
             appendEvent(record, "info", "Deployment started");
           });
+
+          const secretsInput: SecretsParameterInput = {
+            region: validated.region,
+            profile: validated.profile,
+            name: validated.config.secretsParameterName,
+          };
+          const precheckResult = yield* ssm.getSecretsParameter({
+            ...secretsInput,
+            withDecryption: false,
+          });
+          const precheck = precheckReveal(precheckResult);
 
           const exit = yield* Effect.exit(
             toolkit.deploy({
@@ -286,7 +342,11 @@ export const makeDeploymentServiceLive = (
           );
 
           if (Exit.isSuccess(exit)) {
-            yield* finishSuccess(id, exit.value);
+            const reveal = yield* resolveRevealAfterSuccess(
+              precheck,
+              secretsInput,
+            );
+            yield* finishSuccess(id, exit.value, reveal);
             return;
           }
           if (Cause.hasInterruptsOnly(exit.cause)) {
@@ -323,6 +383,7 @@ export const makeDeploymentServiceLive = (
           lastSeq: 0,
           truncated: false,
           order: 0,
+          revealSlot: InitialRevealSlot,
         };
         appendEvent(record, "info", "Deployment queued");
 
@@ -380,7 +441,50 @@ export const makeDeploymentServiceLive = (
         return snapshotOf(record, afterSeq ?? 0);
       });
 
-      return { create, get, list };
+      const revealPassword = Effect.fn("DeploymentService.revealPassword")(
+        function* (id: string) {
+          const outcome = yield* Ref.modify(
+            stateRef,
+            (
+              state,
+            ): readonly [
+              (
+                | ReturnType<typeof consumeRevealSlot>["outcome"]
+                | { readonly kind: "missing" }
+              ),
+              RegistryState,
+            ] => {
+              const record = state.records.get(id);
+              if (record === undefined) {
+                return [{ kind: "missing" }, state];
+              }
+              const consumed = consumeRevealSlot(record.revealSlot);
+              record.revealSlot = consumed.nextSlot;
+              return [consumed.outcome, state];
+            },
+          );
+          switch (outcome.kind) {
+            case "missing":
+              return yield* Effect.fail(
+                new ConnectorNotFound({
+                  message: 'Deployment "' + id + '" was not found',
+                  kind: "deployment",
+                }),
+              );
+            case "revealed":
+              return { password: outcome.password };
+            case "unavailable":
+              return yield* Effect.fail(
+                new ConnectorPasswordRevealUnavailable({
+                  message: revealUnavailableMessage(outcome.reason),
+                  reason: outcome.reason,
+                }),
+              );
+          }
+        },
+      );
+
+      return { create, get, list, revealPassword };
     }),
   );
 };
@@ -388,5 +492,5 @@ export const makeDeploymentServiceLive = (
 export const DeploymentServiceLive: Layer.Layer<
   DeploymentService,
   never,
-  CdkToolkit
+  CdkToolkit | SsmSecrets
 > = makeDeploymentServiceLive();

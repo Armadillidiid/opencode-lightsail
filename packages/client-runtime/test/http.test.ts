@@ -12,6 +12,7 @@ import {
   ConnectorHttpCache,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   ConnectorProtocolError,
   ConnectorTimeout,
   ConnectorUnauthorized,
@@ -671,6 +672,7 @@ const queuedSnapshot: DeploymentSnapshot = {
   lastSeq: 0,
   truncated: false,
   events: [],
+  passwordReveal: { available: false, reason: "not_succeeded" },
 };
 
 const queuedSummary: DeploymentSummary = {
@@ -804,6 +806,80 @@ it.effect("lists deployments", () => {
     ),
   );
 });
+
+it.effect("reveals a deployment password once with bearer auth", () => {
+  const mock = makeFetch(
+    () =>
+      new Response(JSON.stringify({ password: "generated-password-value" }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
+      }),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const revealed = yield* service.revealDeploymentPassword("dep-1");
+
+    assert.deepStrictEqual(revealed, {
+      password: "generated-password-value",
+    });
+    assert.strictEqual(mock.requests.length, 1);
+    const request = mock.requests.at(0);
+    if (request === undefined) {
+      throw new Error("Expected a recorded request");
+    }
+    assert.strictEqual(request.method, "POST");
+    assert.include(request.url, "/deployments/dep-1/password/reveal");
+    assert.strictEqual(request.authorization, "Bearer " + token);
+    assert.isNull(request.body);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect(
+  "preserves typed reveal unavailable errors with a typed reason",
+  () => {
+    const mock = makeFetch(() =>
+      jsonResponse(
+        {
+          _tag: "ConnectorPasswordRevealUnavailable",
+          message: "Password reveal is no longer available",
+          reason: "already_revealed",
+        },
+        409,
+      ),
+    );
+    return Effect.gen(function* () {
+      const service = yield* ConnectorHttp;
+      const error = yield* Effect.flip(
+        service.revealDeploymentPassword("dep-1"),
+      );
+      assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+      assert.strictEqual(error.reason, "already_revealed");
+      assert.strictEqual(
+        error.message,
+        "Password reveal is no longer available",
+      );
+    }).pipe(
+      Effect.provide(
+        layerConnectorHttp({
+          baseUrl,
+          token: Redacted.make(token),
+          fetch: mock.fetch,
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("preserves typed conflict and not-found contract errors", () => {
   const mock = makeFetch((request) => {

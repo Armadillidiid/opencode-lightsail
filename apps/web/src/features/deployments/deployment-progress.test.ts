@@ -44,6 +44,7 @@ const snapshot = (
   lastSeq: 0,
   truncated: false,
   events: [],
+  passwordReveal: { available: false, reason: "not_succeeded" },
   ...overrides,
 });
 
@@ -115,6 +116,7 @@ const renderView = (progress: DeploymentProgressState): string =>
       progress,
       onRetry: () => {},
       onNewDeployment: () => {},
+      onRevealPassword: async () => ({ password: "revealed-secret" }),
     }),
   );
 
@@ -184,6 +186,33 @@ describe("deployment event and snapshot merging", () => {
     expect(final.outputs).toEqual(outputs);
     expect(final.events.map((entry) => entry.seq)).toEqual([1, 2, 3, 4]);
     expect(isTerminalDeploymentStatus(final.status)).toBe(true);
+  });
+
+  it("updates password reveal state from incoming snapshots without carrying secrets", () => {
+    const available = mergeDeploymentSnapshot(
+      snapshot({
+        passwordReveal: { available: false, reason: "not_succeeded" },
+      }),
+      snapshot({
+        status: "succeeded",
+        passwordReveal: { available: true },
+      }),
+    );
+    expect(available.passwordReveal).toEqual({ available: true });
+    expect(available).not.toHaveProperty("password");
+    expect(JSON.stringify(available)).not.toContain('"password":');
+
+    const revealed = mergeDeploymentSnapshot(
+      available,
+      snapshot({
+        status: "succeeded",
+        passwordReveal: { available: false, reason: "already_revealed" },
+      }),
+    );
+    expect(revealed.passwordReveal).toEqual({
+      available: false,
+      reason: "already_revealed",
+    });
   });
 });
 

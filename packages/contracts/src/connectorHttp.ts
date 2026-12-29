@@ -13,6 +13,7 @@ import {
 import { AwsIdentity } from "./aws.ts";
 import {
   DeploymentCreated,
+  DeploymentPasswordRevealResponse,
   DeploymentQuery,
   DeploymentRequest,
   DeploymentSnapshot,
@@ -22,6 +23,7 @@ import {
   ConnectorConflict,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   ConnectorSchemaError,
 } from "./errors.ts";
 
@@ -43,6 +45,16 @@ export const SystemApi = HttpApiGroup.make("system", { topLevel: true }).add(
     success: Health,
   }),
 );
+
+export const RevealDeploymentPasswordSuccess = HttpApiSchema.WithHeaders(
+  DeploymentPasswordRevealResponse,
+  {
+    "cache-control": Schema.Literal("no-store"),
+  },
+);
+export interface RevealDeploymentPasswordSuccess extends Schema.Schema.Type<
+  typeof RevealDeploymentPasswordSuccess
+> {}
 
 export const ConnectorApiGroup = HttpApiGroup.make("connector")
   .add(
@@ -87,6 +99,22 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
         ConnectorNotFound,
       ],
     }),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "revealDeploymentPassword",
+      "/deployments/:id/password/reveal",
+      {
+        params: { id: Schema.String },
+        success: RevealDeploymentPasswordSuccess,
+        error: [
+          ConnectorUnauthorized,
+          ConnectorForbidden,
+          ConnectorNotFound,
+          ConnectorPasswordRevealUnavailable,
+        ],
+      },
+    ),
   )
   .middleware(ConnectorAuth);
 

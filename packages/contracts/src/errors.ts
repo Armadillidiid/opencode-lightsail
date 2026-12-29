@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiMiddleware } from "effect/http-api";
+import { PasswordRevealUnavailableReason } from "./deployment.ts";
 
 export class ConnectorInvalidRequest extends Schema.TaggedError<ConnectorInvalidRequest>()(
   "ConnectorInvalidRequest",
@@ -24,6 +25,15 @@ export class ConnectorConflict extends Schema.TaggedError<ConnectorConflict>()(
   {
     message: Schema.String,
     kind: Schema.optional(Schema.String),
+  },
+  { httpApiStatus: 409 },
+) {}
+
+export class ConnectorPasswordRevealUnavailable extends Schema.TaggedError<ConnectorPasswordRevealUnavailable>()(
+  "ConnectorPasswordRevealUnavailable",
+  {
+    message: Schema.String,
+    reason: PasswordRevealUnavailableReason,
   },
   { httpApiStatus: 409 },
 ) {}

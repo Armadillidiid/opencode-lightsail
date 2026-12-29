@@ -5,11 +5,13 @@ import {
   ConnectorForbidden,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   ConnectorUnauthorized,
   SystemApi,
   type AwsIdentity,
   type ConnectorDescriptor,
   type DeploymentCreated,
+  type DeploymentPasswordRevealResponse,
   type DeploymentQuery,
   type DeploymentRequest,
   type DeploymentSnapshot,
@@ -38,6 +40,7 @@ export {
   ConnectorForbidden,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  ConnectorPasswordRevealUnavailable,
   ConnectorUnauthorized,
 } from "@opencode-bazook/contracts";
 
@@ -71,7 +74,8 @@ export type ConnectorContractError =
   | ConnectorForbidden
   | ConnectorInvalidRequest
   | ConnectorNotFound
-  | ConnectorConflict;
+  | ConnectorConflict
+  | ConnectorPasswordRevealUnavailable;
 
 export type ConnectorClientError =
   | ConnectorContractError
@@ -85,6 +89,7 @@ const DeclaredContractErrorClasses = [
   ConnectorInvalidRequest,
   ConnectorNotFound,
   ConnectorConflict,
+  ConnectorPasswordRevealUnavailable,
 ] as const;
 
 const isDeclaredContractError = (
@@ -229,6 +234,9 @@ export interface ConnectorHttpShape {
     id: string,
     options?: DeploymentQuery,
   ) => Effect.Effect<DeploymentSnapshot, ConnectorClientError>;
+  readonly revealDeploymentPassword: (
+    id: string,
+  ) => Effect.Effect<DeploymentPasswordRevealResponse, ConnectorClientError>;
 }
 
 export class ConnectorHttp extends Context.Service<
@@ -349,6 +357,13 @@ const makeConnectorHttp = (
           }),
         ),
       );
+      const revealDeploymentPassword: ConnectorHttpShape["revealDeploymentPassword"] =
+        Effect.fn("ConnectorHttp.revealDeploymentPassword")(function* (id) {
+          const response = yield* run(
+            client.connector.revealDeploymentPassword({ params: { id } }),
+          );
+          return response.body;
+        });
 
       return {
         describe,
@@ -356,6 +371,7 @@ const makeConnectorHttp = (
         createDeployment,
         listDeployments,
         getDeployment,
+        revealDeploymentPassword,
       };
     },
   );

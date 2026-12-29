@@ -429,8 +429,45 @@ describe("renderBootstrap", () => {
     );
   });
 
+  it("signals CloudFormation readiness with scoped stack and region values", () => {
+    const bootstrap = extractBootstrap(script);
+    expect(bootstrap).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(bootstrap).toContain('BOOTSTRAP_REGION="eu-west-2"');
+    expect(bootstrap).toContain("bootstrap_signal_install_trap()");
+    expect(bootstrap).toContain("bootstrap_signal_on_exit()");
+    expect(bootstrap).toContain("bootstrap_signal_resource()");
+    expect(bootstrap).toContain("bootstrap_signal_resolve_target()");
+    expect(bootstrap).toContain("bootstrap_signal_instance_id()");
+    expect(bootstrap).toContain("http://169.254.169.254/latest/api/token");
+    expect(bootstrap).toContain(
+      "http://169.254.169.254/latest/meta-data/instance-id",
+    );
+    expect(bootstrap).toContain("aws cloudformation list-stack-resources");
+    expect(bootstrap).toContain("aws cloudformation signal-resource");
+    expect(bootstrap).toContain("--unique-id");
+    expect(bootstrap).toContain("--status");
+    expect(bootstrap).toContain("bootstrap_signal_resource SUCCESS");
+    expect(bootstrap).toContain("bootstrap_signal_resource FAILURE");
+    expect(bootstrap).toContain("trap 'bootstrap_signal_on_exit' EXIT");
+    expect(
+      bootstrap.indexOf("# CloudFormation creation-policy signaling"),
+    ).toBeGreaterThan(-1);
+    expect(bootstrap.indexOf("bootstrap_signal_install_trap")).toBeGreaterThan(
+      bootstrap.indexOf("bootstrap_signal_on_exit()"),
+    );
+    expect(bootstrap.indexOf("bootstrap_signal_install_trap")).toBeLessThan(
+      bootstrap.indexOf('echo "[bootstrap] configuring persistent swap"'),
+    );
+    expect(bootstrap).not.toContain("__STACK_NAME__");
+    expect(readAsset("opencode-common.sh")).not.toContain("bootstrap_signal_");
+    expect(
+      extractInstalledFile(script, DEPLOYMENT.commonScriptPath),
+    ).not.toContain("bootstrap_signal_");
+  });
+
   it("passes shell syntax checks for assets and rendered bootstrap", () => {
     assertShellSyntax("bash", readAsset("bootstrap.sh"));
+    assertShellSyntax("bash", readAsset("cloudformation-signal.sh"));
     assertShellSyntax("bash", readAsset("fetch-secrets.sh"));
     assertShellSyntax("bash", readAsset("update.sh"));
     assertShellSyntax("bash", readAsset("opencode-common.sh"));
@@ -522,6 +559,23 @@ describe("renderBootstrap tailscale exposure", () => {
     expect(script).toContain("[bootstrap] tailscale failed");
   });
 
+  it("installs the CloudFormation readiness trap in the Tailscale bootstrap", () => {
+    const bootstrap = extractBootstrap(script);
+    expect(bootstrap).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(bootstrap).toContain('BOOTSTRAP_REGION="eu-west-2"');
+    expect(bootstrap).toContain("bootstrap_signal_install_trap()");
+    expect(bootstrap).toContain("bootstrap_signal_resource SUCCESS");
+    expect(bootstrap).toContain("bootstrap_signal_resource FAILURE");
+    expect(bootstrap).toContain("aws cloudformation signal-resource");
+    expect(bootstrap.indexOf("bootstrap_signal_install_trap")).toBeGreaterThan(
+      bootstrap.indexOf("bootstrap_signal_on_exit()"),
+    );
+    expect(bootstrap.indexOf("bootstrap_signal_install_trap")).toBeLessThan(
+      bootstrap.indexOf("SWAPFILE=/swapfile"),
+    );
+    expect(bootstrap).toContain("[bootstrap] complete");
+  });
+
   it("contains no loader wrapper or bucket hash concepts and leaves no tokens", () => {
     expect(script).not.toContain("tailscale-setup-wrapper");
     expect(script).not.toContain("TAILSCALE_SETUP_SCRIPT_SHA256");
@@ -608,6 +662,29 @@ describe("renderUserDataStub", () => {
     expect(stub.indexOf("ensure_ssm_agent")).toBeLessThan(assetCopy);
   });
 
+  it("signals user-data download and checksum failures after AWS CLI is available", () => {
+    expect(stub).toContain('BOOTSTRAP_STACK_NAME="OpenCodeBazook"');
+    expect(stub).toContain('BOOTSTRAP_REGION="eu-west-2"');
+    expect(stub).toContain("signal_user_data_failure()");
+    expect(stub).toContain("aws cloudformation list-stack-resources");
+    expect(stub).toContain("aws cloudformation signal-resource");
+    expect(stub).toContain("--status");
+    expect(stub).toContain("bootstrap_signal_resource FAILURE");
+    expect(stub).toContain(
+      "http://169.254.169.254/latest/meta-data/instance-id",
+    );
+    const definition = stub.indexOf("signal_user_data_failure()");
+    const download = stub.indexOf("aws s3 cp");
+    const checksum = stub.indexOf("bootstrap asset checksum mismatch");
+    expect(definition).toBeGreaterThanOrEqual(0);
+    expect(download).toBeGreaterThan(definition);
+    expect(checksum).toBeGreaterThan(download);
+    expect(stub.slice(download, checksum)).toContain(
+      "signal_user_data_failure",
+    );
+    expect(stub.slice(checksum)).toContain("signal_user_data_failure");
+  });
+
   it("supports an optional expected SHA-256", () => {
     const withoutSha = renderStubFixture({}, { sha256: undefined });
     expect(withoutSha).toContain('BOOTSTRAP_SHA256=""');
@@ -627,6 +704,7 @@ describe("renderUserDataStub", () => {
     expect(() =>
       renderUserDataStub(
         {
+          stackName: "OpenCodeBazook",
           hostname: "test.example.com",
           bucketName: "opencode-bazook-123456789012",
           secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",

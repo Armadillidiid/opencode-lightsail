@@ -11,6 +11,7 @@ import { MAX_USER_DATA_RAW_BYTES } from "../lib/user-data/constants.ts";
 import type { UserDataValues } from "../lib/user-data/types.ts";
 
 export const USER_DATA_FIXTURE: UserDataValues = {
+  stackName: "OpenCodeBazook",
   hostname: "test.example.com",
   bucketName: "opencode-bazook-123456789012",
   secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",

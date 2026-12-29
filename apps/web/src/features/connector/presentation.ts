@@ -22,9 +22,23 @@ export interface ConnectorDetailsPresentation {
   readonly port: number;
 }
 
+export type StatusTone = "ok" | "busy" | "error" | "neutral";
+
+export type StatusGlyphKind =
+  | "spinner"
+  | "check"
+  | "offline"
+  | "key"
+  | "shield-alert"
+  | "alert"
+  | "unplug"
+  | "terminal";
+
 export interface StatusPresentation {
   readonly badgeLabel: string;
   readonly badgeVariant: BadgeVariant;
+  readonly tone: StatusTone;
+  readonly glyph: StatusGlyphKind;
   readonly title: string;
   readonly description: string;
   readonly details?: ConnectorDetailsPresentation;
@@ -64,33 +78,66 @@ type StateForStatus<Status extends ConnectorState["status"]> = Extract<
   { readonly status: Status }
 >;
 
+type StatusRenderer<Status extends ConnectorState["status"]> = (
+  state: StateForStatus<Status>,
+) => StatusPresentation;
+
 type StatusPresentationTable = {
   readonly [Status in ConnectorState["status"]]: (
-    state: StateForStatus<Status>,
+    state: ConnectorState,
   ) => StatusPresentation;
 };
 
+function assertConnectorStatus<Status extends ConnectorState["status"]>(
+  state: ConnectorState,
+  status: Status,
+): asserts state is StateForStatus<Status> {
+  if (state.status !== status) {
+    throw new Error(`Expected connector status ${status}`);
+  }
+}
+
+/**
+ * Binds a status key to its narrowed renderer while keeping the exhaustive
+ * table callable through indexed dispatch.
+ */
+const statusRenderer =
+  <Status extends ConnectorState["status"]>(
+    status: Status,
+    render: StatusRenderer<Status>,
+  ): ((state: ConnectorState) => StatusPresentation) =>
+  (state) => {
+    assertConnectorStatus(state, status);
+    return render(state);
+  };
+
 const statusPresentations = {
-  initializing: () => ({
+  initializing: statusRenderer("initializing", () => ({
     badgeLabel: "Starting",
     badgeVariant: "secondary",
+    tone: "busy",
+    glyph: "spinner",
     title: "Preparing your connector session",
     description:
       "Reading the connect link or this tab's saved session. The URL fragment is removed before any request is sent.",
     actions: [],
-  }),
-  connecting: (state) => ({
+  })),
+  connecting: statusRenderer("connecting", (state) => ({
     badgeLabel: "Connecting",
     badgeVariant: "secondary",
+    tone: "busy",
+    glyph: "spinner",
     title: state.previous
       ? "Reconnecting to the Local connector"
       : "Connecting to the Local connector",
     description: `Checking the token with the Local connector on localhost:${state.port}.`,
     actions: [],
-  }),
-  connected: (state) => ({
+  })),
+  connected: statusRenderer("connected", (state) => ({
     badgeLabel: "Connected",
     badgeVariant: "default",
+    tone: "ok",
+    glyph: "check",
     title: "Connected to the Local connector",
     description:
       "The Local connector accepted this tab's token. The workspace is ready.",
@@ -103,12 +150,14 @@ const statusPresentations = {
       { kind: "check", label: "Check connection", variant: "outline" },
       { kind: "disconnect", label: "Disconnect", variant: "outline" },
     ],
-  }),
-  unreachable: (state) => {
+  })),
+  unreachable: statusRenderer("unreachable", (state) => {
     const timedOut = state.reason === "timeout";
     return {
       badgeLabel: timedOut ? "Timed out" : "Not detected",
       badgeVariant: "destructive",
+      tone: "error",
+      glyph: "offline",
       title: timedOut
         ? "Local connector timed out"
         : "Local connector not running",
@@ -118,18 +167,22 @@ const statusPresentations = {
         { kind: "disconnect", label: "Disconnect", variant: "outline" },
       ],
     };
-  },
-  "invalid-token": () => ({
+  }),
+  "invalid-token": statusRenderer("invalid-token", () => ({
     badgeLabel: "Invalid token",
     badgeVariant: "destructive",
+    tone: "error",
+    glyph: "key",
     title: "The connector rejected that token",
     description:
       "The Local connector answered with HTTP 401. It may have restarted with a fresh token. Run the connector again and open its new connect link or paste the new token below.",
     actions: [{ kind: "disconnect", label: "Clear", variant: "outline" }],
-  }),
-  forbidden: () => ({
+  })),
+  forbidden: statusRenderer("forbidden", () => ({
     badgeLabel: "Origin blocked",
     badgeVariant: "destructive",
+    tone: "error",
+    glyph: "shield-alert",
     title: "This web origin isn't allowed",
     description:
       "The Local connector refused requests from this page's origin (HTTP 403). Open the app from an allowed origin, then try again.",
@@ -137,10 +190,12 @@ const statusPresentations = {
       { kind: "retry", label: "Retry now", variant: "default" },
       { kind: "disconnect", label: "Disconnect", variant: "outline" },
     ],
-  }),
-  "protocol-error": () => ({
+  })),
+  "protocol-error": statusRenderer("protocol-error", () => ({
     badgeLabel: "Unexpected response",
     badgeVariant: "destructive",
+    tone: "error",
+    glyph: "alert",
     title: "Unexpected response from the connector",
     description:
       "Something answered on this port, but the response didn't match the connector contract. Check that the connector and web app versions match, then retry.",
@@ -148,10 +203,12 @@ const statusPresentations = {
       { kind: "retry", label: "Retry now", variant: "default" },
       { kind: "disconnect", label: "Disconnect", variant: "outline" },
     ],
-  }),
-  "connection-lost": (state) => ({
+  })),
+  "connection-lost": statusRenderer("connection-lost", (state) => ({
     badgeLabel: "Connection lost",
     badgeVariant: "destructive",
+    tone: "error",
+    glyph: "unplug",
     title: "Lost connection to the Local connector",
     description: `The Local connector on localhost:${state.port} stopped responding. Start it again and this screen reconnects automatically.`,
     details: {
@@ -163,13 +220,15 @@ const statusPresentations = {
       { kind: "retry", label: "Retry now", variant: "default" },
       { kind: "disconnect", label: "Disconnect", variant: "outline" },
     ],
-  }),
-  disconnected: (state) => {
+  })),
+  disconnected: statusRenderer("disconnected", (state) => {
     const notice = state.notice;
     if (notice === undefined) {
       return {
         badgeLabel: "Not connected",
         badgeVariant: "outline",
+        tone: "neutral",
+        glyph: "terminal",
         title: defaultDisconnectedTitle,
         description: defaultDisconnectedDescription,
         actions: [],
@@ -179,41 +238,18 @@ const statusPresentations = {
     return {
       badgeLabel: "Link problem",
       badgeVariant: "destructive",
+      tone: "error",
+      glyph: "alert",
       title: content.title,
       description: content.description,
       actions: [],
     };
-  },
+  }),
 } satisfies StatusPresentationTable;
 
 export const presentConnectorStatus = (
   state: ConnectorState,
-): StatusPresentation => {
-  switch (state.status) {
-    case "initializing":
-      return statusPresentations.initializing();
-    case "connecting":
-      return statusPresentations.connecting(state);
-    case "connected":
-      return statusPresentations.connected(state);
-    case "unreachable":
-      return statusPresentations.unreachable(state);
-    case "invalid-token":
-      return statusPresentations["invalid-token"]();
-    case "forbidden":
-      return statusPresentations.forbidden();
-    case "protocol-error":
-      return statusPresentations["protocol-error"]();
-    case "connection-lost":
-      return statusPresentations["connection-lost"](state);
-    case "disconnected":
-      return statusPresentations.disconnected(state);
-    default: {
-      const unreachable: never = state;
-      return unreachable;
-    }
-  }
-};
+): StatusPresentation => statusPresentations[state.status](state);
 
 export type HealthTone = "idle" | "checking" | "detected" | "missing" | "error";
 

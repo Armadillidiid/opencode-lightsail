@@ -41,10 +41,7 @@ import {
 } from "#/components/ui/select.tsx";
 import { Separator } from "#/components/ui/separator.tsx";
 import { Spinner } from "#/components/ui/spinner.tsx";
-import type {
-  ConnectorState,
-  ConnectorHealthState,
-} from "#/lib/connector-state.ts";
+import type { ConnectorHealthState } from "#/lib/connector-state.ts";
 import { copyTextToClipboard, type CopyOutcome } from "./clipboard.ts";
 import {
   buildConnectorCommand,
@@ -61,6 +58,8 @@ import {
   retryAttemptLabel,
   type ConnectorActionKind,
   type HealthTone,
+  type StatusGlyphKind,
+  type StatusTone,
 } from "./presentation.ts";
 import {
   connectorStatePort,
@@ -80,30 +79,6 @@ const copyFeedback: Record<CopyOutcome, string> = {
     "Couldn't copy automatically. Select the command and copy it manually.",
 };
 
-type StatusTone = "ok" | "busy" | "error" | "neutral";
-
-const statusTone = (state: ConnectorState): StatusTone => {
-  switch (state.status) {
-    case "connected":
-      return "ok";
-    case "initializing":
-    case "connecting":
-      return "busy";
-    case "unreachable":
-    case "invalid-token":
-    case "forbidden":
-    case "protocol-error":
-    case "connection-lost":
-      return "error";
-    case "disconnected":
-      return state.notice === undefined ? "neutral" : "error";
-    default: {
-      const unreachable: never = state;
-      return unreachable;
-    }
-  }
-};
-
 const toneClasses: Record<StatusTone, string> = {
   ok: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   busy: "border-border bg-muted text-foreground",
@@ -111,45 +86,27 @@ const toneClasses: Record<StatusTone, string> = {
   neutral: "border-border bg-muted/60 text-foreground",
 };
 
-function StatusGlyph({ state }: { state: ConnectorState }) {
-  const tone = statusTone(state);
-  let icon;
-  switch (state.status) {
-    case "initializing":
-    case "connecting":
-      icon = <Spinner className="size-5" aria-label="Connecting" />;
-      break;
-    case "connected":
-      icon = <CheckCircle2 className="size-5" aria-hidden="true" />;
-      break;
-    case "unreachable":
-      icon = <WifiOff className="size-5" aria-hidden="true" />;
-      break;
-    case "invalid-token":
-      icon = <KeyRound className="size-5" aria-hidden="true" />;
-      break;
-    case "forbidden":
-      icon = <ShieldAlert className="size-5" aria-hidden="true" />;
-      break;
-    case "protocol-error":
-      icon = <CircleAlert className="size-5" aria-hidden="true" />;
-      break;
-    case "connection-lost":
-      icon = <Unplug className="size-5" aria-hidden="true" />;
-      break;
-    case "disconnected":
-      icon =
-        state.notice === undefined ? (
-          <Terminal className="size-5" aria-hidden="true" />
-        ) : (
-          <CircleAlert className="size-5" aria-hidden="true" />
-        );
-      break;
-    default: {
-      const unreachable: never = state;
-      return unreachable;
-    }
-  }
+const glyphIcons: Record<
+  Exclude<StatusGlyphKind, "spinner">,
+  typeof Terminal
+> = {
+  check: CheckCircle2,
+  offline: WifiOff,
+  key: KeyRound,
+  "shield-alert": ShieldAlert,
+  alert: CircleAlert,
+  unplug: Unplug,
+  terminal: Terminal,
+};
+
+function StatusGlyph({
+  tone,
+  glyph,
+}: {
+  readonly tone: StatusTone;
+  readonly glyph: StatusGlyphKind;
+}) {
+  const Icon = glyph === "spinner" ? null : glyphIcons[glyph];
   return (
     <div
       className={cn(
@@ -157,7 +114,11 @@ function StatusGlyph({ state }: { state: ConnectorState }) {
         toneClasses[tone],
       )}
     >
-      {icon}
+      {Icon === null ? (
+        <Spinner className="size-5" aria-label="Connecting" />
+      ) : (
+        <Icon className="size-5" aria-hidden="true" />
+      )}
     </div>
   );
 }
@@ -356,7 +317,7 @@ export function ConnectorConnectPage() {
           aria-busy={busy}
         >
           <div className="flex items-start gap-4">
-            <StatusGlyph state={state} />
+            <StatusGlyph tone={presentation.tone} glyph={presentation.glyph} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">

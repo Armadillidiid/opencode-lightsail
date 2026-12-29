@@ -15,6 +15,8 @@ describe("presentConnectorStatus", () => {
       descriptor,
     });
     expect(presentation.badgeLabel).toBe("Connected");
+    expect(presentation.tone).toBe("ok");
+    expect(presentation.glyph).toBe("check");
     expect(presentation.details).toEqual({
       label: "Connector",
       descriptor,
@@ -35,6 +37,7 @@ describe("presentConnectorStatus", () => {
       { status: "connection-lost", port: 48456, descriptor },
     ] as const) {
       const presentation = presentConnectorStatus(state);
+      expect(presentation.tone).toBe("error");
       expect(presentation.actions).toEqual([
         { kind: "retry", label: "Retry now", variant: "default" },
         { kind: "disconnect", label: "Disconnect", variant: "outline" },
@@ -62,6 +65,8 @@ describe("presentConnectorStatus", () => {
       port: 48456,
     });
     expect(invalidToken.badgeLabel).toBe("Invalid token");
+    expect(invalidToken.tone).toBe("error");
+    expect(invalidToken.glyph).toBe("key");
     expect(invalidToken.actions).toEqual([
       { kind: "disconnect", label: "Clear", variant: "outline" },
     ]);
@@ -71,6 +76,8 @@ describe("presentConnectorStatus", () => {
     const plain = presentConnectorStatus({ status: "disconnected" });
     expect(plain.badgeLabel).toBe("Not connected");
     expect(plain.badgeVariant).toBe("outline");
+    expect(plain.tone).toBe("neutral");
+    expect(plain.glyph).toBe("terminal");
     expect(plain.actions).toEqual([]);
     expect(plain.title).toBe("Connect to your Local connector");
 
@@ -86,20 +93,25 @@ describe("presentConnectorStatus", () => {
       expect(presentation.actions).toEqual([]);
       expect(presentation.badgeLabel).toBe("Link problem");
       expect(presentation.badgeVariant).toBe("destructive");
+      expect(presentation.tone).toBe("error");
+      expect(presentation.glyph).toBe("alert");
       expect(presentation.title).not.toBe(plain.title);
     }
   });
 
   it("describes live connecting and retryable states", () => {
-    expect(presentConnectorStatus({ status: "initializing" }).badgeLabel).toBe(
-      "Starting",
-    );
-    expect(
-      presentConnectorStatus({ status: "connecting", port: 48456 }).badgeLabel,
-    ).toBe("Connecting");
-    expect(
-      presentConnectorStatus({ status: "connecting", port: 48456 }).description,
-    ).toContain("localhost:48456");
+    const initializing = presentConnectorStatus({ status: "initializing" });
+    expect(initializing.badgeLabel).toBe("Starting");
+    expect(initializing.tone).toBe("busy");
+    expect(initializing.glyph).toBe("spinner");
+    const connecting = presentConnectorStatus({
+      status: "connecting",
+      port: 48456,
+    });
+    expect(connecting.badgeLabel).toBe("Connecting");
+    expect(connecting.tone).toBe("busy");
+    expect(connecting.glyph).toBe("spinner");
+    expect(connecting.description).toContain("localhost:48456");
   });
 });
 

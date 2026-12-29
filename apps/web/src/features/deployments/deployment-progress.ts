@@ -64,6 +64,25 @@ export const isDeploymentPollingComplete = (
   isTerminalDeploymentStatus(snapshot.status) &&
   snapshot.deletion.state !== "deleting";
 
+export type DeploymentStatusBadgeVariant =
+  | "default"
+  | "secondary"
+  | "destructive";
+
+const deploymentStatusBadgeVariants: Record<
+  DeploymentStatus,
+  DeploymentStatusBadgeVariant
+> = {
+  succeeded: "default",
+  failed: "destructive",
+  queued: "secondary",
+  running: "secondary",
+};
+
+export const deploymentStatusVariant = (
+  status: DeploymentStatus,
+): DeploymentStatusBadgeVariant => deploymentStatusBadgeVariants[status];
+
 export const deploymentStatusLabel = (status: DeploymentStatus): string => {
   switch (status) {
     case "queued":

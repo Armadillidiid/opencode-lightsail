@@ -1,7 +1,4 @@
-import type {
-  DeploymentPasswordRevealResponse,
-  DeploymentSnapshot,
-} from "@opencode-bazook/contracts";
+import type { DeploymentPasswordRevealResponse } from "@opencode-bazook/contracts";
 import { ArrowLeft, Plus, RefreshCw, Rocket, Trash2 } from "lucide-react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -19,6 +16,7 @@ import { LoadingState } from "./components/LoadingState.tsx";
 import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
 import { canDeleteDeployment, deletionStateLabel } from "./deletion.ts";
 import {
+  deploymentStatusVariant,
   isDeploymentPollingComplete,
   type DeploymentProgressState,
 } from "./deployment-progress.ts";
@@ -34,16 +32,6 @@ export interface DeploymentProgressViewProps {
   ) => Promise<DeploymentPasswordRevealResponse>;
   readonly onDelete?: () => void;
 }
-
-const statusVariant: Record<
-  DeploymentSnapshot["status"],
-  "default" | "secondary" | "destructive"
-> = {
-  succeeded: "default",
-  failed: "destructive",
-  queued: "secondary",
-  running: "secondary",
-};
 
 export function DeploymentProgressView({
   id,
@@ -130,7 +118,7 @@ export function DeploymentProgressView({
                     {deletionStateLabel(snapshot.deletion.state)}
                   </Badge>
                 )}
-                <Badge variant={statusVariant[snapshot.status]}>
+                <Badge variant={deploymentStatusVariant(snapshot.status)}>
                   {snapshot.status}
                 </Badge>
               </div>

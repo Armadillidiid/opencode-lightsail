@@ -50,18 +50,8 @@ export const mergeDeletionOverrides = (
     if (current.state !== "none" && current.startedAt === override.startedAt) {
       return summary;
     }
-    return {
-      id: summary.id,
-      stackId: summary.stackId,
-      status: summary.status,
-      phase: summary.phase,
-      createdAt: summary.createdAt,
-      startedAt: summary.startedAt,
-      finishedAt: summary.finishedAt,
-      lastSeq: summary.lastSeq,
-      truncated: summary.truncated,
-      deletion: override,
-    };
+    // oxlint-disable-next-line typescript/no-misused-spread -- DeploymentSummary is a plain decoded contract value.
+    return { ...summary, deletion: override };
   });
 
 export const hasDeletingDeployment = (

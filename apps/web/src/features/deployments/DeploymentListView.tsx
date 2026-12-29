@@ -1,4 +1,3 @@
-import type { DeploymentSummary } from "@opencode-bazook/contracts";
 import {
   ChevronRight,
   MoreHorizontal,
@@ -36,6 +35,7 @@ import { deploymentDetailsPath } from "./deployment-routes.ts";
 import {
   deploymentPhaseLabel,
   deploymentStatusLabel,
+  deploymentStatusVariant,
 } from "./deployment-progress.ts";
 
 export interface DeploymentListViewProps {
@@ -45,16 +45,6 @@ export interface DeploymentListViewProps {
   readonly onOpenDeployment: (id: string) => void;
   readonly onDelete?: (id: string) => void;
 }
-
-const statusVariant: Record<
-  DeploymentSummary["status"],
-  "default" | "secondary" | "destructive"
-> = {
-  succeeded: "default",
-  failed: "destructive",
-  queued: "secondary",
-  running: "secondary",
-};
 
 const shouldHandleNavigation = (
   event: MouseEvent<HTMLAnchorElement>,
@@ -158,7 +148,11 @@ export function DeploymentListView({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={statusVariant[deployment.status]}>
+                            <Badge
+                              variant={deploymentStatusVariant(
+                                deployment.status,
+                              )}
+                            >
                               {deploymentStatusLabel(deployment.status)}
                             </Badge>
                             <span className="font-medium">

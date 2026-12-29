@@ -60,16 +60,25 @@ const invalidRequest = (
     { status: 400 },
   ).pipe(Effect.orDie);
 
+const sourceRequestTarget = (source: object): string | undefined => {
+  if (!("url" in source) || typeof source.url !== "string") {
+    return undefined;
+  }
+  return source.url;
+};
+
+/**
+ * Standard Web Requests expose their target through the request abstraction,
+ * while Node server requests retain the unnormalized target (including
+ * absolute-form and malformed targets) on the platform source.
+ */
 const rawRequestTarget = (
   request: HttpServerRequest.HttpServerRequest,
 ): string => {
   if (request.source instanceof globalThis.Request) {
     return request.url;
   }
-  if ("url" in request.source && typeof request.source.url === "string") {
-    return request.source.url;
-  }
-  return request.url;
+  return sourceRequestTarget(request.source) ?? request.url;
 };
 
 const forbiddenDecodedCharacters = /[\\/;#?]/;
@@ -84,9 +93,24 @@ const hasControlCharacter = (value: string): boolean => {
   return false;
 };
 
+/**
+ * Upper bound on repeated percent-decoding checks per path segment. Routers
+ * and intermediaries may decode more than once, so single-, double-, and
+ * deeper-encoded traversal sequences must be rejected before routing.
+ */
+const MaxPathSegmentDecodePasses = 3;
+
+const decodePathSegment = (segment: string): string | undefined => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+};
+
 const malformedPathSegment = (segment: string): boolean => {
   let decoded = segment;
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < MaxPathSegmentDecodePasses; pass += 1) {
     if (
       decoded === "." ||
       decoded === ".." ||
@@ -95,10 +119,8 @@ const malformedPathSegment = (segment: string): boolean => {
     ) {
       return true;
     }
-    let next: string;
-    try {
-      next = decodeURIComponent(decoded);
-    } catch {
+    const next = decodePathSegment(decoded);
+    if (next === undefined) {
       return true;
     }
     if (next === decoded) {
@@ -106,6 +128,8 @@ const malformedPathSegment = (segment: string): boolean => {
     }
     decoded = next;
   }
+  // Still encoded after the pass limit: reject instead of letting a deeper
+  // encoding reach the router.
   return true;
 };
 

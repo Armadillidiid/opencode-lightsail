@@ -6,6 +6,7 @@ import {
   ConnectorPasswordRevealUnavailable,
   DeploymentErrorKind,
   type AwsIdentity,
+  type ConnectorConflictKind,
   type DeploymentCreated,
   type DeploymentDeletion,
   type DeploymentError as DeploymentErrorPayload,
@@ -480,13 +481,9 @@ export const makeDeploymentServiceLive = (
             if (Cause.hasInterruptsOnly(result.cause)) {
               return Effect.void;
             }
-            const failure = describeDeletionFailure(Cause.squash(result.cause));
             return finishDeletion(id, {
               ok: false,
-              error:
-                failure.kind === undefined
-                  ? { message: failure.message }
-                  : { message: failure.message, kind: failure.kind },
+              error: describeDeletionFailure(Cause.squash(result.cause)),
             });
           }),
         );
@@ -538,7 +535,13 @@ export const makeDeploymentServiceLive = (
           (
             state,
           ): readonly [
-            { readonly message: string; readonly kind: string } | undefined,
+            (
+              | {
+                  readonly message: string;
+                  readonly kind: ConnectorConflictKind;
+                }
+              | undefined
+            ),
             RegistryState,
           ] => {
             if (state.activeId !== null) {
@@ -624,7 +627,7 @@ export const makeDeploymentServiceLive = (
               | {
                   readonly kind: "conflict";
                   readonly message: string;
-                  readonly conflictKind: string;
+                  readonly conflictKind: ConnectorConflictKind;
                 }
               | {
                   readonly kind: "started";

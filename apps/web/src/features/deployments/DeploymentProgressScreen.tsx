@@ -1,11 +1,8 @@
 import { useAtomRefresh } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertTriangle } from "lucide-react";
 import { useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
-import { TypedConfirmDialog } from "#/components/typed-confirm-dialog.tsx";
 import { listDeploymentsAtom } from "#/lib/connector.ts";
-import { DeleteDeploymentWarning, describeDeletionError } from "./deletion.ts";
+import { DeploymentDeleteDialog } from "./components/DeploymentDeleteDialog.tsx";
 import {
   deploymentListTarget,
   newDeploymentTarget,
@@ -40,27 +37,12 @@ export function DeploymentProgressScreen({ id }: { readonly id: string }) {
           setDeleteDialogOpen(true);
         }}
       />
-      <TypedConfirmDialog
+      <DeploymentDeleteDialog
         open={deleteDialogOpen}
+        deploymentId={id}
         onOpenChange={setDeleteDialogOpen}
-        title="Delete deployment?"
-        description={`This starts asynchronous deletion of the CloudFormation stack for deployment ${id}.`}
-        warning={
-          <Alert>
-            <AlertTriangle className="size-4" aria-hidden="true" />
-            <AlertTitle>Retained resources remain</AlertTitle>
-            <AlertDescription>{DeleteDeploymentWarning}</AlertDescription>
-          </Alert>
-        }
-        confirmPhrase="confirm"
-        confirmLabel="Delete"
-        pendingLabel="Starting deletion"
-        onConfirm={async () => {
-          try {
-            await deleteDeployment(id);
-          } catch (error) {
-            throw new Error(describeDeletionError(error));
-          }
+        onConfirm={async (deploymentId) => {
+          await deleteDeployment(deploymentId);
           refreshList();
           void navigate(deploymentListTarget());
         }}

@@ -15,6 +15,13 @@ export const createOutput = () => {
   return { stream, text: () => text };
 };
 
+export const createTtyOutput = (columns = 240) => {
+  const output = createOutput();
+  Object.defineProperty(output.stream, "isTTY", { value: true });
+  Object.defineProperty(output.stream, "columns", { value: columns });
+  return output;
+};
+
 export const testToken = "test-token-abc123";
 
 export const defaultIdentity = {
@@ -50,9 +57,12 @@ export const withOccupiedPort = <A, E>(
       }),
   );
 
-export const makeDeps = (overrides: Partial<CliDeps> = {}) => {
+export const makeDeps = (
+  overrides: Partial<CliDeps> = {},
+  options: { readonly ttyStderr?: boolean } = {},
+) => {
   const stdout = createOutput();
-  const stderr = createOutput();
+  const stderr = options.ttyStderr ? createTtyOutput() : createOutput();
   const started: StartServerOptions[] = [];
   const opened: string[] = [];
   let tokenCalls = 0;
@@ -92,8 +102,11 @@ export const makeDeps = (overrides: Partial<CliDeps> = {}) => {
 };
 
 export const makeInteractiveClackDeps = (outcome: boolean | symbol) =>
-  makeDeps({
-    interactive: true,
-    confirm: (options) =>
-      Effect.promise(() => promptClackConfirm(options, async () => outcome)),
-  });
+  makeDeps(
+    {
+      interactive: true,
+      confirm: (options) =>
+        Effect.promise(() => promptClackConfirm(options, async () => outcome)),
+    },
+    { ttyStderr: true },
+  );

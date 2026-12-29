@@ -452,6 +452,7 @@ export const clackListeningMessage = (port: number): string =>
   clackListeningPrefix + " " + clackListeningUrl(port);
 export const clackWaitingMessage =
   "Waiting for connection... (Press Ctrl+C to stop)";
+export const clackServerExitedMessage = "Server exited successfully.";
 
 /** Post-bind listener status lines, styled only on interactive TTYs. */
 export const showClackConnectionStatus = (
@@ -466,4 +467,17 @@ export const showClackConnectionStatus = (
       "\n",
   );
   p.log.info(clackWaitingMessage, { output });
+};
+
+/** Graceful shutdown line; green on interactive TTYs, plain otherwise. */
+export const showClackServerExited = (
+  output: Writable,
+  env: NodeJS.ProcessEnv = process.env,
+): void => {
+  // Ctrl+C leaves the terminal cursor right after the echoed "^C"; start the
+  // shutdown line on a fresh row so it never renders as "^CServer exited...".
+  const leadingNewline = isTTYOutput(output) ? "\n" : "";
+  output.write(
+    leadingNewline + styleGreen(clackServerExitedMessage, output, env) + "\n",
+  );
 };

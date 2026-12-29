@@ -18,6 +18,7 @@ import {
   showClackConnectionStatus,
   showClackConsentIntro,
   showClackLoginWarning,
+  showClackServerExited,
   styleBoldUnderlineCyan,
   styleCyan,
   styleDim,
@@ -536,5 +537,22 @@ describe("clack connect handoff", () => {
     assert.include(text, "Waiting for connection... (Press Ctrl+C to stop)");
     assert.notInclude(text, escape + "[32m");
     assert.notInclude(text, escape + "[36m");
+  });
+
+  it("renders the exited message green on TTYs and plain otherwise", () => {
+    const tty = createTtyOutput();
+    showClackServerExited(tty.stream, {});
+    assert.strictEqual(
+      tty.text(),
+      "\n" + greenAnsi("Server exited successfully.") + "\n",
+    );
+
+    const noColor = createTtyOutput();
+    showClackServerExited(noColor.stream, { NO_COLOR: "1" });
+    assert.strictEqual(noColor.text(), "\nServer exited successfully.\n");
+
+    const plain = createOutput();
+    showClackServerExited(plain.stream, {});
+    assert.strictEqual(plain.text(), "Server exited successfully.\n");
   });
 });

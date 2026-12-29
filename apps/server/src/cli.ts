@@ -31,6 +31,7 @@ import {
   showClackConnectionStatus,
   showClackConsentIntro,
   showClackLoginWarning,
+  showClackServerExited,
   showClackStarting,
   showConsentDeclined,
   type ClackSpinnerHandle,
@@ -298,6 +299,7 @@ export interface StartServerOptions {
   readonly token: Redacted.Redacted<string>;
   readonly config: ConnectorConfigService;
   readonly identity: AwsIdentityService;
+  readonly onStopped?: () => void;
 }
 
 export interface PromptProfileOptions {
@@ -366,6 +368,27 @@ const startServerProgram = Effect.fn("defaultStartServer")(function* (
 });
 
 /**
+ * Treat SIGINT/SIGTERM shutdown of the long-running server as a clean stop
+ * rather than a failed run (Effect's default teardown reports 130). Non-interrupt
+ * failures keep the standard error exit-code mapping. The optional callback
+ * runs after the server scope has finalized.
+ */
+export const makeServerTeardown =
+  (onStopped?: () => void): Runtime.Teardown =>
+  (exit, onExit) => {
+    if (Exit.isSuccess(exit)) {
+      onExit(0);
+      return;
+    }
+    if (Cause.hasInterruptsOnly(exit.cause)) {
+      onStopped?.();
+      onExit(0);
+      return;
+    }
+    Runtime.defaultTeardown(exit, onExit);
+  };
+
+/**
  * Node process-lifecycle boundary: run the server as the process main fiber so
  * SIGINT/SIGTERM scope finalizers still release the listener, while exposing
  * startup readiness or failure to the Effect CLI program.
@@ -374,6 +397,7 @@ const defaultStartServer = ({
   token,
   config,
   identity,
+  onStopped,
 }: StartServerOptions): Effect.Effect<void, Error> =>
   Effect.callback<void, Error>((resume) => {
     let settled = false;
@@ -418,7 +442,10 @@ const defaultStartServer = ({
       Effect.provide(RedactedLoggerLive),
     );
 
-    NodeRuntime.runMain(program, { disableErrorReporting: true });
+    NodeRuntime.runMain(program, {
+      disableErrorReporting: true,
+      teardown: makeServerTeardown(onStopped),
+    });
   });
 
 const defaultConfirm: ConfirmConsent = (options) =>
@@ -658,7 +685,12 @@ export const runCliProgram = Effect.fn("runCli")(function* (
   }
 
   const startResult = yield* Effect.result(
-    startServer({ token, config, identity }),
+    startServer({
+      token,
+      config,
+      identity,
+      onStopped: () => showClackServerExited(stderr, env),
+    }),
   );
   if (Result.isFailure(startResult)) {
     yield* writeTo(

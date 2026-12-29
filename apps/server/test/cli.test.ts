@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { decodeConnectorFragment } from "@opencode-bazook/contracts";
-import { Effect, Redacted, Result } from "effect";
+import { Effect, Exit, Redacted, Result } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { PassThrough, Writable } from "node:stream";
 import {
@@ -11,7 +11,13 @@ import {
   promptClackConfirm,
   promptConfirm,
 } from "../src/auth/consent.ts";
-import { buildHandoffUrl, cliUsage, parseCliArgs, runCli } from "../src/cli.ts";
+import {
+  buildHandoffUrl,
+  cliUsage,
+  makeServerTeardown,
+  parseCliArgs,
+  runCli,
+} from "../src/cli.ts";
 import {
   createOutput,
   makeDeps,
@@ -246,6 +252,43 @@ describe("Handoff formatting", () => {
       assert.strictEqual(decoded.success.port, 48456);
     }
     assert.isFalse(handoff.toString().includes("?"));
+  });
+});
+
+describe("server teardown", () => {
+  const exitCodeFor = (
+    exit: Exit.Exit<unknown, unknown>,
+    teardown = makeServerTeardown(),
+  ): number => {
+    let captured: number | undefined;
+    teardown(exit, (code) => {
+      captured = code;
+    });
+    assert.isDefined(captured);
+    return captured;
+  };
+
+  it("maps Ctrl+C and SIGTERM interrupts to a clean exit 0", () => {
+    assert.strictEqual(exitCodeFor(Exit.interrupt(1)), 0);
+  });
+
+  it("runs the stopped callback only on interrupt shutdown", () => {
+    let stopped = 0;
+    const teardown = makeServerTeardown(() => {
+      stopped += 1;
+    });
+    assert.strictEqual(exitCodeFor(Exit.interrupt(1), teardown), 0);
+    assert.strictEqual(stopped, 1);
+    assert.notStrictEqual(
+      exitCodeFor(Exit.fail(new Error("boom")), teardown),
+      0,
+    );
+    assert.strictEqual(stopped, 1);
+  });
+
+  it("keeps successful completion at 0 and real failures non-zero", () => {
+    assert.strictEqual(exitCodeFor(Exit.succeed("done")), 0);
+    assert.notStrictEqual(exitCodeFor(Exit.fail(new Error("boom"))), 0);
   });
 });
 

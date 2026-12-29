@@ -1,8 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BaseCredentials,
   BootstrapEnvironments,
+  CachedCloudAssembly,
   StackSelectionStrategy,
   type AssemblyBuilderProps,
   type BootstrapOptions,
@@ -11,10 +16,12 @@ import {
   type ICloudAssemblySource,
   type IoMessage,
   type IoRequest,
+  type IReadableCloudAssembly,
   type SynthOptions,
   type ToolkitOptions,
 } from "@aws-cdk/toolkit-lib";
-import { RootConstruct } from "constructs";
+import { App } from "aws-cdk-lib";
+import { CloudAssembly } from "aws-cdk-lib/cx-api";
 import type {
   BuildOpenCodeBazookAppInput,
   ResolvedConfig,
@@ -26,6 +33,7 @@ import type {
 import {
   CdkToolkitError,
   createCdkToolkitAdapter,
+  createCredentialsProvider,
   createToolkitIoHost,
   createToolkitOptions,
   fetchStackOutputs,
@@ -33,6 +41,7 @@ import {
   type AwsClientConfig,
   type CdkToolkitDeploymentInput,
   type CloudFormationClientLike,
+  type OpenCodeBazookAppBuilder,
   type ToolkitClient,
 } from "../src/deployments/cdk-toolkit.ts";
 
@@ -169,12 +178,17 @@ const makeFakeToolkit = (
       if (options.onSynth !== undefined) {
         await options.onSynth(state.toolkitOptions);
       }
-      return {
-        produce: () => Promise.reject(new Error("not used")),
+      return new CachedCloudAssembly({
+        get cloudAssembly(): never {
+          throw new Error("cloudAssembly is not used in tests");
+        },
         dispose: async () => {
           state.disposed += 1;
         },
-      };
+        [Symbol.asyncDispose]: async () => {
+          state.disposed += 1;
+        },
+      } satisfies IReadableCloudAssembly);
     },
     deploy: async (_cx, deployOptions) => {
       state.callOrder.push("deploy");
@@ -197,18 +211,31 @@ const createFakeBaseCredentials = (
   },
 });
 
+const emptyAssemblyDir = fileURLToPath(
+  new URL("./fixtures/empty-cloud-assembly", import.meta.url),
+);
+
+class FakeApp extends App {
+  constructor() {
+    super({ autoSynth: false });
+  }
+
+  override synth(): CloudAssembly {
+    return new CloudAssembly(emptyAssemblyDir);
+  }
+}
+
 const fakeBuildApp =
   (
     onBuild: (input: BuildOpenCodeBazookAppInput) => void = () => {},
-  ): ((input: BuildOpenCodeBazookAppInput) => Promise<{
-    readonly app: { synth(): { readonly directory: string } };
-    readonly stack: RootConstruct;
-  }>) =>
+  ): OpenCodeBazookAppBuilder =>
   async (input) => {
     onBuild(input);
     return {
-      app: { synth: () => ({ directory: "/fake/assembly" }) },
-      stack: new RootConstruct("FakeStack"),
+      app: new FakeApp(),
+      get stack(): never {
+        throw new Error("stack is not used by the CDK toolkit adapter");
+      },
     };
   };
 
@@ -437,6 +464,43 @@ describe("CDK toolkit adapter", () => {
           "deploy",
         ]);
         assert.strictEqual(built, 1);
+      }),
+  );
+
+  it.effect(
+    "auto-bootstraps when DescribeStacks returns an empty stack list",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit();
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => ({
+            send: async (command) =>
+              command.input.StackName === "CDKToolkit"
+                ? { Stacks: [] }
+                : { Stacks: [{ Outputs: outputList }] },
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const result = yield* adapter.deploy(input);
+        assert.deepStrictEqual(result, outputs);
+        assert.deepStrictEqual(phases, [
+          "bootstrapping",
+          "synthesizing",
+          "deploying",
+          "finalizing",
+        ]);
+        assert.strictEqual(state.bootstrapCalls.length, 1);
+        assert.deepStrictEqual(state.callOrder, [
+          "bootstrap",
+          "fromAssemblyBuilder",
+          "synth",
+          "deploy",
+        ]);
       }),
   );
 
@@ -699,6 +763,157 @@ describe("CDK toolkit adapter", () => {
     assert.deepStrictEqual(calls, [{ profile: "dev" }, undefined]);
   });
 
+  describe("AWS CLI-compatible credentials", () => {
+    const EnvKeys = [
+      "AWS_PROFILE",
+      "AWS_DEFAULT_PROFILE",
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_SESSION_TOKEN",
+      "AWS_CONFIG_FILE",
+      "AWS_SHARED_CREDENTIALS_FILE",
+      "AWS_EC2_METADATA_DISABLED",
+      "AWS_REGION",
+      "AWS_DEFAULT_REGION",
+      "HOME",
+    ] as const;
+
+    const credentialsFile = [
+      "[default]",
+      "aws_access_key_id = DEFAULTKEY",
+      "aws_secret_access_key = default-secret",
+      "[envprofile]",
+      "aws_access_key_id = ENVPROFILEKEY",
+      "aws_secret_access_key = env-profile-secret",
+      "[defaultprofile]",
+      "aws_access_key_id = DEFAULTPROFILEKEY",
+      "aws_secret_access_key = default-profile-secret",
+      "[explicit]",
+      "aws_access_key_id = EXPLICITKEY",
+      "aws_secret_access_key = explicit-secret",
+      "",
+    ].join("\n");
+
+    const withAwsFixture = <A, E>(
+      env: Readonly<Record<string, string | undefined>>,
+      run: () => Effect.Effect<A, E>,
+    ) =>
+      Effect.acquireUseRelease(
+        Effect.tryPromise({
+          try: async () => {
+            const dir = await mkdtemp(join(tmpdir(), "cdk-toolkit-aws-"));
+            const config = join(dir, "config");
+            const credentials = join(dir, "credentials");
+            await writeFile(config, "", "utf8");
+            await writeFile(credentials, credentialsFile, "utf8");
+            const previous = new Map(
+              EnvKeys.map((key) => [key, process.env[key]] as const),
+            );
+            for (const key of EnvKeys) delete process.env[key];
+            process.env.AWS_CONFIG_FILE = config;
+            process.env.AWS_SHARED_CREDENTIALS_FILE = credentials;
+            process.env.AWS_EC2_METADATA_DISABLED = "true";
+            process.env.HOME = dir;
+            for (const [key, value] of Object.entries(env)) {
+              if (value === undefined) delete process.env[key];
+              else process.env[key] = value;
+            }
+            return { dir, previous };
+          },
+          catch: (error) => error,
+        }),
+        () =>
+          Effect.gen(function* () {
+            return yield* run();
+          }),
+        ({ dir, previous }) =>
+          Effect.sync(() => {
+            for (const [key, value] of previous) {
+              if (value === undefined) delete process.env[key];
+              else process.env[key] = value;
+            }
+          }).pipe(
+            Effect.ensuring(
+              Effect.promise(() => rm(dir, { recursive: true, force: true })),
+            ),
+          ),
+      );
+
+    const resolvedAccessKey = (profile: string | null) =>
+      Effect.tryPromise({
+        try: async () => {
+          const credentials = await createCredentialsProvider(profile)();
+          return credentials.accessKeyId;
+        },
+        catch: (error) => error,
+      });
+
+    it.live(
+      "uses explicit profile credentials over environment static keys and AWS_PROFILE",
+      () =>
+        withAwsFixture(
+          {
+            AWS_ACCESS_KEY_ID: "STATICKEY",
+            AWS_SECRET_ACCESS_KEY: "static-secret",
+            AWS_PROFILE: "envprofile",
+            AWS_DEFAULT_PROFILE: "defaultprofile",
+          },
+          () =>
+            Effect.gen(function* () {
+              assert.strictEqual(
+                yield* resolvedAccessKey("explicit"),
+                "EXPLICITKEY",
+              );
+            }),
+        ),
+    );
+
+    it.live(
+      "prefers environment static keys over AWS_PROFILE in the default chain",
+      () =>
+        withAwsFixture(
+          {
+            AWS_ACCESS_KEY_ID: "STATICKEY",
+            AWS_SECRET_ACCESS_KEY: "static-secret",
+            AWS_PROFILE: "envprofile",
+          },
+          () =>
+            Effect.gen(function* () {
+              assert.strictEqual(yield* resolvedAccessKey(null), "STATICKEY");
+            }),
+        ),
+    );
+
+    it.live("honors AWS_DEFAULT_PROFILE when AWS_PROFILE is unset", () =>
+      withAwsFixture({ AWS_DEFAULT_PROFILE: "defaultprofile" }, () =>
+        Effect.gen(function* () {
+          assert.strictEqual(
+            yield* resolvedAccessKey(null),
+            "DEFAULTPROFILEKEY",
+          );
+        }),
+      ),
+    );
+
+    it.live(
+      "prefers AWS_PROFILE over AWS_DEFAULT_PROFILE in the default chain",
+      () =>
+        withAwsFixture(
+          {
+            AWS_PROFILE: "envprofile",
+            AWS_DEFAULT_PROFILE: "defaultprofile",
+          },
+          () =>
+            Effect.gen(function* () {
+              assert.strictEqual(
+                yield* resolvedAccessKey(null),
+                "ENVPROFILEKEY",
+              );
+            }),
+        ),
+    );
+  });
+
   it("fetches the five required outputs and rejects incomplete responses", async () => {
     const client = fakeCloudFormation();
     assert.deepStrictEqual(
@@ -718,6 +933,22 @@ describe("CDK toolkit adapter", () => {
         error.message,
         "missing stack outputs: Hostname, InstanceName, OpenCodeUrl",
       );
+    }
+  });
+
+  it("rejects a missing CloudFormation stack when fetching outputs", async () => {
+    const client: CloudFormationClientLike = {
+      send: async () => ({ Stacks: [] }),
+    };
+    let error: unknown;
+    try {
+      await fetchStackOutputs(client, "OpenCodeBazook");
+    } catch (caught) {
+      error = caught;
+    }
+    assert.instanceOf(error, Error);
+    if (error instanceof Error) {
+      assert.include(error.message, 'Stack "OpenCodeBazook" was not found');
     }
   });
 });

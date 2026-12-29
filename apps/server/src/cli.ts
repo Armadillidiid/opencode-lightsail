@@ -28,7 +28,11 @@ import {
   showConsentDeclined,
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
-import { resolveAwsIdentity, type AwsCliRunner } from "./aws/auth.ts";
+import {
+  resolveAwsIdentity,
+  type AwsAuthError,
+  type AwsCliRunner,
+} from "./aws/auth.ts";
 import { runAwsCliWithSpawner } from "./aws/cli.ts";
 import type { AwsIdentityService } from "./aws/identity.ts";
 import { RedactedLoggerLive } from "./http/logging.ts";
@@ -56,7 +60,8 @@ export const cliUsage =
   "  --port <n>       Loopback connector port from 1 to 65535 (overrides PORT; default: 48456)\n" +
   "  --profile <name> AWS profile for the startup auth check and connector AWS access\n" +
   "                   (accepts --profile <name> or --profile=<name>; prompts on an interactive TTY when omitted;\n" +
-  "                   blank or default uses AWS_PROFILE/AWS_DEFAULT_PROFILE or the default credential chain)\n" +
+  "                   blank uses AWS_PROFILE/AWS_DEFAULT_PROFILE or the default credential chain;\n" +
+  "                   an explicit name such as default selects that profile)\n" +
   "  --yes            Skip the interactive consent confirmation (explicit bypass only; still prompts for a profile on a TTY unless --profile is given)\n" +
   "  --open           Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
   "  --help           Print this usage information and exit\n" +
@@ -240,7 +245,7 @@ export interface CliAuthOptions {
 
 export type CliAuthenticate = (
   options: CliAuthOptions,
-) => Effect.Effect<AwsIdentity, unknown>;
+) => Effect.Effect<AwsIdentity, AwsAuthError>;
 
 export interface ConfirmConsentOptions {
   readonly input: Readable;

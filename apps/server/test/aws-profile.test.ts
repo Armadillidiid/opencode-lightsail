@@ -2,9 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   hasAwsProfile,
   isSsoProfile,
+  loadAwsConfigFiles,
   parseAwsIni,
   resolveAwsConfigPaths,
   resolveDefaultRegion,
+  resolveEffectiveAwsProfile,
 } from "../src/aws/profile.ts";
 
 const files = (config: string, credentials = "") => ({
@@ -118,6 +120,49 @@ describe("AWS profile config detection", () => {
       ),
       true,
     );
+  });
+
+  it("loads config files through an injected reader without touching the filesystem", () => {
+    const paths: string[] = [];
+    const loaded = loadAwsConfigFiles({ HOME: "/home/operator" }, (path) => {
+      paths.push(path);
+      return path.endsWith("config")
+        ? "[default]\nregion = eu-west-2\n"
+        : "[ci]\naws_access_key_id = example\n";
+    });
+    assert.deepStrictEqual(paths, [
+      "/home/operator/.aws/config",
+      "/home/operator/.aws/credentials",
+    ]);
+    assert.strictEqual(loaded.config, "[default]\nregion = eu-west-2\n");
+    assert.strictEqual(
+      loaded.credentials,
+      "[ci]\naws_access_key_id = example\n",
+    );
+  });
+
+  it("resolves the effective profile from explicit profile, AWS_PROFILE, AWS_DEFAULT_PROFILE, then default", () => {
+    assert.strictEqual(
+      resolveEffectiveAwsProfile("dev", {
+        AWS_PROFILE: "corp",
+        AWS_DEFAULT_PROFILE: "fallback",
+      }),
+      "dev",
+    );
+    assert.strictEqual(
+      resolveEffectiveAwsProfile(undefined, {
+        AWS_PROFILE: "corp",
+        AWS_DEFAULT_PROFILE: "fallback",
+      }),
+      "corp",
+    );
+    assert.strictEqual(
+      resolveEffectiveAwsProfile(undefined, {
+        AWS_DEFAULT_PROFILE: "fallback",
+      }),
+      "fallback",
+    );
+    assert.strictEqual(resolveEffectiveAwsProfile(undefined, {}), "default");
   });
 
   it("resolves the default region from CDK_DEFAULT_REGION, AWS_REGION, then eu-west-2", () => {

@@ -205,7 +205,10 @@ describe("DeploymentService", () => {
             Effect.gen(function* () {
               yield* input.onPhase("synthesizing");
               return yield* Effect.fail(
-                new CdkToolkitError("synth", "Synthesis failed: boom"),
+                new CdkToolkitError({
+                  kind: "synth",
+                  message: "Synthesis failed: boom",
+                }),
               );
             }),
         },
@@ -238,10 +241,11 @@ describe("DeploymentService", () => {
             Effect.gen(function* () {
               yield* input.onPhase("finalizing");
               return yield* Effect.fail(
-                new CdkToolkitError(
-                  "outputs",
-                  "The stack may have deployed successfully, but its outputs are unavailable: denied",
-                ),
+                new CdkToolkitError({
+                  kind: "outputs",
+                  message:
+                    "The stack may have deployed successfully, but its outputs are unavailable: denied",
+                }),
               );
             }),
         },
@@ -314,10 +318,10 @@ describe("DeploymentService", () => {
             Effect.gen(function* () {
               yield* input.onPhase("bootstrapping");
               return yield* Effect.fail(
-                new CdkToolkitError(
-                  "bootstrap",
-                  "CDK bootstrap failed: bootstrap denied",
-                ),
+                new CdkToolkitError({
+                  kind: "bootstrap",
+                  message: "CDK bootstrap failed: bootstrap denied",
+                }),
               );
             }),
         },
@@ -443,23 +447,6 @@ describe("DeploymentService", () => {
         Effect.gen(function* () {
           const notFound = yield* service.get("missing-id").pipe(Effect.flip);
           assert.instanceOf(notFound, ConnectorNotFound);
-        }),
-    ),
-  );
-
-  it.live("rejects invalid afterSeq cursors", () =>
-    withService(
-      {
-        deploy: () => Effect.die(new Error("must not run")),
-      },
-      (service) =>
-        Effect.gen(function* () {
-          for (const afterSeq of [-1, 1.5, Number.NaN]) {
-            const invalid = yield* service
-              .get("any-id", { afterSeq })
-              .pipe(Effect.flip);
-            assert.instanceOf(invalid, ConnectorInvalidRequest);
-          }
         }),
     ),
   );
@@ -792,7 +779,10 @@ describe("DeploymentService", () => {
               yield* input.onPhase("synthesizing");
               if (attempts === 1) {
                 return yield* Effect.fail(
-                  new CdkToolkitError("deploy", "Deployment failed: first"),
+                  new CdkToolkitError({
+                    kind: "deploy",
+                    message: "Deployment failed: first",
+                  }),
                 );
               }
               return outputs;

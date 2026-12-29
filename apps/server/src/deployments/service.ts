@@ -7,11 +7,13 @@ import {
   Option,
   Ref,
   Result,
+  Schema,
 } from "effect";
 import {
   ConnectorConflict,
   ConnectorInvalidRequest,
   ConnectorNotFound,
+  DeploymentErrorKind,
   type DeploymentCreated,
   type DeploymentError as DeploymentErrorPayload,
   type DeploymentEvent,
@@ -77,10 +79,7 @@ export interface DeploymentServiceService {
   readonly get: (
     id: string,
     options?: DeploymentGetOptions,
-  ) => Effect.Effect<
-    DeploymentSnapshot,
-    ConnectorInvalidRequest | ConnectorNotFound
-  >;
+  ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound>;
 }
 
 export class DeploymentService extends Context.Service<
@@ -102,10 +101,7 @@ export interface DeploymentServiceOptions {
 const isTerminal = (status: DeploymentStatus): boolean =>
   status === "succeeded" || status === "failed";
 
-const snapshotOf = (
-  record: DeploymentRecord,
-  afterSeq = 0,
-): DeploymentSnapshot => ({
+const baseRecordView = (record: DeploymentRecord) => ({
   id: record.id,
   stackId: record.stackId,
   status: record.status,
@@ -115,6 +111,13 @@ const snapshotOf = (
   finishedAt: record.finishedAt,
   lastSeq: record.lastSeq,
   truncated: record.truncated,
+});
+
+const snapshotOf = (
+  record: DeploymentRecord,
+  afterSeq = 0,
+): DeploymentSnapshot => ({
+  ...baseRecordView(record),
   events: record.events
     .filter((event) => event.seq > afterSeq)
     .map((event) => ({
@@ -144,22 +147,8 @@ const snapshotOf = (
       }),
 });
 
-const summaryOf = (record: DeploymentRecord): DeploymentSummary => ({
-  id: record.id,
-  stackId: record.stackId,
-  status: record.status,
-  phase: record.phase,
-  createdAt: record.createdAt,
-  startedAt: record.startedAt,
-  finishedAt: record.finishedAt,
-  lastSeq: record.lastSeq,
-  truncated: record.truncated,
-});
-
-const isValidAfterSeq = (afterSeq: number): boolean =>
-  Number.isInteger(afterSeq) &&
-  afterSeq >= 0 &&
-  afterSeq <= Number.MAX_SAFE_INTEGER;
+const summaryOf = (record: DeploymentRecord): DeploymentSummary =>
+  baseRecordView(record);
 
 const pruneFinished = (
   records: ReadonlyMap<string, DeploymentRecord>,
@@ -181,13 +170,13 @@ const pruneFinished = (
 
 const describeFailure = (
   error: unknown,
-): { readonly message: string; readonly kind?: string } => {
+): { readonly message: string; readonly kind?: DeploymentErrorKind } => {
   if (error instanceof CdkToolkitError) {
     return { message: error.message, kind: error.kind };
   }
   if (error instanceof Error) {
     const kind =
-      "kind" in error && typeof error.kind === "string"
+      "kind" in error && Schema.is(DeploymentErrorKind)(error.kind)
         ? error.kind
         : undefined;
     return kind === undefined
@@ -304,7 +293,10 @@ export const makeDeploymentServiceLive = (
 
       const finishFailure = (
         id: string,
-        failure: { readonly message: string; readonly kind?: string },
+        failure: {
+          readonly message: string;
+          readonly kind?: DeploymentErrorKind;
+        },
       ): Effect.Effect<void> => {
         const message = redactLogText(failure.message);
         return finishRecord(id, (record) => {
@@ -430,15 +422,6 @@ export const makeDeploymentServiceLive = (
         options: DeploymentGetOptions = {},
       ) {
         const afterSeq = options.afterSeq;
-        if (afterSeq !== undefined && !isValidAfterSeq(afterSeq)) {
-          return yield* Effect.fail(
-            new ConnectorInvalidRequest({
-              message:
-                "Query parameter afterSeq must be a non-negative integer",
-              kind: "afterSeq",
-            }),
-          );
-        }
         const state = yield* Ref.get(stateRef);
         const record = state.records.get(id);
         if (record === undefined) {

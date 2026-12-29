@@ -21,10 +21,7 @@ import {
   resolveAwsLoginPlan,
   runAwsLogin,
 } from "../aws/auth.ts";
-import {
-  runAwsCliWithSpawner,
-  type AwsCliRunner,
-} from "../aws/cli.ts";
+import { runAwsCliWithSpawner, type AwsCliRunner } from "../aws/cli.ts";
 
 export interface CliAuthOptions {
   readonly profile: string | undefined;

@@ -50,7 +50,6 @@ export function ConnectGate() {
 
   portInput.syncActivePort(connectorStatePort(state));
 
-
   const command = buildConnectorCommand(
     packageManager,
     Result.isSuccess(parsedPort) ? parsedPort.success : defaultConnectorPort,

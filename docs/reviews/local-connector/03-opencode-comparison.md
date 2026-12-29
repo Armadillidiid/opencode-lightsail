@@ -24,23 +24,23 @@ do not fit are listed under "Aligned patterns and intentional divergences" inste
 
 ## Summary
 
-| # | Category | Finding | Verdict | Priority |
-| --- | --- | --- | --- | --- |
-| 1 | CLI startup / stdio contract | Bind and start the server before printing the token handoff; keep fatal errors on stderr | Adapt | P1 |
-| 2 | Browser connection/storage | Do not persist an unverified fragment token before `describe` succeeds | Adapt | P2 |
-| 3 | Client transport errors | Normalize timeout errors after the timeout boundary, not through a catch that reclassifies them | Adopt | P2 |
-| 4 | Server error handling | Add global defect and schema-error responses with typed JSON and error refs | Adapt | P2 |
-| 5 | Server logging/redaction | Add error-response request logging with URL redaction, or correct ADR 0003 | Adapt | P2 |
-| 6 | Package boundaries | Enforce import/dependency direction with boundary tests | Adapt | P2 |
-| 7 | Package publishing | Emit declarations/types or remove the untyped `.` export | Adapt | P2 |
-| 8 | CLI UX | Provide `--help`/`--version` through Effect CLI or equivalent parsing | Adopt/adapt | P2 |
-| 9 | Web headers | Wire production CSP/security headers into the actual host and test real HTTP responses | Adapt | P2 |
-| 10 | Contracts | Use same-name schema interfaces and stable schema identifiers; drop `*Type` aliases | Adopt | P3 |
-| 11 | Config/env | Keep all env provider construction in one config module | Adapt | P3 |
-| 12 | Storage parsing | Decode stored JSON with Effect Schema helpers instead of manual `JSON.parse` | Adopt | P3 |
-| 13 | Build metadata/verification | Single-source version and externals; wire packed-bin smoke into root/CI | Adapt | P3 |
-| 14 | Docs | Document the new shared packages and dependency direction in README/architecture | Adapt | P3 |
-| 15 | HTTP hardening | Add Sec-Fetch/pre-router checks when mutating/proxy endpoints arrive | Adapt (deferred) | P3 |
+| #   | Category                     | Finding                                                                                         | Verdict          | Priority |
+| --- | ---------------------------- | ----------------------------------------------------------------------------------------------- | ---------------- | -------- |
+| 1   | CLI startup / stdio contract | Bind and start the server before printing the token handoff; keep fatal errors on stderr        | Adapt            | P1       |
+| 2   | Browser connection/storage   | Do not persist an unverified fragment token before `describe` succeeds                          | Adapt            | P2       |
+| 3   | Client transport errors      | Normalize timeout errors after the timeout boundary, not through a catch that reclassifies them | Adopt            | P2       |
+| 4   | Server error handling        | Add global defect and schema-error responses with typed JSON and error refs                     | Adapt            | P2       |
+| 5   | Server logging/redaction     | Add error-response request logging with URL redaction, or correct ADR 0003                      | Adapt            | P2       |
+| 6   | Package boundaries           | Enforce import/dependency direction with boundary tests                                         | Adapt            | P2       |
+| 7   | Package publishing           | Emit declarations/types or remove the untyped `.` export                                        | Adapt            | P2       |
+| 8   | CLI UX                       | Provide `--help`/`--version` through Effect CLI or equivalent parsing                           | Adopt/adapt      | P2       |
+| 9   | Web headers                  | Wire production CSP/security headers into the actual host and test real HTTP responses          | Adapt            | P2       |
+| 10  | Contracts                    | Use same-name schema interfaces and stable schema identifiers; drop `*Type` aliases             | Adopt            | P3       |
+| 11  | Config/env                   | Keep all env provider construction in one config module                                         | Adapt            | P3       |
+| 12  | Storage parsing              | Decode stored JSON with Effect Schema helpers instead of manual `JSON.parse`                    | Adopt            | P3       |
+| 13  | Build metadata/verification  | Single-source version and externals; wire packed-bin smoke into root/CI                         | Adapt            | P3       |
+| 14  | Docs                         | Document the new shared packages and dependency direction in README/architecture                | Adapt            | P3       |
+| 15  | HTTP hardening               | Add Sec-Fetch/pre-router checks when mutating/proxy endpoints arrive                            | Adapt (deferred) | P3       |
 
 ---
 
@@ -49,6 +49,7 @@ do not fit are listed under "Aligned patterns and intentional divergences" inste
 **Category:** CLI startup / stdout-stderr contract / error handling. **Priority: P1.**
 
 **What OpenCode does**
+
 - Starts and binds the server before reporting readiness. `packages/cli/src/server-process.ts:182-214`
   launches the server, handles `EADDRINUSE` with an ownership/remedy message, and only then prints
   the listening URL and (foreground-only) password at `packages/cli/src/server-process.ts:236-238`.
@@ -58,6 +59,7 @@ do not fit are listed under "Aligned patterns and intentional divergences" inste
   causes are also annotated/logged via Effect at `packages/cli/src/index.ts:141-155`.
 
 **What our branch does**
+
 - `apps/server/src/cli.ts:218-240` generates the token and writes the two-line handoff (including the
   token) to stdout at line 220 before calling `startServer` at line 240. The smoke script even
   documents that the listener may still be binding after handoff: `apps/server/scripts/smoke-packed-bin.ts:158`.
@@ -73,6 +75,7 @@ stderr-only fatal path is especially relevant. Binding before printing readiness
 reference and removes the smoke test's readiness race.
 
 **Recommended change**
+
 - Restructure `runCli`/`startServer` so the server layer binds and is ready before the handoff is
   written. Return readiness (or expose the bound address/lifecycle callback) from the start step;
   keep the token in memory until then.
@@ -89,6 +92,7 @@ reference and removes the smoke test's readiness race.
 **Category:** Browser connection state / credential storage. **Priority: P2.**
 
 **What OpenCode does**
+
 - Uses an explicit `none | candidate | verified` state machine in
   `packages/desktop/apps/web/boot.js:525-575`. URL/pair candidates stay in memory until the server
   confirms success (`:535-547` persist only on `confirmed`); a rejected candidate was never written
@@ -98,6 +102,7 @@ reference and removes the smoke test's readiness race.
   `:157-180`.
 
 **What our branch does**
+
 - Fragment stripping before network calls is already aligned: `packages/client-runtime/src/connector/connection.ts:200-224`.
   Storage access catches blocked/quota errors and falls back to memory in
   `packages/client-runtime/src/connector/storage.ts:90-143`, matching the reference's guarded storage.
@@ -116,6 +121,7 @@ server confirmation is a real state-correctness and hygiene gap without copying 
 password/cookie machinery.
 
 **Recommended change**
+
 - Make fragment parsing an in-memory candidate: validate with `describe()` first, then call
   `connector.connect(credentials)`/`storage.save` only on success (or add `commit`/`persist`
   distinct from `connect`).
@@ -130,6 +136,7 @@ password/cookie machinery.
 **Category:** Client transport / typed error normalization. **Priority: P2.**
 
 **What OpenCode does**
+
 - Effect client maps only transport/schema/stream errors to its `ClientError` wrapper and preserves
   declared errors untouched: `packages/client/src/effect/generated/client.ts:404-407`.
 - The promise client normalizes fetch failures, declared status bodies, unexpected statuses, and
@@ -140,6 +147,7 @@ password/cookie machinery.
   `packages/cli/src/commands/handlers/pair.ts:140-155`).
 
 **What our branch does**
+
 - `packages/client-runtime/src/connector/http.ts:83-133` recognizes `ConnectorUnauthorized`,
   `ConnectorForbidden`, `HttpClientError`, and `SchemaError`, then falls back to
   `ConnectorProtocolError`. It does not recognize an already-typed `ConnectorTimeout`.
@@ -159,6 +167,7 @@ password/cookie machinery.
 response".
 
 **Recommended change**
+
 - In `classifyError`, return the error unchanged when it is already one of
   `ConnectorTimeout`/`ConnectorUnreachable`/`ConnectorProtocolError` (or apply `catch` before
   `timeoutOrElse`).
@@ -171,6 +180,7 @@ response".
 **Category:** Server HTTP error handling / middleware. **Priority: P2.**
 
 **What OpenCode does**
+
 - Registers a global defect middleware `packages/server/src/middleware/defect-response.ts:8-39`:
   only replaces Effect's empty 500, generates `ref = err_<8hex>`, logs the cause with a redacted
   route URL (`:20-24`), and returns a typed JSON body (`UnknownError` from
@@ -182,6 +192,7 @@ response".
   `packages/server/test/defect-response.test.ts:49-104`.
 
 **What our branch does**
+
 - `apps/server/src/server.ts:56-75` composes only the API handlers and security middleware; there
   is no global defect or schema-error middleware.
 - `packages/contracts/src/auth.ts:4-18` defines only the 401 and 403 errors; there is no typed 500
@@ -196,6 +207,7 @@ response".
 fits our Effect v4 `HttpApi` stack without porting OpenCode's protocol surface.
 
 **Recommended change**
+
 - Add a tagged internal error type (for example `ConnectorInternalError` with `message` and
   `ref`) to contracts or local server types with `httpApiStatus: 500`.
 - Add a global `HttpRouter.middleware(..., { global: true })` adapted from
@@ -211,6 +223,7 @@ fits our Effect v4 `HttpApi` stack without porting OpenCode's protocol surface.
 **Category:** Logging / secret redaction / observability. **Priority: P2.**
 
 **What OpenCode does**
+
 - Wraps the app in an error-only request logger: `packages/server/src/process.ts:50-56` uses
   `HttpMiddleware.logger` with logging disabled for `status < 400`, and passes it to the server at
   `:164`.
@@ -225,6 +238,7 @@ fits our Effect v4 `HttpApi` stack without porting OpenCode's protocol surface.
   credentials at `packages/cli/src/commands/handlers/debug/redact.ts:1-19`.
 
 **What our branch does**
+
 - ADR 0003 specifies the middleware order as "Request logging with redacted `Authorization` →
   Host/Origin gate → CORS/preflight/PNA headers → route handlers → bearer auth" at
   `docs/adr/0003-local-connector-auth.md:60`.
@@ -244,6 +258,7 @@ shows a low-risk pattern: log failed requests only, configure URL redaction, and
 annotations. Note: OpenCode logs at error level for `status >= 400`; it does not log headers.
 
 **Recommended change**
+
 - Add an error-response logger middleware equivalent to `process.ts:50-56` (or a structured Effect
   `logWarning`/`logError` with method, redacted path, status).
 - Provide default redacted params plus any future credential query names through
@@ -257,6 +272,7 @@ annotations. Note: OpenCode logs at error level for `status >= 400`; it does not
 **Category:** Monorepo package boundaries. **Priority: P2.**
 
 **What OpenCode does**
+
 - Documents dependency direction in `AGENTS.md:4`: Schema to Core/Protocol to Server; client
   runtime may depend on Schema/Protocol but never Core or Server; `sdk` composes all.
 - Repeats the package boundary in `packages/schema/AGENTS.md:5-10`.
@@ -265,6 +281,7 @@ annotations. Note: OpenCode logs at error level for `status >= 400`; it does not
   scans sources for forbidden package imports and checks intentional entrypoints.
 
 **What our branch does**
+
 - Manifests currently reflect a clean direction: `packages/contracts/package.json:12-14` only
   depends on `effect`; `packages/client-runtime/package.json:13-16` depends on
   `@opencode-bazook/contracts` and `effect`; `apps/server/package.json:33-43` has runtime
@@ -280,6 +297,7 @@ annotations. Note: OpenCode logs at error level for `status >= 400`; it does not
 test; a simple Node/Vitest static import and dependency-direction check fits our pnpm workspace.
 
 **Recommended change**
+
 - Add a boundary test under `packages/contracts/test/` or root test that scans `src` imports:
   - `packages/contracts/src` imports only `effect` and local files.
   - `packages/client-runtime/src` imports only `effect`, `@opencode-bazook/contracts`, and local
@@ -295,6 +313,7 @@ test; a simple Node/Vitest static import and dependency-direction check fits our
 **Category:** Packaging/publishing conventions. **Priority: P2.**
 
 **What OpenCode does**
+
 - Builds declarations with `tsc -p tsconfig.build.json` before bundling:
   `packages/server/script/build.ts:10-11`; `packages/server/tsconfig.build.json:7-12` sets
   `declaration`/`emitDeclarationOnly`/`outDir`.
@@ -304,6 +323,7 @@ test; a simple Node/Vitest static import and dependency-direction check fits our
   `files: ["dist"]`, `publishConfig.access: public`, and an exports map.
 
 **What our branch does**
+
 - `apps/server/package.json:18-20` exports `".": "./dist/index.mjs"` with no `types` condition.
 - `apps/server/tsconfig.json` has `noEmit: true` (line 11), and `apps/server/vite.build.config.ts:17-38`
   only emits JS bundles; no declarations are produced or packed. `dist/index.mjs` exposes
@@ -318,6 +338,7 @@ surface. If the package is CLI-only, remove the export; otherwise follow OpenCod
 emit plus `types` condition.
 
 **Recommended change**
+
 - Decide whether `dist/index.mjs` is a supported programmatic entrypoint. If not, remove the
   `exports` field (bin-only package).
 - If it is supported, add a declaration-only build (a tsconfig build config with `declaration`,
@@ -330,6 +351,7 @@ emit plus `types` condition.
 **Category:** CLI UX / argument parsing. **Priority: P2.**
 
 **What OpenCode does**
+
 - Defines flags and descriptions through Effect CLI `Flag`/`Argument` in
   `packages/cli/src/commands/commands.ts:8-27,73-93` and a small `Spec.make` wrapper in
   `packages/cli/src/framework/spec.ts:27-62`.
@@ -341,6 +363,7 @@ emit plus `types` condition.
   Effect CLI at `packages/cli/test/serve-port.test.ts:7-36`.
 
 **What our branch does**
+
 - `apps/server/src/cli.ts:41-59` hand-parses only `--yes` and `--open`; `cliUsage` is embedded at
   `:32-35`. There is no `--help` or `--version` handling in `cli.ts` or
   `apps/server/src/main.ts:1-7`.
@@ -356,6 +379,7 @@ installed package), matching the repo's Effect house style. For two flags, a min
 published CLI should not reject `--help`.
 
 **Recommended change**
+
 - Either migrate argument parsing to Effect CLI `Command`/`Flag` (modeled on
   `packages/cli/src/commands/commands.ts:8-27`), or add explicit `--help` and `--version` flags
   that print usage/version to stdout and exit 0, while preserving strict exit 2 for unknown args.
@@ -369,6 +393,7 @@ published CLI should not reject `--help`.
 **Category:** Frontend security headers / production serving. **Priority: P2 (P1 before any public web deploy).**
 
 **What OpenCode does**
+
 - Serves the web shell through `packages/cli/src/services/web-ui.ts`: every UI response gets
   `content-type`, `cache-control`, ETag, `content-security-policy`, `x-content-type-options: nosniff`
   at `:66-77`; CSP is built in `:176-189` (including hashing an allowed inline script).
@@ -378,6 +403,7 @@ published CLI should not reject `--help`.
   `packages/server/src/content-headers.ts:5-22`.
 
 **What our branch does**
+
 - `apps/web/src/lib/security-headers.ts:26-55` defines the production/dev CSP and headers with a
   strict loopback-only `connect-src` and frame/object/base/form restrictions — good directives and a
   single source of truth.
@@ -395,6 +421,7 @@ responses. Our production host is not chosen yet, but until a real served respon
 headers, the ADR's CSP requirement is documentation only.
 
 **Recommended change**
+
 - Keep `createSecurityHeaders` as the source of truth, but wire it into the actual production
   hosting path when chosen (Caddy/CloudFront/static host configuration checked into infra) or add a
   build/deploy verification step that rejects a preview/deploy without these headers.
@@ -409,6 +436,7 @@ headers, the ADR's CSP requirement is documentation only.
 **Category:** Shared Effect Schema contracts / public API. **Priority: P3.**
 
 **What OpenCode does**
+
 - Public `Schema.Struct` contracts use same-name interfaces plus schema values, no schema/type
   aliases: `packages/schema/AGENTS.md:58-68` and example `packages/schema/src/connection.ts:11-16,18-34`.
 - Reusable exported public schemas get stable domain-qualified identifiers via
@@ -418,6 +446,7 @@ headers, the ADR's CSP requirement is documentation only.
   `packages/client/test/contract-identity.test.ts:13-39`.
 
 **What our branch does**
+
 - `packages/contracts/src/connectorHttp.ts:5-12` defines `Health` and `ConnectorDescriptor` as
   anonymous structs with no annotations; types are consumed via `typeof ...Type`.
 - `packages/client-runtime/src/connector/http.ts:33-34` introduces aliases
@@ -432,6 +461,7 @@ headers, the ADR's CSP requirement is documentation only.
 and make future OpenAPI/docs/codegen consistent with the reference.
 
 **Recommended change**
+
 - In `packages/contracts/src/connectorHttp.ts`, export same-name interfaces/types with the schema
   constants and annotate identifiers such as `Connector.Health` and `Connector.Descriptor`.
 - Remove `ConnectorDescriptorType`/`ConnectorHealthType` and the web alias; import canonical
@@ -444,6 +474,7 @@ and make future OpenAPI/docs/codegen consistent with the reference.
 **Category:** Config/env validation. **Priority: P3.**
 
 **What OpenCode does**
+
 - Centralizes every CLI environment read in one module, typed and redacted where secret:
   `packages/cli/src/env.ts:3-22` (comment `:3-5`, `Config.Redacted` at `:10-13`, child-session
   stripping at `:15-22`), tested in `packages/cli/test/env.test.ts:4-24`.
@@ -452,6 +483,7 @@ and make future OpenAPI/docs/codegen consistent with the reference.
   `packages/cli/src/services/service-config.ts:16-49`.
 
 **What our branch does**
+
 - `apps/server/src/config.ts:35-90` validates `PORT` and `CONNECTOR_WEB_ORIGIN` at the boundary with
   clear tests (`apps/server/test/port.test.ts:31-114`, `apps/server/test/config.test.ts:31-155`);
   that part is aligned.
@@ -468,6 +500,7 @@ filtering between CLI validation and server runtime is an easy future bug. OpenC
 module is a good fit.
 
 **Recommended change**
+
 - Export one provider/layer factory from `config.ts` (for example `configProviderFromEnv(env)` and
   `connectorConfigLayer(env)`), and use it in both `cli.ts` and `server.ts`; remove
   `RuntimeConfigProvider` duplication.
@@ -480,6 +513,7 @@ module is a good fit.
 **Category:** Effect Schema boundary parsing / house style. **Priority: P3.**
 
 **What OpenCode does**
+
 - Style guide prefers Effect schema JSON helpers over manual `JSON.parse`:
   `AGENTS.md:158` ("Prefer Effect schema helpers such as `Schema.UnknownFromJsonString` and
   `Schema.decodeUnknownOption` over manual `JSON.parse`...").
@@ -490,6 +524,7 @@ module is a good fit.
   `packages/desktop/apps/web/boot.js:157-180`.
 
 **What our branch does**
+
 - `packages/client-runtime/src/connector/storage.ts:60-78` manually `JSON.parse`s inside try/catch,
   then calls `Schema.decodeUnknownOption(StoredConnection)`. Storage read/write catches at `:90-143`
   are appropriate and match the reference's guarded browser storage.
@@ -500,6 +535,7 @@ module is a good fit.
 without changing browser storage error handling.
 
 **Recommended change**
+
 - Define a JSON schema/codec (for example `Schema.fromJsonString(StoredConnection)` or
   `Schema.UnknownFromJsonString(StoredConnection)`) and decode with
   `Schema.decodeUnknownOption`; drop the try/catch around `JSON.parse` while keeping storage
@@ -512,6 +548,7 @@ without changing browser storage error handling.
 **Category:** Build metadata / packaging verification. **Priority: P3.**
 
 **What OpenCode does**
+
 - Version is injected at build time with a local fallback rather than hand-copied in runtime code:
   `packages/cli/src/version.ts:3-8`; server reports supplied app version, e.g.
   `packages/server/src/process.ts:146` and `packages/server/src/routes.ts:235`.
@@ -524,6 +561,7 @@ without changing browser storage error handling.
   smoke scripts after building (`.github/workflows/check-test.yml:256-264,285-294`).
 
 **What our branch does**
+
 - `apps/server/src/server.ts:28` hardcodes `ConnectorVersion = "0.1.0"`; package.json also has
   `"version": "0.1.0"` at `apps/server/package.json:3`, and tests assert the literal version
   (`apps/server/test/auth.test.ts:71-74`, `apps/server/test/security.test.ts:180-183`). Version
@@ -544,6 +582,7 @@ as part of build/CI. Our smoke check is valuable; it just needs single-source in
 wiring.
 
 **Recommended change**
+
 - Inject `ConnectorVersion` from `apps/server/package.json` via Vite `define` (or read JSON at
   build/test time) and use the same value in contracts/tests.
 - Derive the Vite external list from `package.json` `dependencies` keys (plus builtins) so runtime
@@ -558,10 +597,12 @@ wiring.
 **Category:** Documentation accuracy / architecture docs. **Priority: P3.**
 
 **What OpenCode does**
+
 - Records dependency direction in root `AGENTS.md:4` and package-specific docs such as
   `packages/schema/AGENTS.md:5-10` (schema values vs runtime, client/server boundaries).
 
 **What our branch does**
+
 - Adds `packages/contracts` and `packages/client-runtime` (`packages/contracts/package.json:1-14`,
   `packages/client-runtime/package.json:1-21`), but `README.md:33-36` still says
   `packages/* reserved for future shared packages`, and `docs/architecture.md:13-16` similarly says
@@ -577,6 +618,7 @@ wiring.
 now stale relative to the branch.
 
 **Recommended change**
+
 - Update `README.md` repository layout and `docs/architecture.md` repository layout to list
   `packages/contracts` (shared Effect Schema/HttpApi contracts, private) and
   `packages/client-runtime` (browser-safe Effect client runtime, private), and state the dependency
@@ -588,6 +630,7 @@ now stale relative to the branch.
 **Category:** HTTP security defense-in-depth. **Priority: P3 (revisit when adding mutating/proxy endpoints).**
 
 **What OpenCode does**
+
 - Rejects cross-site/same-site browser API requests based on `Sec-Fetch-Site`/`Sec-Fetch-Mode` and
   origin allowlist in `packages/server/src/request-site.ts:15-45`, with path normalization tests at
   `packages/server/test/request-site.test.ts:83-100`.
@@ -596,6 +639,7 @@ now stale relative to the branch.
   `packages/server/test/process.test.ts:336-369`.
 
 **What our branch does**
+
 - `apps/server/src/http/security.ts:60-112` enforces exact loopback Host, exact Origin allowlist,
   CORS without credentials, and PNA headers only for allowed origins. There is no `Sec-Fetch-Site`
   check and no raw-target guard.
@@ -611,6 +655,7 @@ credentials or mutations. Our bearer-only API makes it non-urgent; adding it now
 without a concrete current failure mode, which the reference's own style guide warns against.
 
 **Recommended change**
+
 - When adding POST/DELETE/proxy endpoints or any browser-session credential, add a
   `request-site`-style gate for those routes and raw-socket tests for Host/path smuggling
   (modeled on `packages/server/test/process.test.ts:336-369`).
@@ -631,8 +676,7 @@ without a concrete current failure mode, which the reference's own style guide w
 - **Origin/CORS/PNA/Host strictness.** OpenCode's `packages/server/src/cors.ts:11-33` permits any
   localhost port, same-host origins, `*.opencode.ai`, renderer/Tauri origins, and has no PNA or
   Host allowlist. Our explicit allowlist, loopback Host check, credentials omitted, and PNA-only-for-
-  allowed-origin behavior in `apps/server/src/http/security.ts:20-112` are stricter and match ADR
-  0003. Do not relax ours toward the reference.
+  allowed-origin behavior in `apps/server/src/http/security.ts:20-112` are stricter and match ADR 0003. Do not relax ours toward the reference.
 - **Fragment stripping and storage failure fallback.** Our browser strips the fragment before any
   network call (`packages/client-runtime/src/connector/connection.ts:200-224`) and falls back to
   memory when storage is blocked (`storage.ts:90-143`), matching OpenCode browser boot behavior

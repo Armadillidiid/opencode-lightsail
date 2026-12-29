@@ -9,9 +9,16 @@ import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
 } from "../src/http/security.ts";
+import { AwsIdentity } from "../src/aws/identity.ts";
 import { ApiLive } from "../src/server.ts";
 
 const TestToken = "request-logging-test-token";
+const TestIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
 const HostedWebOrigin = "https://app.example.test";
 const Port = DefaultPort;
 const BaseUrl = `http://127.0.0.1:${Port}`;
@@ -54,6 +61,7 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     UrlRedactionLive,
     loggerLayer,
   ).pipe(
+    HttpRouter.provideRequest(AwsIdentity.layerOf(TestIdentity)),
     Layer.provide(ConnectorToken.layerOf(TestToken)),
     Layer.provide(HttpServer.layerServices),
   );

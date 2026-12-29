@@ -103,6 +103,18 @@ export const ConnectorPortStringSchema = Schema.String.check(
   }),
 );
 
+/** Parse a token string against the shared connector token rule. */
+export const parseConnectorTokenString = (
+  value: string,
+): Option.Option<string> =>
+  Schema.decodeUnknownOption(ConnectorTokenSchema)(value);
+
+/** Parse a canonical decimal port string from 1 to 65535. */
+export const parseConnectorPortString = (
+  value: string,
+): Option.Option<number> =>
+  Schema.decodeUnknownOption(ConnectorPortStringSchema)(value);
+
 export const ConnectorCredentialsSchema = Schema.Struct({
   token: Schema.RedactedFromValue(ConnectorTokenSchema),
   port: ConnectorPortSchema,
@@ -221,16 +233,12 @@ export const decodeConnectorFragment = (
     return Result.fail(malformedFragment());
   }
 
-  const token = Option.getOrUndefined(
-    Schema.decodeUnknownOption(ConnectorTokenSchema)(tokenValue),
-  );
+  const token = Option.getOrUndefined(parseConnectorTokenString(tokenValue));
   if (token === undefined) {
     return Result.fail(invalidTokenFragment());
   }
 
-  const port = Option.getOrUndefined(
-    Schema.decodeUnknownOption(ConnectorPortStringSchema)(portValue),
-  );
+  const port = Option.getOrUndefined(parseConnectorPortString(portValue));
   if (port === undefined) {
     return Result.fail(invalidPortFragment());
   }

@@ -1,9 +1,13 @@
 import type { Readable, Writable } from "node:stream";
-import { encodeConnectorFragment } from "@opencode-bazook/contracts";
+import {
+  encodeConnectorFragment,
+  parseConnectorPortString,
+} from "@opencode-bazook/contracts";
 import {
   Cause,
   Effect,
   Layer,
+  Option,
   type PlatformError,
   Redacted,
   Result,
@@ -66,14 +70,8 @@ const invalidPort = (value: string): ParsedCliArgs => ({
 });
 
 const parsePortValue = (value: string): ParsedCliArgs | number => {
-  if (!/^[0-9]+$/.test(value)) {
-    return invalidPort(value);
-  }
-  const port = Number(value);
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-    return invalidPort(value);
-  }
-  return port;
+  const port = Option.getOrUndefined(parseConnectorPortString(value));
+  return port === undefined ? invalidPort(value) : port;
 };
 
 /**

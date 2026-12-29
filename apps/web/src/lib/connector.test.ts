@@ -730,7 +730,7 @@ describe("web connector manual authentication", () => {
           (next) => next.status === "connected",
           () => {
             registry.set(atoms.authenticateAtom, {
-              token: tokenB,
+              token: Redacted.make(tokenB),
               port: 2222,
             });
           },
@@ -741,7 +741,6 @@ describe("web connector manual authentication", () => {
           port: 2222,
           descriptor,
         });
-        expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
         expect(requests).toHaveLength(1);
         expect(requests[0]?.url).toContain("http://127.0.0.1:2222/connector");
         expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
@@ -761,119 +760,6 @@ describe("web connector manual authentication", () => {
       },
     ));
 
-  it("rejects invalid token and port formats without requesting or storing", () =>
-    withHarness(
-      {},
-      async ({ atoms, registry, storage, requests, storedCredentials }) => {
-        registry.mount(atoms.authenticateAtom);
-
-        const tokenError = await waitForAtomValue(
-          registry,
-          atoms.authErrorAtom,
-          (value) => value?.reason === "invalid-token-format",
-          () => {
-            registry.set(atoms.authenticateAtom, {
-              token: "bad token value",
-              port: 48456,
-            });
-          },
-          "invalid token error",
-        );
-        expect(tokenError).toEqual({
-          field: "token",
-          reason: "invalid-token-format",
-          message: "Connector token format is invalid",
-        });
-        expect(JSON.stringify(tokenError)).not.toContain("bad token value");
-
-        const portError = await waitForAtomValue(
-          registry,
-          atoms.authErrorAtom,
-          (value) => value?.reason === "invalid-port",
-          () => {
-            registry.set(atoms.authenticateAtom, {
-              token: tokenB,
-              port: 70000,
-            });
-          },
-          "invalid port error",
-        );
-        expect(portError).toEqual({
-          field: "port",
-          reason: "invalid-port",
-          message: "Connector port must be between 1 and 65535",
-        });
-        expect(JSON.stringify(portError)).not.toContain(tokenB);
-        expect(requests).toHaveLength(0);
-        expect(storedCredentials()).toBeUndefined();
-        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
-        expect(
-          storage.calls.filter(
-            (call) => call.startsWith("set:") || call.startsWith("remove:"),
-          ),
-        ).toEqual([]);
-      },
-    ));
-
-  it("replaces and clears validation errors on new attempts and reset", () =>
-    withHarness({}, async ({ atoms, registry, requests }) => {
-      registry.mount(atoms.authenticateAtom);
-      registry.mount(atoms.clearAuthErrorAtom);
-
-      await waitForAtomValue(
-        registry,
-        atoms.authErrorAtom,
-        (value) => value?.reason === "invalid-token-format",
-        () => {
-          registry.set(atoms.authenticateAtom, {
-            token: "bad token",
-            port: 48456,
-          });
-        },
-        "invalid token error",
-      );
-
-      const cleared = await waitForAtomValue(
-        registry,
-        atoms.authErrorAtom,
-        (value) => value === undefined,
-        () => {
-          registry.set(atoms.clearAuthErrorAtom, undefined);
-        },
-        "cleared auth error",
-      );
-      expect(cleared).toBeUndefined();
-
-      await waitForAtomValue(
-        registry,
-        atoms.authErrorAtom,
-        (value) => value?.reason === "invalid-port",
-        () => {
-          registry.set(atoms.authenticateAtom, {
-            token: tokenB,
-            port: 0,
-          });
-        },
-        "invalid port error",
-      );
-
-      const connected = await waitForState(
-        registry,
-        atoms.stateAtom,
-        (next) => next.status === "connected",
-        () => {
-          registry.set(atoms.authenticateAtom, {
-            token: tokenB,
-            port: 48456,
-          });
-        },
-      );
-      expect(connected.status).toBe("connected");
-      expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
-    }));
-
   it("clears stored credentials when a manual attempt is rejected with 401", () =>
     withHarness(
       {
@@ -888,14 +774,13 @@ describe("web connector manual authentication", () => {
           (next) => next.status === "invalid-token",
           () => {
             registry.set(atoms.authenticateAtom, {
-              token: tokenB,
+              token: Redacted.make(tokenB),
               port: 2222,
             });
           },
         );
 
         expect(state).toEqual({ status: "invalid-token", port: 2222 });
-        expect(registry.get(atoms.authErrorAtom)).toBeUndefined();
         expect(requests).toHaveLength(1);
         expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
         expect(requests[0]?.storedDuringRequest).toBe(
@@ -937,7 +822,7 @@ describe("web connector manual authentication", () => {
           (next) => next.status === "connection-lost",
           () => {
             registry.set(atoms.authenticateAtom, {
-              token: tokenB,
+              token: Redacted.make(tokenB),
               port: 2222,
             });
           },

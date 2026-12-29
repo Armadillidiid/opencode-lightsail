@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ConnectorOrigin } from "@opencode-bazook/client-runtime";
 import { cn } from "cn";
+import { Redacted } from "effect";
 import {
   Card,
   CardContent,
@@ -53,6 +54,7 @@ import {
   isPackageManagerId,
   packageManagerOptions,
   parseConnectorPortInput,
+  parseConnectorTokenInput,
   type PackageManagerId,
 } from "./commands.ts";
 import {
@@ -208,6 +210,7 @@ export function ConnectorConnectPage() {
   const [portInput, setPortInput] = useState(String(defaultConnectorPort));
   const [localPortError, setLocalPortError] = useState<string | undefined>();
   const [tokenInput, setTokenInput] = useState("");
+  const [localTokenError, setLocalTokenError] = useState<string | undefined>();
   const [showToken, setShowToken] = useState(false);
   const [syncedActivePort, setSyncedActivePort] = useState<
     number | undefined
@@ -224,7 +227,7 @@ export function ConnectorConnectPage() {
   );
   const healthPort = parsedPort.ok ? parsedPort.port : undefined;
   const connector = useConnector({ healthPort });
-  const { state, authError } = connector;
+  const { state } = connector;
 
   const presentation = presentConnectorStatus(state);
   const command = buildConnectorCommand(
@@ -259,11 +262,8 @@ export function ConnectorConnectPage() {
   );
 
   const busy = state.status === "initializing" || state.status === "connecting";
-  const tokenError =
-    authError?.field === "token" ? authError.message : undefined;
-  const portError =
-    localPortError ??
-    (authError?.field === "port" ? authError.message : undefined);
+  const tokenError = localTokenError;
+  const portError = localPortError;
 
   const handleCopy = async () => {
     const outcome = await copyTextToClipboard(command);
@@ -278,35 +278,39 @@ export function ConnectorConnectPage() {
 
   const handleTokenChange = (value: string) => {
     setTokenInput(value);
-    if (authError?.field === "token") {
-      connector.clearAuthError();
-    }
+    setLocalTokenError(undefined);
   };
 
   const handlePortChange = (value: string) => {
     setPortInput(value);
     setLocalPortError(undefined);
-    if (authError?.field === "port") {
-      connector.clearAuthError();
-    }
   };
 
   const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const parsed = parseConnectorPortInput(portInput);
-    if (!parsed.ok) {
-      setLocalPortError(parsed.message);
+    const parsedPort = parseConnectorPortInput(portInput);
+    if (!parsedPort.ok) {
+      setLocalPortError(parsedPort.message);
       return;
     }
     setLocalPortError(undefined);
-    connector.authenticate(tokenInput.trim(), parsed.port);
+    const parsedToken = parseConnectorTokenInput(tokenInput);
+    if (!parsedToken.ok) {
+      setLocalTokenError(parsedToken.message);
+      return;
+    }
+    setLocalTokenError(undefined);
+    connector.authenticate({
+      token: Redacted.make(parsedToken.token),
+      port: parsedPort.port,
+    });
   };
 
   const handleDisconnect = () => {
     setTokenInput("");
     setShowToken(false);
+    setLocalTokenError(undefined);
     setLocalPortError(undefined);
-    connector.clearAuthError();
     connector.disconnect();
   };
 

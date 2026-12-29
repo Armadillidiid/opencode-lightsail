@@ -14,6 +14,8 @@ export {
   encodeConnectorFragment,
   isValidConnectorPort,
   isValidConnectorToken,
+  parseConnectorPortString,
+  parseConnectorTokenString,
   type ConnectorCredentials,
   type ConnectorFragmentErrorReason,
 } from "@opencode-bazook/contracts";

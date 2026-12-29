@@ -14,18 +14,6 @@ export interface ConnectorConnectedSnapshot {
   readonly port: number;
 }
 
-export type ConnectorAuthValidationError =
-  | {
-      readonly field: "token";
-      readonly reason: "invalid-token-format";
-      readonly message: string;
-    }
-  | {
-      readonly field: "port";
-      readonly reason: "invalid-port";
-      readonly message: string;
-    };
-
 export type ConnectorHealthState =
   | { readonly status: "idle" }
   | { readonly status: "checking"; readonly port: number }

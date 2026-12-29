@@ -1,7 +1,9 @@
 import {
   DefaultConnectorPort,
-  isValidConnectorPort,
+  parseConnectorPortString,
+  parseConnectorTokenString,
 } from "@opencode-bazook/client-runtime";
+import { Option } from "effect";
 
 export type PackageManagerId = "npm" | "pnpm" | "yarn" | "bun" | "nub" | "vp";
 
@@ -48,25 +50,29 @@ export type PortInputResult =
   | { readonly ok: true; readonly port: number }
   | { readonly ok: false; readonly message: string };
 
-const PortInputPattern = /^[1-9][0-9]{0,4}$/;
-
 export const parseConnectorPortInput = (value: string): PortInputResult => {
   const trimmed = value.trim();
   if (trimmed.length === 0) {
     return { ok: false, message: "Enter a port between 1 and 65535." };
   }
-  if (!PortInputPattern.test(trimmed)) {
-    return {
-      ok: false,
-      message: "Port must be a whole number between 1 and 65535.",
-    };
-  }
-  const port = Number(trimmed);
-  if (!isValidConnectorPort(port)) {
+  const port = Option.getOrUndefined(parseConnectorPortString(trimmed));
+  if (port === undefined) {
     return {
       ok: false,
       message: "Port must be a whole number between 1 and 65535.",
     };
   }
   return { ok: true, port };
+};
+
+export type TokenInputResult =
+  | { readonly ok: true; readonly token: string }
+  | { readonly ok: false; readonly message: string };
+
+export const parseConnectorTokenInput = (value: string): TokenInputResult => {
+  const token = Option.getOrUndefined(parseConnectorTokenString(value.trim()));
+  if (token === undefined) {
+    return { ok: false, message: "Connector token format is invalid" };
+  }
+  return { ok: true, token };
 };

@@ -186,6 +186,76 @@ const statusPresentations = {
   },
 } satisfies StatusPresentationTable;
 
+export type StatusTone = "ok" | "busy" | "error" | "neutral";
+
+export type StatusGlyphKind =
+  | "spinner"
+  | "connected"
+  | "offline"
+  | "token"
+  | "forbidden"
+  | "alert"
+  | "unplugged"
+  | "terminal";
+
+export const connectorStatusTone = (state: ConnectorState): StatusTone => {
+  switch (state.status) {
+    case "connected":
+      return "ok";
+    case "initializing":
+    case "connecting":
+      return "busy";
+    case "unreachable":
+    case "invalid-token":
+    case "forbidden":
+    case "protocol-error":
+    case "connection-lost":
+      return "error";
+    case "disconnected":
+      return state.notice === undefined ? "neutral" : "error";
+    default: {
+      const unreachable: never = state;
+      return unreachable;
+    }
+  }
+};
+
+export const connectorStatusGlyph = (
+  state: ConnectorState,
+): StatusGlyphKind => {
+  switch (state.status) {
+    case "initializing":
+    case "connecting":
+      return "spinner";
+    case "connected":
+      return "connected";
+    case "unreachable":
+      return "offline";
+    case "invalid-token":
+      return "token";
+    case "forbidden":
+      return "forbidden";
+    case "protocol-error":
+      return "alert";
+    case "connection-lost":
+      return "unplugged";
+    case "disconnected":
+      return state.notice === undefined ? "terminal" : "alert";
+    default: {
+      const unreachable: never = state;
+      return unreachable;
+    }
+  }
+};
+
+export const retryIntervalLabel = (intervalMs: number): string => {
+  const seconds = intervalMs / 1000;
+  if (Number.isInteger(seconds)) {
+    return `retrying every ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+  }
+  return `retrying every ${intervalMs} ms`;
+};
+
 export const presentConnectorStatus = (
   state: ConnectorState,
 ): StatusPresentation => {

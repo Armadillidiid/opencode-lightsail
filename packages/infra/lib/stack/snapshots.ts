@@ -1,9 +1,9 @@
-import { Tags } from "aws-cdk-lib";
 import { CfnLifecyclePolicy } from "aws-cdk-lib/aws-dlm";
 import { PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
 import type { ResolvedConfig } from "../config/types.ts";
-import { SNAPSHOT_CRON_EXPRESSION, stackTags } from "./constants.ts";
+import { SNAPSHOT_CRON_EXPRESSION } from "./constants.ts";
+import { canonicalCfnTags } from "./tags.ts";
 
 const DLM_ACTIONS = [
   "ec2:CreateSnapshot",
@@ -18,10 +18,10 @@ const DLM_ACTIONS = [
 
 /**
  * Creates a DLM EBS snapshot lifecycle policy targeting volumes tagged
- * project=opencode-bazook, managed-by=cdk, and
- * deployment=<deploymentId>. Snapshots run daily at 03:00 UTC and are retained
- * for backupRetentionDays days. DLM service role gets only the EC2 actions
- * required to create, tag, describe, and delete snapshots. DLM stops managing
+ * project=opencode-bazook, managed-by=cdk, deployment=<deploymentId>, and
+ * <project>-version=<BAZOOK_VERSION>. Snapshots run daily at 03:00 UTC and are
+ * retained for backupRetentionDays days. DLM service role gets only the EC2
+ * actions required to create, tag, describe, and delete snapshots. DLM stops managing
  * snapshots when the stack is destroyed; existing snapshots remain until
  * manually deleted or another retention policy handles them.
  */
@@ -39,10 +39,6 @@ export const createSnapshotPolicy = (
       resources: ["*"],
     }),
   );
-  for (const tag of stackTags(config.deploymentId)) {
-    Tags.of(role).add(tag.key, tag.value);
-  }
-
   const policy = new CfnLifecyclePolicy(scope, "SnapshotPolicy", {
     description: `${config.instanceName} daily EBS snapshots`,
     executionRoleArn: role.roleArn,
@@ -51,7 +47,7 @@ export const createSnapshotPolicy = (
       policyType: "EBS_SNAPSHOT_MANAGEMENT",
       resourceLocations: ["CLOUD"],
       resourceTypes: ["VOLUME"],
-      targetTags: stackTags(config.deploymentId),
+      targetTags: canonicalCfnTags(config.deploymentId),
       schedules: [
         {
           name: "Daily",
@@ -67,7 +63,7 @@ export const createSnapshotPolicy = (
         },
       ],
     },
-    tags: stackTags(config.deploymentId),
+    tags: canonicalCfnTags(config.deploymentId),
   });
   return policy;
 };

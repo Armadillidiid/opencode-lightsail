@@ -15,6 +15,17 @@ const TailscaleAuthKeyParameterNamePattern =
   /^(?=.{1,1011}$)\/?(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)*)$/;
 export const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 
+/** Shared deployment field schemas reused by the web form and API contract. */
+export const HostnameSchema = Schema.String.check(
+  Schema.isPattern(HostnamePattern),
+);
+export const HostedZoneIdSchema = Schema.String.check(
+  Schema.isPattern(HostedZoneIdPattern),
+);
+export const RegionSchema = Schema.String.check(
+  Schema.isPattern(RegionPattern),
+);
+
 export const DeploymentStackId = "OpenCodeBazook" as const;
 
 const DigitStringPattern = /^[0-9]+$/;
@@ -49,9 +60,7 @@ const TailscaleHttpsPortSchema = Schema.Union([
 );
 
 export const DeploymentRequest = Schema.Struct({
-  hostname: Schema.optional(
-    Schema.String.check(Schema.isPattern(HostnamePattern)),
-  ),
+  hostname: Schema.optional(HostnameSchema),
   instanceName: Schema.optional(
     Schema.String.check(Schema.isPattern(InstanceNamePattern)),
   ),
@@ -70,13 +79,9 @@ export const DeploymentRequest = Schema.Struct({
       "Deprecated: ignored by the Deployment form; removal and always-latest OpenCode bootstrap behavior are future work.",
   }),
   dnsMode: Schema.optional(Schema.Literals(["manual", "route53"])),
-  hostedZoneId: Schema.optional(
-    Schema.String.check(Schema.isPattern(HostedZoneIdPattern)),
-  ),
+  hostedZoneId: Schema.optional(HostedZoneIdSchema),
   tlsMode: Schema.optional(Schema.Literals(["auto", "http"])),
-  recordName: Schema.optional(
-    Schema.String.check(Schema.isPattern(HostnamePattern)),
-  ),
+  recordName: Schema.optional(HostnameSchema),
   /**
    * Deprecated: ignored by the Deployment form; the bucket name is derived by
    * default. Removal is future work.
@@ -109,7 +114,7 @@ export const DeploymentRequest = Schema.Struct({
   subnetId: Schema.optional(
     Schema.String.check(Schema.isPattern(SubnetIdPattern)),
   ),
-  region: Schema.optional(Schema.String.check(Schema.isPattern(RegionPattern))),
+  region: Schema.optional(RegionSchema),
   stackId: Schema.Literal(DeploymentStackId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(DeploymentStackId)),
   ),

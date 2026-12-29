@@ -1,8 +1,19 @@
-import { MAX_BACKUP_RETENTION_DAYS } from "./constants.ts";
+import {
+  MAX_BACKUP_RETENTION_DAYS,
+  TAILSCALE_HTTPS_PORTS,
+} from "./constants.ts";
 
 export interface IssueLike {
   readonly input?: unknown;
 }
+
+const formatChoices = (values: readonly (string | number)[]): string => {
+  const choices = values.map(String);
+  if (choices.length <= 1) {
+    return choices[0] ?? "";
+  }
+  return `${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}`;
+};
 
 export const stringError = (key: string): string =>
   `Context "${key}" must be a string`;
@@ -26,7 +37,7 @@ export const backupRetentionError = (issue: IssueLike): string =>
   }`;
 
 export const tailscaleHttpsPortError = (issue: IssueLike): string =>
-  `Context "tailscaleHttpsPort" must be 443, 8443, or 10000, got ${
+  `Context "tailscaleHttpsPort" must be ${formatChoices(TAILSCALE_HTTPS_PORTS)}, got ${
     typeof issue.input === "string"
       ? JSON.stringify(issue.input)
       : String(issue.input)

@@ -22,7 +22,16 @@ import {
   invalidValue,
   stringError,
   tailscaleHttpsPortError,
+  type IssueLike,
 } from "./errors.ts";
+
+const digitStringSchema = z
+  .string()
+  .regex(/^[0-9]+$/)
+  .transform(Number);
+
+const integerInputSchema = (error: (issue: IssueLike) => string) =>
+  z.union([z.int(), digitStringSchema], { error });
 
 const hostnameSchema = z
   .string({ error: stringError("hostname") })
@@ -138,19 +147,7 @@ const bucketNameSchema = z
  * Deprecated: ignored by the Deployment form; the 30-day default applies.
  * Removal is future work.
  */
-const backupRetentionDaysSchema = z
-  .union(
-    [
-      z.int(),
-      z
-        .string()
-        .regex(/^[0-9]+$/)
-        .transform(Number),
-    ],
-    {
-      error: backupRetentionError,
-    },
-  )
+const backupRetentionDaysSchema = integerInputSchema(backupRetentionError)
   .pipe(
     z
       .int({ error: backupRetentionError })
@@ -191,19 +188,7 @@ const tailscaleHttpsPortValueSchema = z.union(
   { error: tailscaleHttpsPortError },
 );
 
-const tailscaleHttpsPortSchema = z
-  .union(
-    [
-      z.int(),
-      z
-        .string()
-        .regex(/^[0-9]+$/)
-        .transform(Number),
-    ],
-    {
-      error: tailscaleHttpsPortError,
-    },
-  )
+const tailscaleHttpsPortSchema = integerInputSchema(tailscaleHttpsPortError)
   .pipe(tailscaleHttpsPortValueSchema)
   .default(DEFAULTS.tailscaleHttpsPort);
 

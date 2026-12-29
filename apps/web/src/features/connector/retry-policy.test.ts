@@ -4,10 +4,13 @@ import type {
   ConnectorState,
 } from "#/lib/connector-state.ts";
 import {
+  ConnectorMonitorIntervalMs,
   connectorStatePort,
   healthProbePort,
+  monitorRevalidateArg,
   retryRevalidateArg,
   shouldAutoRetry,
+  shouldMonitorConnection,
   shouldProbeHealth,
   shouldResetRetryAttempts,
   visibleHealthState,
@@ -67,6 +70,45 @@ describe("retry policy", () => {
     expect(
       retryRevalidateArg({ status: "connected", port: 48456, descriptor }),
     ).toBeNull();
+  });
+});
+
+describe("connection monitoring policy", () => {
+  it("monitors only a connected session and preserves its snapshot", () => {
+    const connected: ConnectorState = {
+      status: "connected",
+      port: 48456,
+      descriptor,
+    };
+    expect(ConnectorMonitorIntervalMs).toBeGreaterThan(0);
+    expect(shouldMonitorConnection(connected)).toBe(true);
+    expect(monitorRevalidateArg(connected)).toEqual({
+      descriptor,
+      port: 48456,
+    });
+    expect(shouldMonitorConnection({ status: "initializing" })).toBe(false);
+    expect(shouldMonitorConnection({ status: "disconnected" })).toBe(false);
+    expect(
+      shouldMonitorConnection({
+        status: "connection-lost",
+        port: 48456,
+        descriptor,
+      }),
+    ).toBe(false);
+    expect(
+      monitorRevalidateArg({
+        status: "connection-lost",
+        port: 48456,
+        descriptor,
+      }),
+    ).toBeUndefined();
+    expect(
+      monitorRevalidateArg({
+        status: "unreachable",
+        port: 48456,
+        reason: "unreachable",
+      }),
+    ).toBeUndefined();
   });
 });
 

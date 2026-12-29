@@ -9,9 +9,24 @@ import {
 
 export const ConnectorRetryIntervalMs = 2000;
 export const ConnectorHealthIntervalMs = 2000;
+export const ConnectorMonitorIntervalMs = 5000;
 
 export const shouldAutoRetry = (state: ConnectorState): boolean =>
   isConnectorRetryable(state);
+
+export const shouldMonitorConnection = (state: ConnectorState): boolean =>
+  state.status === "connected";
+
+/**
+ * Snapshot passed to the background monitor while a Connector session is
+ * connected so a dropped connection resolves to connection-lost.
+ */
+export const monitorRevalidateArg = (
+  state: ConnectorState,
+): ConnectorConnectedSnapshot | undefined =>
+  shouldMonitorConnection(state)
+    ? connectorConnectedSnapshot(state)
+    : undefined;
 
 /**
  * Preserve the last known-good descriptor when revalidating a dropped

@@ -292,8 +292,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
   const probeHealthAtom = runtime.fn<number>()(probeConnectorHealth);
 
-  const revalidateConnector = Effect.fn("revalidateConnector")(function* (
+  const revalidateStored = Effect.fn("revalidateStored")(function* (
     previous: RevalidateConnectorArg,
+    background: boolean,
     get: Atom.FnContext,
   ) {
     const connection = yield* ConnectorConnection;
@@ -301,22 +302,54 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const stored = yield* connection.load();
     if (Option.isNone(stored)) {
       yield* httpCache.invalidate();
-      get.set(stateAtom, { status: "disconnected" });
+      if (!background || get(stateAtom).status === "connected") {
+        get.set(stateAtom, { status: "disconnected" });
+      }
       return;
     }
     const credentials = stored.value;
     const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
-    get.set(stateAtom, {
-      status: "connecting",
-      port: credentials.port,
-      ...(snapshot === undefined ? {} : { previous: snapshot }),
-    });
+    if (!background) {
+      get.set(stateAtom, {
+        status: "connecting",
+        port: credentials.port,
+        ...(snapshot === undefined ? {} : { previous: snapshot }),
+      });
+    }
     const next = yield* validateCredentials(credentials, "stored", snapshot);
+    if (background) {
+      const current = get(stateAtom);
+      if (current.status !== "connected" || current.port !== credentials.port) {
+        return;
+      }
+    }
     get.set(stateAtom, next);
+  });
+
+  const revalidateConnector = Effect.fn("revalidateConnector")(function* (
+    previous: RevalidateConnectorArg,
+    get: Atom.FnContext,
+  ) {
+    yield* revalidateStored(previous, false, get);
   });
 
   const revalidateAtom =
     runtime.fn<RevalidateConnectorArg>()(revalidateConnector);
+
+  /**
+   * Background revalidation while connected: stays in the connected state
+   * until the check resolves, then applies the result (connection-lost on a
+   * failed check) unless the session changed while the request was in flight.
+   */
+  const monitorConnector = Effect.fn("monitorConnector")(function* (
+    snapshot: ConnectorConnectedSnapshot,
+    get: Atom.FnContext,
+  ) {
+    yield* revalidateStored(snapshot, true, get);
+  });
+
+  const monitorAtom =
+    runtime.fn<ConnectorConnectedSnapshot>()(monitorConnector);
 
   const disconnectConnector = Effect.fn("disconnectConnector")(function* (
     _arg: void,
@@ -341,6 +374,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     clearAuthErrorAtom,
     probeHealthAtom,
     revalidateAtom,
+    monitorAtom,
     disconnectAtom,
   };
 };
@@ -356,4 +390,5 @@ export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
 export const clearConnectorAuthErrorAtom = defaultAtoms.clearAuthErrorAtom;
 export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;
 export const revalidateConnectorAtom = defaultAtoms.revalidateAtom;
+export const monitorConnectorAtom = defaultAtoms.monitorAtom;
 export const disconnectConnectorAtom = defaultAtoms.disconnectAtom;

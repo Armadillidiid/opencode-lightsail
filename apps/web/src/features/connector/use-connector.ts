@@ -1,5 +1,5 @@
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   authenticateConnectorAtom,
   clearConnectorAuthErrorAtom,
@@ -8,14 +8,17 @@ import {
   connectorStateAtom,
   disconnectConnectorAtom,
   initializeConnectorAtom,
+  monitorConnectorAtom,
   probeConnectorHealthAtom,
   revalidateConnectorAtom,
 } from "#/lib/connector.ts";
 import {
   ConnectorHealthIntervalMs,
+  ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
   connectorStatePort,
   healthProbePort,
+  monitorRevalidateArg,
   retryRevalidateArg,
   shouldAutoRetry,
   shouldProbeHealth,
@@ -41,6 +44,7 @@ export function useConnector(options: UseConnectorOptions = {}) {
   const healthState = useAtomValue(connectorHealthStateAtom);
   const authError = useAtomValue(connectorAuthErrorAtom);
   const revalidateConnector = useAtomSet(revalidateConnectorAtom);
+  const monitorConnector = useAtomSet(monitorConnectorAtom);
   const disconnectConnector = useAtomSet(disconnectConnectorAtom);
   const authenticateConnector = useAtomSet(authenticateConnectorAtom);
   const clearAuthError = useAtomSet(clearConnectorAuthErrorAtom);
@@ -82,6 +86,36 @@ export function useConnector(options: UseConnectorOptions = {}) {
     }, ConnectorRetryIntervalMs);
     return () => clearInterval(timer);
   }, [state, revalidateConnector]);
+
+  // While connected, quietly revalidate in the background and on focus or
+  // visibility so losing the Local connector returns to the Connect gate
+  // without requiring a manual Check connection.
+  const monitorSnapshot = useMemo(() => monitorRevalidateArg(state), [state]);
+  useEffect(() => {
+    if (monitorSnapshot === undefined) {
+      return;
+    }
+    const revalidate = () => {
+      monitorConnector(monitorSnapshot);
+    };
+    const revalidateIfVisible = () => {
+      if (document.visibilityState === "visible") {
+        revalidate();
+      }
+    };
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        revalidate();
+      }
+    }, ConnectorMonitorIntervalMs);
+    window.addEventListener("focus", revalidate);
+    document.addEventListener("visibilitychange", revalidateIfVisible);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", revalidate);
+      document.removeEventListener("visibilitychange", revalidateIfVisible);
+    };
+  }, [monitorSnapshot, monitorConnector]);
 
   // While disconnected, probe the unauthenticated health endpoint immediately
   // and on port changes, then poll until a token is supplied or state changes.

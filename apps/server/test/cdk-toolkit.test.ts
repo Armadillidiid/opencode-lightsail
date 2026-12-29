@@ -524,6 +524,10 @@ describe("CDK toolkit adapter", () => {
       Effect.gen(function* () {
         const { toolkit, state } = makeFakeToolkit();
         let built = 0;
+        const denied = new Error(
+          "User is not authorized to perform: cloudformation:DescribeStacks",
+        );
+        denied.name = "AccessDeniedException";
         const adapter = createCdkToolkitAdapter({
           baseCredentials: createFakeBaseCredentials([]),
           createToolkit: () => toolkit,
@@ -533,10 +537,6 @@ describe("CDK toolkit adapter", () => {
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
             describeStacks: async () => {
-              const denied = new Error(
-                "User is not authorized to perform: cloudformation:DescribeStacks",
-              );
-              denied.name = "AccessDeniedException";
               throw denied;
             },
             deleteStack: async () => {},
@@ -549,6 +549,7 @@ describe("CDK toolkit adapter", () => {
         assert.strictEqual(error.kind, "bootstrap");
         assert.include(error.message, "Unable to check CDK bootstrap stack");
         assert.include(error.message, "cloudformation:DescribeStacks");
+        assert.strictEqual(error.cause, denied);
         assert.deepStrictEqual(phases, ["bootstrapping"]);
         assert.strictEqual(state.bootstrapCalls.length, 0);
         assert.strictEqual(state.deployed, 0);
@@ -631,12 +632,13 @@ describe("CDK toolkit adapter", () => {
 
   it.effect("wraps synth failures with a synth kind and the last phase", () =>
     Effect.gen(function* () {
+      const failure = new Error("bad template");
       const adapter = createCdkToolkitAdapter({
         baseCredentials: createFakeBaseCredentials([]),
         createToolkit: () =>
           makeFakeToolkit({
             onSynth: async () => {
-              throw new Error("bad template");
+              throw failure;
             },
           }).toolkit,
         buildApp: fakeBuildApp(),
@@ -649,6 +651,7 @@ describe("CDK toolkit adapter", () => {
       assert.instanceOf(error, CdkToolkitError);
       assert.strictEqual(error.kind, "synth");
       assert.include(error.message, "Synthesis failed: bad template");
+      assert.strictEqual(error.cause, failure);
       assert.deepStrictEqual(phases, ["synthesizing"]);
     }),
   );

@@ -133,8 +133,6 @@ const BOOTSTRAP_CHECK_ERROR_PREFIX = "Unable to check CDK bootstrap stack: ";
 const BOOTSTRAP_ERROR_PREFIX = "CDK bootstrap failed: ";
 const SYNTH_ERROR_PREFIX = "Synthesis failed: ";
 const DEPLOY_ERROR_PREFIX = "Deployment failed: ";
-const OUTPUTS_ERROR_PREFIX =
-  "The stack may have deployed successfully, but its outputs are unavailable: ";
 
 const checkBootstrapStack = (
   cloudFormation: CloudFormationClientLike,
@@ -143,12 +141,7 @@ const checkBootstrapStack = (
     const lookup = yield* lookupStack(
       cloudFormation,
       CDK_BOOTSTRAP_STACK_NAME,
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.fail(
-          mapToolkitError("bootstrap", BOOTSTRAP_CHECK_ERROR_PREFIX)(error),
-        ),
-      ),
+      mapToolkitError("bootstrap", BOOTSTRAP_CHECK_ERROR_PREFIX),
     );
     if (lookup.kind === "missing") {
       return "missing";
@@ -289,10 +282,7 @@ export const createCdkToolkitAdapter = (
       });
 
       yield* input.onPhase("finalizing");
-      return yield* Effect.tryPromise({
-        try: () => fetchStackOutputs(cloudFormation, input.identity.stackId),
-        catch: mapToolkitError("outputs", OUTPUTS_ERROR_PREFIX, false),
-      });
+      return yield* fetchStackOutputs(cloudFormation, input.identity.stackId);
     });
 
   const disposeAssembly = (assembly: CachedCloudAssembly) =>

@@ -7,7 +7,7 @@ export class CdkToolkitError extends Schema.TaggedError<CdkToolkitError>()(
   {
     kind: DeploymentErrorKind,
     message: Schema.String,
-    cause: Schema.optional(Schema.Unknown),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 

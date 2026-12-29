@@ -86,12 +86,12 @@ No new glossary terms are needed.
 
 ### 2. AWS authentication phases: `apps/server/src/aws/auth.ts`
 
-- Split the current `resolveAwsIdentity` flow into testable phases or add lifecycle hooks so the CLI can interleave terminal UI without parsing login internals:
+- Split the AWS authentication flow into testable phases so the CLI can interleave terminal UI without parsing login internals:
   - check caller identity (returns identity or unauthenticated);
   - resolve and validate login plan/profile (missing-profile and non-interactive failures before login);
   - run login with forwarded child output;
   - re-check identity after login.
-- Preserve `resolveAwsIdentity` behavior and error messages for existing callers/tests, or compose it from the new phases.
+- Preserve the existing authentication behavior and error messages by composing the live CLI flow from the new phases.
 - Ensure an explicit missing profile still fails without attempting login or showing the "Starting CLI login" warning.
 
 ### 3. CLI orchestration: `apps/server/src/cli.ts`

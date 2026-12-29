@@ -25,15 +25,6 @@ export type AwsProfilesLoader = (
   env: NodeJS.ProcessEnv,
 ) => Effect.Effect<AwsProfiles, AwsAuthError>;
 
-export interface ResolveAwsIdentityOptions {
-  readonly profile?: string | undefined;
-  readonly interactive: boolean;
-  readonly env: NodeJS.ProcessEnv;
-  readonly runAwsCli: AwsCliRunner;
-  readonly forwardOutputTo?: Writable | undefined;
-  readonly loadAwsProfiles?: AwsProfilesLoader | undefined;
-}
-
 export interface AwsCallerIdentity {
   readonly account: string;
   readonly arn: string;
@@ -335,39 +326,4 @@ export const makeAwsIdentity = (
   account: identity.account,
   arn: identity.arn,
   defaultRegion: resolveDefaultRegion(env),
-});
-
-/**
- * Resolve and verify the active AWS identity for the Local connector lifetime.
- * Runs STS caller identity, performs an interactive login with one re-check
- * when needed, and returns the cached identity payload.
- */
-export const resolveAwsIdentity = Effect.fn("resolveAwsIdentity")(function* (
-  options: ResolveAwsIdentityOptions,
-) {
-  const profile = options.profile;
-  const checked = yield* checkAwsCallerIdentity({
-    profile,
-    runAwsCli: options.runAwsCli,
-  });
-  if (checked !== undefined) {
-    return makeAwsIdentity(profile, checked, options.env);
-  }
-
-  const plan = yield* resolveAwsLoginPlan({
-    profile,
-    interactive: options.interactive,
-    env: options.env,
-    loadAwsProfiles: options.loadAwsProfiles,
-  });
-  yield* runAwsLogin({
-    plan,
-    runAwsCli: options.runAwsCli,
-    forwardOutputTo: options.forwardOutputTo,
-  });
-  const rechecked = yield* recheckAwsCallerIdentity({
-    plan,
-    runAwsCli: options.runAwsCli,
-  });
-  return makeAwsIdentity(profile, rechecked, options.env);
 });

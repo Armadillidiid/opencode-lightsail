@@ -5,12 +5,12 @@ import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 
+import { deriveConnectorLifecycle } from "@opencode-bazook/client-runtime";
 import {
   connectorControllerAtom,
   connectorStateAtom,
   monitorConnectorAtom,
 } from "#/lib/connector.ts";
-import { deriveConnectorLifecycle } from "#/lib/connector-lifecycle.ts";
 
 import "../styles.css";
 

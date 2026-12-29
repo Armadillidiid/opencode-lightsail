@@ -1,11 +1,11 @@
-import { isValidConnectorPort } from "@opencode-bazook/client-runtime";
+import { isValidConnectorPort } from "./credentials.ts";
 import {
   connectorConnectedSnapshot,
   isConnectorRetryable,
   type ConnectorConnectedSnapshot,
   type ConnectorHealthState,
   type ConnectorState,
-} from "#/lib/connector-state.ts";
+} from "./session-state.ts";
 
 export const ConnectorRetryIntervalMs = 2000;
 export const ConnectorHealthIntervalMs = 2000;

@@ -1,18 +1,17 @@
-import { Duration, Effect } from "effect";
-import { Atom } from "effect/reactivity";
-import type { ConnectorHealthAtoms } from "#/lib/connector-health.ts";
 import {
   ConnectorHealthIntervalMs,
   ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
-  deriveConnectorLifecycle,
-} from "#/lib/connector-lifecycle.ts";
+  deriveConnectorHealthSchedule,
+  deriveConnectorMonitorSchedule,
+  deriveConnectorRetrySchedule,
+  nextConnectorRetryProgress,
+  type ConnectorRetryProgress,
+} from "@opencode-bazook/client-runtime";
+import { Duration, Effect } from "effect";
+import { Atom } from "effect/reactivity";
+import type { ConnectorHealthAtoms } from "#/lib/connector-health.ts";
 import type { ConnectorSession } from "#/lib/connector-session.ts";
-
-interface RetryProgress {
-  readonly attempts: number;
-  readonly port: number;
-}
 
 export interface ConnectorSchedulesOptions {
   readonly retryInterval?: Duration.Input;
@@ -22,7 +21,9 @@ export interface ConnectorSchedulesOptions {
 
 /**
  * Owns retry, health, and connection-monitor scheduling plus the singleton
- * controller atom that mounts them alongside the session atoms.
+ * controller atom that mounts them alongside the session atoms. Schedule
+ * decisions come from the pure client-runtime lifecycle helpers; this module
+ * only executes the resulting effects with the configured intervals.
  */
 export const createConnectorSchedules = (
   session: ConnectorSession,
@@ -46,7 +47,7 @@ export const createConnectorSchedules = (
   } = session;
   const { healthPortAtom, probeHealthAtom, probeConnectorHealth } = health;
 
-  const retryProgressAtom = Atom.make<RetryProgress | null>(null).pipe(
+  const retryProgressAtom = Atom.make<ConnectorRetryProgress | null>(null).pipe(
     Atom.keepAlive,
     Atom.withLabel("web:connector:retry-progress"),
   );
@@ -63,29 +64,29 @@ export const createConnectorSchedules = (
       const state = get(stateAtom);
       return Effect.gen(function* () {
         const progress = get.once(retryProgressAtom);
-        const lifecycle = deriveConnectorLifecycle(state, {
-          retryAttemptPort: progress?.port,
-        });
-        if (lifecycle.retry.active) {
-          const port = lifecycle.port;
-          if (port === undefined) {
+        const decision = deriveConnectorRetrySchedule(state, progress);
+        switch (decision.kind) {
+          case "retry": {
+            if (decision.initializeProgress) {
+              get.set(retryProgressAtom, {
+                attempts: 0,
+                port: decision.port,
+              });
+            }
+            yield* Effect.sleep(retryInterval);
+            const latest = get.once(retryProgressAtom);
+            get.set(
+              retryProgressAtom,
+              nextConnectorRetryProgress(latest, decision.port),
+            );
+            get.registry.set(revalidateAtom, decision.revalidateArg);
             return;
           }
-          if (progress === null || progress.port !== port) {
-            get.set(retryProgressAtom, { attempts: 0, port });
-          }
-          yield* Effect.sleep(retryInterval);
-          const latest = get.once(retryProgressAtom);
-          get.set(retryProgressAtom, {
-            attempts:
-              latest !== null && latest.port === port ? latest.attempts + 1 : 1,
-            port,
-          });
-          get.registry.set(revalidateAtom, lifecycle.retry.revalidateArg);
-          return;
-        }
-        if (progress !== null && lifecycle.retry.resetAttempts) {
-          get.set(retryProgressAtom, null);
+          case "reset-progress":
+            get.set(retryProgressAtom, null);
+            return;
+          case "idle":
+            return;
         }
       });
     })
@@ -95,13 +96,14 @@ export const createConnectorSchedules = (
   // in-flight request aborted when the port, connector state, or mount changes.
   const healthScheduleAtom = runtime
     .atom((get) => {
-      const lifecycle = deriveConnectorLifecycle(get(stateAtom), {
-        healthPort: get(healthPortAtom),
-      });
-      const port = lifecycle.health.probePort;
-      if (port === undefined) {
+      const decision = deriveConnectorHealthSchedule(
+        get(stateAtom),
+        get(healthPortAtom),
+      );
+      if (decision.kind === "none") {
         return Effect.void;
       }
+      const port = decision.port;
       return Effect.forever(
         Effect.gen(function* () {
           yield* probeConnectorHealth(port, get);
@@ -116,8 +118,7 @@ export const createConnectorSchedules = (
   // controller's focus/visibility listeners trigger the same monitor atom.
   const monitorScheduleAtom = runtime
     .atom((get) => {
-      const snapshot = deriveConnectorLifecycle(get(stateAtom)).monitor
-        .revalidateArg;
+      const snapshot = deriveConnectorMonitorSchedule(get(stateAtom));
       if (snapshot === undefined) {
         return Effect.void;
       }

@@ -1,5 +1,8 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
+import {
+  deriveConnectorLifecycle,
+  type ConnectorCredentials,
+} from "@opencode-bazook/client-runtime";
 import {
   authenticateConnectorAtom,
   connectorHealthPortAtom,
@@ -10,7 +13,6 @@ import {
   probeConnectorHealthAtom,
   revalidateConnectorAtom,
 } from "#/lib/connector.ts";
-import { deriveConnectorLifecycle } from "#/lib/connector-lifecycle.ts";
 
 export function useConnector() {
   const state = useAtomValue(connectorStateAtom);

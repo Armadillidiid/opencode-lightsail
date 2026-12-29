@@ -6,7 +6,7 @@ import { createConnectorSession } from "#/lib/connector-session.ts";
 import { createDeploymentAtoms } from "#/lib/deployment-atoms.ts";
 
 export type { GetDeploymentArg } from "#/lib/deployment-atoms.ts";
-export type { RevalidateConnectorArg } from "#/lib/connector-session.ts";
+export type { RevalidateConnectorArg } from "@opencode-bazook/client-runtime";
 
 export interface ConnectorAtomsOptions {
   readonly sessionStorage?: ConnectorKeyValueStorage | null;
@@ -23,14 +23,8 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     fetch: options.fetch,
     timeout: options.timeout,
   });
-  const health = createConnectorHealth(session.runtime, {
-    fetch: options.fetch,
-    timeout: options.timeout,
-  });
-  const deployments = createDeploymentAtoms(session.runtime, {
-    fetch: options.fetch,
-    timeout: options.timeout,
-  });
+  const health = createConnectorHealth(session.runtime);
+  const deployments = createDeploymentAtoms(session.runtime);
   const schedules = createConnectorSchedules(session, health, {
     retryInterval: options.retryInterval,
     healthInterval: options.healthInterval,

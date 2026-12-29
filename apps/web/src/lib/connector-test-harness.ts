@@ -7,7 +7,7 @@ import {
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import type { ConnectorState } from "#/lib/connector-state.ts";
+import type { ConnectorState } from "@opencode-bazook/client-runtime";
 
 export const tokenA = "A".repeat(43);
 export const tokenB = "B".repeat(43);

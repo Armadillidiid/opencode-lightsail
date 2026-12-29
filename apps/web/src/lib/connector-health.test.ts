@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Duration, Redacted } from "effect";
-import { ConnectorStorageKey } from "@opencode-bazook/client-runtime";
-import { type ConnectorHealthState } from "./connector-state.ts";
+import {
+  ConnectorStorageKey,
+  type ConnectorHealthState,
+} from "@opencode-bazook/client-runtime";
 import {
   createAtomHarness,
   descriptorResponse,
@@ -25,10 +27,7 @@ const createHealthAtoms = (options: ConnectorFactoryOptions) => {
     fetch: options.fetch,
     timeout: options.timeout,
   });
-  const health = createConnectorHealth(session.runtime, {
-    fetch: options.fetch,
-    timeout: options.timeout,
-  });
+  const health = createConnectorHealth(session.runtime);
   return { ...session, ...health };
 };
 const createHarness = (options: HarnessOptions = {}) =>

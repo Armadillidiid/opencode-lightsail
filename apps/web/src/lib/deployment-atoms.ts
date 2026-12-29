@@ -1,11 +1,6 @@
-import {
-  ConnectorConnection,
-  ConnectorHttpCache,
-  ConnectorUnauthorized,
-  connectorBaseUrl,
-} from "@opencode-bazook/client-runtime";
+import { ConnectorSession } from "@opencode-bazook/client-runtime";
 import type { DeploymentRequest } from "@opencode-bazook/contracts";
-import { Effect, Option, type Duration } from "effect";
+import { Effect } from "effect";
 import { Atom } from "effect/reactivity";
 import type { ConnectorRuntime } from "#/lib/connector-session.ts";
 
@@ -14,36 +9,13 @@ export interface GetDeploymentArg {
   readonly afterSeq?: number;
 }
 
-export interface DeploymentAtomsOptions {
-  readonly fetch?: typeof globalThis.fetch;
-  readonly timeout?: Duration.Input;
-}
-
 /**
  * Deployment-domain request atoms, backed by the shared connector runtime.
  */
-export const createDeploymentAtoms = (
-  runtime: ConnectorRuntime,
-  options: DeploymentAtomsOptions = {},
-) => {
+export const createDeploymentAtoms = (runtime: ConnectorRuntime) => {
   const activeConnectorHttp = Effect.fn("activeConnectorHttp")(function* () {
-    const connection = yield* ConnectorConnection;
-    const stored = yield* connection.load();
-    if (Option.isNone(stored)) {
-      return yield* Effect.fail(
-        new ConnectorUnauthorized({
-          message: "No Connector session is available",
-          reason: "missing_credential",
-        }),
-      );
-    }
-    const httpCache = yield* ConnectorHttpCache;
-    return yield* httpCache.get({
-      baseUrl: connectorBaseUrl(stored.value.port),
-      token: stored.value.token,
-      timeout: options.timeout,
-      fetch: options.fetch,
-    });
+    const session = yield* ConnectorSession;
+    return yield* session.activeHttp();
   });
 
   const awsIdentityAtom = runtime

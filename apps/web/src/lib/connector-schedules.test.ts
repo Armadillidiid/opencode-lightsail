@@ -24,10 +24,7 @@ const createScheduleAtoms = (options: ConnectorFactoryOptions) => {
     fetch: options.fetch,
     timeout: options.timeout,
   });
-  const health = createConnectorHealth(session.runtime, {
-    fetch: options.fetch,
-    timeout: options.timeout,
-  });
+  const health = createConnectorHealth(session.runtime);
   const schedules = createConnectorSchedules(session, health, {
     retryInterval: options.retryInterval,
     healthInterval: options.healthInterval,

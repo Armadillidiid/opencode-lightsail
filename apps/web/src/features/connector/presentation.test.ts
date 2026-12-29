@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { deriveConnectorLifecycle } from "#/lib/connector-lifecycle.ts";
-import type { ConnectorState } from "#/lib/connector-state.ts";
+import {
+  deriveConnectorLifecycle,
+  type ConnectorState,
+} from "@opencode-bazook/client-runtime";
 import {
   presentConnectorHealth,
   presentConnectorStatus,

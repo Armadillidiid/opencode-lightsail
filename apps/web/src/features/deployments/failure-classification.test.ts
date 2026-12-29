@@ -7,12 +7,10 @@ import {
   ConnectorProtocolError,
   ConnectorUnauthorized,
   ConnectorUnreachable,
-} from "@opencode-bazook/client-runtime";
-import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import {
   describeConnectorFailure,
   describeConnectorHealthFailure,
-} from "#/lib/connector-state.ts";
+} from "@opencode-bazook/client-runtime";
+import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
 import { describeDeletionError } from "./deletion.ts";
 import { describePasswordRevealFailure } from "./hooks/use-password-reveal.ts";
 

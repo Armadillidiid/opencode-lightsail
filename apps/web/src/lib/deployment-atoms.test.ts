@@ -22,10 +22,7 @@ const createDeploymentHarnessAtoms = (options: ConnectorFactoryOptions) => {
     fetch: options.fetch,
     timeout: options.timeout,
   });
-  const deployments = createDeploymentAtoms(session.runtime, {
-    fetch: options.fetch,
-    timeout: options.timeout,
-  });
+  const deployments = createDeploymentAtoms(session.runtime);
   return { ...session, ...deployments };
 };
 const createHarness = (options: HarnessOptions = {}) =>

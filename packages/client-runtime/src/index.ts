@@ -20,3 +20,14 @@ export {
 } from "./connector/health.ts";
 export * from "./connector/storage.ts";
 export * from "./connector/connection.ts";
+export * from "./connector/session-state.ts";
+export * from "./connector/lifecycle.ts";
+export * from "./connector/schedules.ts";
+export {
+  ConnectorSession,
+  layerConnectorSession,
+  type ConnectorSessionOptions,
+  type ConnectorSessionShape,
+  type ConnectorSessionSink,
+  type RevalidateConnectorArg,
+} from "./connector/session.ts";

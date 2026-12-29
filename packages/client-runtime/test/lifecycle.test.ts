@@ -1,15 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ConnectorHealthState,
-  ConnectorState,
-} from "#/lib/connector-state.ts";
 import {
   ConnectorHealthIntervalMs,
   ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
   deriveConnectorLifecycle,
   type ConnectorActionKind,
-} from "./connector-lifecycle.ts";
+  type ConnectorHealthState,
+  type ConnectorState,
+} from "../src/index.ts";
 
 const descriptor = { name: "bazook", version: "1.2.3" };
 

@@ -1,9 +1,11 @@
+import type {
+  ConnectorDescriptor,
+  ConnectorFragmentErrorReason,
+} from "@opencode-bazook/contracts";
 import {
   classifyConnectorFailure,
   type ConnectorClientError,
-  type ConnectorFragmentErrorReason,
-} from "@opencode-bazook/client-runtime";
-import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+} from "./failure.ts";
 
 export type DisconnectedNotice =
   | "malformed-fragment"

@@ -1,7 +1,7 @@
 import { Effect, Redacted } from "effect";
 import { createServer, type Server } from "node:net";
 import { PassThrough, Writable } from "node:stream";
-import { promptClackConfirm } from "../../src/auth/consent.ts";
+import { promptClackConfirm } from "../../src/auth/terminal-prompts.ts";
 import type { CliDeps, StartServerOptions } from "../../src/cli.ts";
 
 export const createOutput = () => {

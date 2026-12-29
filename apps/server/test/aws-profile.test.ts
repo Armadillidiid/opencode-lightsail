@@ -7,6 +7,7 @@ import {
   hasAwsProfile,
   isSsoProfile,
   loadAwsProfiles,
+  normalizeAwsProfile,
   resolveAwsConfigPaths,
   resolveDefaultRegion,
   resolveEffectiveAwsProfile,
@@ -61,6 +62,14 @@ describe("AWS profile config detection", () => {
     assert.strictEqual(isSsoProfile("__proto__", {}), false);
     assert.strictEqual(isSsoProfile("toString", {}), false);
     assert.strictEqual(isSsoProfile(undefined, {}), false);
+  });
+
+  it("normalizes AWS profile input", () => {
+    assert.strictEqual(normalizeAwsProfile(" work "), "work");
+    assert.strictEqual(normalizeAwsProfile(""), undefined);
+    assert.strictEqual(normalizeAwsProfile("default"), "default");
+    assert.strictEqual(normalizeAwsProfile("DEFAULT"), "DEFAULT");
+    assert.strictEqual(normalizeAwsProfile(undefined), undefined);
   });
 
   it("reads AWS config and credentials paths from environment overrides", () => {

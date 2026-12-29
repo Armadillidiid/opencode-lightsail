@@ -10,7 +10,7 @@ import {
   isAffirmativeAnswer,
   promptClackConfirm,
   promptConfirm,
-} from "../src/auth/consent.ts";
+} from "../src/auth/terminal-prompts.ts";
 import {
   buildHandoffUrl,
   cliUsage,

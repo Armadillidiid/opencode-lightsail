@@ -21,21 +21,23 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { type ConnectorConfigService, loadConnectorConfig } from "./config.ts";
 import {
   consentWarning,
-  createClackAuthSpinner,
-  isInteractiveTerminal,
-  normalizeAwsProfile,
   promptClackProfile,
   promptConsent,
+  showClackConsentIntro,
+  showConsentDeclined,
+} from "./auth/terminal-prompts.ts";
+import {
+  createClackAuthSpinner,
   showClackAuthenticated,
   showClackConnectBox,
   showClackConnectionStatus,
-  showClackConsentIntro,
   showClackLoginWarning,
   showClackServerExited,
   showClackStarting,
-  showConsentDeclined,
   type ClackSpinnerHandle,
-} from "./auth/consent.ts";
+} from "./auth/terminal-status.ts";
+import { isInteractiveTerminal } from "./auth/terminal-style.ts";
+import { normalizeAwsProfile } from "./aws/profile.ts";
 import { generateToken } from "./auth/token.ts";
 import {
   checkAwsCallerIdentity,

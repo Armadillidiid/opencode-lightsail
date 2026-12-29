@@ -8,6 +8,19 @@ import { describeDeploymentError } from "./deployment-submit.ts";
 
 export const DeploymentListPollIntervalMs = 1000;
 
+export interface DeploymentListTimers {
+  setInterval(callback: () => void, intervalMs: number): () => void;
+}
+
+export const browserDeploymentListTimers: DeploymentListTimers = {
+  setInterval: (callback, intervalMs) => {
+    const handle = globalThis.setInterval(callback, intervalMs);
+    return () => {
+      globalThis.clearInterval(handle);
+    };
+  },
+};
+
 export interface DeploymentListState {
   readonly deployments: ReadonlyArray<DeploymentSummary> | undefined;
   readonly loading: boolean;

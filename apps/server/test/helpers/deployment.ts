@@ -1,11 +1,11 @@
 import { assert } from "@effect/vitest";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, PubSub, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import {
   DeploymentRequest,
+  DeploymentSnapshot,
   type AwsIdentity,
   type DeploymentOutputs,
-  type DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
 import {
   CdkToolkit,
@@ -16,6 +16,7 @@ import {
   type DeploymentServiceOptions,
   type DeploymentServiceService,
 } from "../../src/deployments/service.ts";
+import type { DeploymentNotFound } from "../../src/deployments/errors.ts";
 import {
   SsmSecrets,
   type SsmSecretsAdapter,
@@ -110,18 +111,59 @@ export const makeDeploymentServiceLayer = (
     ),
   );
 
+export type WaitForSnapshot = (
+  id: string,
+  predicate: (snapshot: DeploymentSnapshot) => boolean,
+) => Effect.Effect<DeploymentSnapshot, DeploymentNotFound>;
+
+export type WaitForTerminal = (
+  id: string,
+) => Effect.Effect<DeploymentSnapshot, DeploymentNotFound>;
+
+const makeWaitForSnapshot = (
+  service: DeploymentServiceService,
+  changes: PubSub.Subscription<string>,
+): WaitForSnapshot => {
+  return (id, predicate) =>
+    Effect.gen(function* () {
+      while (true) {
+        const current = yield* service.get(id);
+        if (predicate(current)) {
+          return current;
+        }
+        yield* PubSub.take(changes);
+      }
+    });
+};
+
 export const withService = <A, E>(
   adapter: TestCdkToolkitAdapter,
-  f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
+  f: (
+    service: DeploymentServiceService,
+    waitForSnapshot: WaitForSnapshot,
+  ) => Effect.Effect<A, E>,
   options: DeploymentServiceOptions = {},
   ssm: SsmSecretsAdapter = existingSecrets,
 ): Effect.Effect<A, E> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const changes = yield* PubSub.unbounded<string>();
+      const subscription = yield* PubSub.subscribe(changes);
+      const existingOnChange = options.onChange;
       const context = yield* Layer.build(
-        makeDeploymentServiceLayer(adapter, ssm, options),
+        makeDeploymentServiceLayer(adapter, ssm, {
+          ...options,
+          onChange: (snapshot) =>
+            Effect.gen(function* () {
+              if (existingOnChange !== undefined) {
+                yield* existingOnChange(snapshot);
+              }
+              yield* PubSub.publish(changes, snapshot.id);
+            }),
+        }),
       );
-      return yield* f(Context.get(context, DeploymentService));
+      const service = Context.get(context, DeploymentService);
+      return yield* f(service, makeWaitForSnapshot(service, subscription));
     }),
   );
 
@@ -176,42 +218,71 @@ export const withTestHttp = <A, E>(
     ({ dispose }) => Effect.promise(dispose),
   );
 
+const readHttpSnapshot = (
+  handler: HttpHandler,
+  id: string,
+): Effect.Effect<DeploymentSnapshot> =>
+  Effect.gen(function* () {
+    const response = yield* Effect.tryPromise(() =>
+      handler(
+        new Request(testBaseUrl + "/deployments/" + id, {
+          headers: {
+            host: testHost,
+            authorization: "Bearer " + httpTestToken,
+          },
+        }),
+      ),
+    ).pipe(Effect.orDie);
+    assert.strictEqual(response.status, 200);
+    const body: unknown = yield* Effect.tryPromise(() => response.json()).pipe(
+      Effect.orDie,
+    );
+    return Schema.decodeUnknownSync(DeploymentSnapshot)(body);
+  });
+
 export const withDeploymentHttp = <A, E>(
   adapter: TestCdkToolkitAdapter,
   f: (
     handler: HttpHandler,
-    service: DeploymentServiceService,
+    waitForSnapshot: WaitForSnapshot,
+    waitForTerminal: WaitForTerminal,
   ) => Effect.Effect<A, E>,
   ssm: SsmSecretsAdapter = existingSecrets,
 ): Effect.Effect<A, E> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const changes = yield* PubSub.unbounded<string>();
+      const subscription = yield* PubSub.subscribe(changes);
       const context = yield* Layer.build(
-        makeDeploymentServiceLayer(adapter, ssm),
+        makeDeploymentServiceLayer(adapter, ssm, {
+          onChange: (snapshot) => PubSub.publish(changes, snapshot.id),
+        }),
       );
       const service = Context.get(context, DeploymentService);
       return yield* withTestHttp(
         { deploymentService: DeploymentService.layerOf(service) },
-        (handler) => f(handler, service),
+        (handler) => {
+          const waitForSnapshot: WaitForSnapshot = (id, predicate) =>
+            Effect.gen(function* () {
+              while (true) {
+                const current = yield* readHttpSnapshot(handler, id);
+                if (predicate(current)) {
+                  return current;
+                }
+                yield* PubSub.take(subscription);
+              }
+            });
+          const waitForTerminal: WaitForTerminal = (id) =>
+            waitForSnapshot(
+              id,
+              (snapshot) =>
+                snapshot.status === "succeeded" || snapshot.status === "failed",
+            );
+          return f(handler, waitForSnapshot, waitForTerminal);
+        },
       );
     }),
   );
-
-export const waitForSnapshot = (
-  service: DeploymentServiceService,
-  id: string,
-  predicate: (snapshot: DeploymentSnapshot) => boolean,
-) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const snapshot = yield* service.get(id);
-      if (predicate(snapshot)) {
-        return snapshot;
-      }
-      yield* Effect.sleep("10 millis");
-    }
-    return yield* Effect.die(new Error("timed out waiting for snapshot"));
-  });
 
 export const required = <T>(value: T | undefined, label: string): T => {
   if (value === undefined) {

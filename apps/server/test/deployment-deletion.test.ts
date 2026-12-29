@@ -14,12 +14,11 @@ import {
   outputs,
   required,
   testStackId,
-  waitForSnapshot,
   withService,
 } from "./helpers/deployment.ts";
 
 describe("Deployment deletion", () => {
-  it.live(
+  it.effect(
     "retains deleted tombstones independently without evicting visible finished history",
     () =>
       withService(
@@ -27,34 +26,30 @@ describe("Deployment deletion", () => {
           deploy: () => Effect.succeed(outputs),
           delete: () => Effect.void,
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const visible: string[] = [];
             for (let index = 0; index < 19; index += 1) {
               const created = yield* service.create(makeRequest(), identity);
               visible.push(created.id);
               yield* waitForSnapshot(
-                service,
                 created.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
             }
             const deleted = yield* service.create(makeRequest(), identity);
             yield* waitForSnapshot(
-              service,
               deleted.id,
               (snapshot) => snapshot.status === "succeeded",
             );
             yield* service.delete(deleted.id);
             yield* waitForSnapshot(
-              service,
               deleted.id,
               (snapshot) => snapshot.deletion.state === "deleted",
             );
             const extra = yield* service.create(makeRequest(), identity);
             visible.push(extra.id);
             yield* waitForSnapshot(
-              service,
               extra.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -71,7 +66,7 @@ describe("Deployment deletion", () => {
       ),
   );
 
-  it.live(
+  it.effect(
     "deletes a terminal deployment asynchronously with target metadata, events, and tombstone filtering",
     () =>
       Effect.gen(function* () {
@@ -90,14 +85,13 @@ describe("Deployment deletion", () => {
                 yield* Deferred.await(deleteGate);
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const created = yield* service.create(
                 makeRequest({ region: "us-east-1" }),
                 identity,
               );
               yield* waitForSnapshot(
-                service,
                 created.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
@@ -130,7 +124,6 @@ describe("Deployment deletion", () => {
 
               yield* Deferred.succeed(deleteGate, undefined);
               const deleted = yield* waitForSnapshot(
-                service,
                 created.id,
                 (snapshot) => snapshot.deletion.state === "deleted",
               );
@@ -164,7 +157,7 @@ describe("Deployment deletion", () => {
       }),
   );
 
-  it.live(
+  it.effect(
     "rejects deletion of a queued or running deployment with a typed conflict",
     () =>
       Effect.gen(function* () {
@@ -177,11 +170,10 @@ describe("Deployment deletion", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const created = yield* service.create(makeRequest(), identity);
               yield* waitForSnapshot(
-                service,
                 created.id,
                 (snapshot) => snapshot.status === "running",
               );
@@ -194,7 +186,6 @@ describe("Deployment deletion", () => {
               assert.strictEqual(snapshot.deletion.state, "none");
               yield* Deferred.succeed(deployGate, undefined);
               yield* waitForSnapshot(
-                service,
                 created.id,
                 (current) => current.status === "succeeded",
               );
@@ -203,7 +194,7 @@ describe("Deployment deletion", () => {
       }),
   );
 
-  it.live("locks new deployments and other deletions while deleting", () =>
+  it.effect("locks new deployments and other deletions while deleting", () =>
     Effect.gen(function* () {
       const deleteGate = yield* Deferred.make<void>();
       const deleteInputs: Array<CdkToolkitDeleteInput> = [];
@@ -222,17 +213,15 @@ describe("Deployment deletion", () => {
               }
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const first = yield* service.create(makeRequest(), identity);
             yield* waitForSnapshot(
-              service,
               first.id,
               (snapshot) => snapshot.status === "succeeded",
             );
             const second = yield* service.create(makeRequest(), identity);
             yield* waitForSnapshot(
-              service,
               second.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -259,20 +248,17 @@ describe("Deployment deletion", () => {
 
             yield* Deferred.succeed(deleteGate, undefined);
             yield* waitForSnapshot(
-              service,
               first.id,
               (snapshot) => snapshot.deletion.state === "deleted",
             );
             const third = yield* service.create(makeRequest(), identity);
             yield* waitForSnapshot(
-              service,
               third.id,
               (snapshot) => snapshot.status === "succeeded",
             );
             const secondDeleted = yield* service.delete(second.id);
             assert.strictEqual(secondDeleted.deletion.state, "deleting");
             yield* waitForSnapshot(
-              service,
               second.id,
               (snapshot) => snapshot.deletion.state === "deleted",
             );
@@ -286,7 +272,7 @@ describe("Deployment deletion", () => {
     }),
   );
 
-  it.live("records sanitized deletion failure and allows retry", () =>
+  it.effect("records sanitized deletion failure and allows retry", () =>
     Effect.gen(function* () {
       const deleteGate = yield* Deferred.make<void>();
       let attempts = 0;
@@ -312,18 +298,16 @@ describe("Deployment deletion", () => {
               yield* Deferred.await(deleteGate);
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
             const accepted = yield* service.delete(created.id);
             assert.strictEqual(accepted.deletion.state, "deleting");
             const failed = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.deletion.state === "failed",
             );
@@ -370,7 +354,6 @@ describe("Deployment deletion", () => {
             assert.notProperty(retry.deletion, "error");
             yield* Deferred.succeed(deleteGate, undefined);
             const deleted = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.deletion.state === "deleted",
             );
@@ -382,7 +365,7 @@ describe("Deployment deletion", () => {
     }),
   );
 
-  it.live("returns not found when deleting an unknown deployment", () =>
+  it.effect("returns not found when deleting an unknown deployment", () =>
     withService(
       {
         deploy: () => Effect.die(new Error("must not run")),

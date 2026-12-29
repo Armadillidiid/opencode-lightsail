@@ -29,6 +29,7 @@ import {
   revealDeploymentPassword,
   snapshotOf,
   type CreateTransition,
+  type DeploymentRecord,
   type RegistryState,
   type RevealTransition,
 } from "./registry.ts";
@@ -105,6 +106,11 @@ export class DeploymentService extends Context.Service<
 export interface DeploymentServiceOptions {
   readonly now?: () => string;
   readonly makeId?: () => string;
+  /**
+   * Test seam notified after every committed snapshot change. Production
+   * callers omit it; tests use it to await transitions without polling.
+   */
+  readonly onChange?: (snapshot: DeploymentSnapshot) => Effect.Effect<void>;
 }
 
 const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
@@ -116,9 +122,48 @@ const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
     const ssm = yield* SsmSecrets;
     const scope = yield* Effect.scope;
     const stateRef = yield* Ref.make<RegistryState>(initialRegistryState());
+
+    const notify = (record: DeploymentRecord): Effect.Effect<void> => {
+      const onChange = options.onChange;
+      return onChange === undefined
+        ? Effect.void
+        : onChange(snapshotOf(record));
+    };
+
+    const notifyChanges = (
+      before: RegistryState,
+      after: RegistryState,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const onChange = options.onChange;
+        if (onChange === undefined) {
+          return;
+        }
+        for (const [id, record] of after.records) {
+          if (before.records.get(id) !== record) {
+            yield* onChange(snapshotOf(record));
+          }
+        }
+      });
+
     const updateState = (
       update: (state: RegistryState) => RegistryState,
-    ): Effect.Effect<void> => Ref.update(stateRef, update);
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const [before, after] = yield* Ref.modify(
+          stateRef,
+          (
+            state,
+          ): readonly [
+            readonly [RegistryState, RegistryState],
+            RegistryState,
+          ] => {
+            const next = update(state);
+            return [[state, next], next];
+          },
+        );
+        yield* notifyChanges(before, after);
+      });
 
     const runnerDeps: DeploymentRunnerDeps = {
       toolkit,
@@ -177,6 +222,7 @@ const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
         );
       }
 
+      yield* notify(transition.record);
       yield* Effect.forkIn(
         runDeployment(runnerDeps, deploymentIdentity, validated),
         scope,
@@ -223,6 +269,7 @@ const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
           );
         case "started": {
           const snapshot = snapshotOf(transition.record);
+          yield* notify(transition.record);
           yield* Effect.forkIn(
             runDeletion(
               deletionDeps,
@@ -239,13 +286,19 @@ const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
 
     const revealPassword = Effect.fn("DeploymentService.revealPassword")(
       function* (id: string) {
-        const transition = yield* Ref.modify(
+        const [transition, before] = yield* Ref.modify(
           stateRef,
-          (state): readonly [RevealTransition, RegistryState] => {
+          (
+            state,
+          ): readonly [
+            readonly [RevealTransition, RegistryState],
+            RegistryState,
+          ] => {
             const result = revealDeploymentPassword(state, id);
-            return [result, result.state];
+            return [[result, state], result.state];
           },
         );
+        yield* notifyChanges(before, transition.state);
         switch (transition.outcome.kind) {
           case "missing":
             return yield* Effect.fail(notFound(id));

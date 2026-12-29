@@ -25,12 +25,11 @@ import {
   testBucketName,
   testSecretsParameterName,
   testStackId,
-  waitForSnapshot,
   withService,
 } from "./helpers/deployment.ts";
 
 describe("DeploymentService", () => {
-  it.live(
+  it.effect(
     "runs asynchronously through phases and exposes ordered events and outputs",
     () =>
       withService(
@@ -46,13 +45,12 @@ describe("DeploymentService", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             assert.isString(created.id);
 
             const snapshot = yield* waitForSnapshot(
-              service,
               created.id,
               (current) => current.status === "succeeded",
             );
@@ -86,7 +84,7 @@ describe("DeploymentService", () => {
       ),
   );
 
-  it.live(
+  it.effect(
     "rejects a concurrent create with 409 until the active deployment finishes",
     () =>
       Effect.gen(function* () {
@@ -102,7 +100,7 @@ describe("DeploymentService", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const first = yield* service.create(makeRequest(), identity);
               const conflict = yield* service
@@ -110,7 +108,7 @@ describe("DeploymentService", () => {
                 .pipe(Effect.flip);
               assert.instanceOf(conflict, DeploymentConflict);
 
-              yield* waitForSnapshot(service, first.id, (snapshot) =>
+              yield* waitForSnapshot(first.id, (snapshot) =>
                 snapshot.events.some((event) => event.message === "held open"),
               );
               const running = yield* service.get(first.id);
@@ -120,7 +118,6 @@ describe("DeploymentService", () => {
 
               yield* Deferred.succeed(gate, undefined);
               const succeeded = yield* waitForSnapshot(
-                service,
                 first.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
@@ -130,7 +127,6 @@ describe("DeploymentService", () => {
               const next = yield* service.create(makeRequest(), identity);
               assert.notStrictEqual(next.id, first.id);
               yield* waitForSnapshot(
-                service,
                 next.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
@@ -139,7 +135,7 @@ describe("DeploymentService", () => {
       }),
   );
 
-  it.live(
+  it.effect(
     "marks synth failures failed with the last phase and clear error",
     () =>
       withService(
@@ -155,11 +151,10 @@ describe("DeploymentService", () => {
               );
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const failed = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "failed",
             );
@@ -175,7 +170,7 @@ describe("DeploymentService", () => {
       ),
   );
 
-  it.live("maps non-toolkit errors without duck-typing an error kind", () =>
+  it.effect("maps non-toolkit errors without duck-typing an error kind", () =>
     withService(
       {
         deploy: () =>
@@ -183,11 +178,10 @@ describe("DeploymentService", () => {
             Object.assign(new Error("unexpected crash"), { kind: "deploy" }),
           ),
       },
-      (service) =>
+      (service, waitForSnapshot) =>
         Effect.gen(function* () {
           const created = yield* service.create(makeRequest(), identity);
           const failed = yield* waitForSnapshot(
-            service,
             created.id,
             (snapshot) => snapshot.status === "failed",
           );
@@ -206,7 +200,7 @@ describe("DeploymentService", () => {
     assert.strictEqual(missing, DeploymentService.layerNoDeps);
   });
 
-  it.live(
+  it.effect(
     "marks output retrieval failures failed while keeping finalizing phase",
     () =>
       withService(
@@ -223,11 +217,10 @@ describe("DeploymentService", () => {
               );
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const failed = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "failed",
             );
@@ -242,7 +235,7 @@ describe("DeploymentService", () => {
       ),
   );
 
-  it.live(
+  it.effect(
     "records the bootstrapping phase and continues the same deployment to success",
     () =>
       withService(
@@ -257,11 +250,10 @@ describe("DeploymentService", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const snapshot = yield* waitForSnapshot(
-              service,
               created.id,
               (current) => current.status === "succeeded",
             );
@@ -283,7 +275,7 @@ describe("DeploymentService", () => {
       ),
   );
 
-  it.live(
+  it.effect(
     "marks bootstrap failures failed in the bootstrapping phase with no outputs",
     () =>
       withService(
@@ -299,11 +291,10 @@ describe("DeploymentService", () => {
               );
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const failed = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "failed",
             );
@@ -324,7 +315,7 @@ describe("DeploymentService", () => {
       ),
   );
 
-  it.live(
+  it.effect(
     "propagates identity account, profile, region override, and context to the adapter",
     () => {
       return Effect.gen(function* () {
@@ -338,7 +329,7 @@ describe("DeploymentService", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const created = yield* service.create(
                 makeRequest({
@@ -350,7 +341,6 @@ describe("DeploymentService", () => {
               );
               assert.strictEqual(created.id, TEST_DEPLOYMENT_ID);
               const snapshot = yield* waitForSnapshot(
-                service,
                 created.id,
                 (current) => current.status === "succeeded",
               );
@@ -376,7 +366,7 @@ describe("DeploymentService", () => {
     },
   );
 
-  it.live(
+  it.effect(
     "creates a distinct stack name and namespaced defaults for each deployment",
     () =>
       Effect.gen(function* () {
@@ -390,17 +380,15 @@ describe("DeploymentService", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const first = yield* service.create(makeRequest(), identity);
               const firstFinal = yield* waitForSnapshot(
-                service,
                 first.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
               const second = yield* service.create(makeRequest(), identity);
               const secondFinal = yield* waitForSnapshot(
-                service,
                 second.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
@@ -435,23 +423,25 @@ describe("DeploymentService", () => {
       }),
   );
 
-  it.live("validates statically before accepting and returns 400 errors", () =>
-    withService(
-      {
-        deploy: () => Effect.die(new Error("must not run")),
-      },
-      (service) =>
-        Effect.gen(function* () {
-          const invalid = yield* service
-            .create(makeRequest({ dnsMode: "route53" }), identity)
-            .pipe(Effect.flip);
-          assert.instanceOf(invalid, DeploymentInvalidRequest);
-          assert.include(invalid.message, "hostedZoneId");
-        }),
-    ),
+  it.effect(
+    "validates statically before accepting and returns 400 errors",
+    () =>
+      withService(
+        {
+          deploy: () => Effect.die(new Error("must not run")),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const invalid = yield* service
+              .create(makeRequest({ dnsMode: "route53" }), identity)
+              .pipe(Effect.flip);
+            assert.instanceOf(invalid, DeploymentInvalidRequest);
+            assert.include(invalid.message, "hostedZoneId");
+          }),
+      ),
   );
 
-  it.live("uses an injected CdkToolkit service layer", () =>
+  it.effect("uses an injected CdkToolkit service layer", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const adapter: CdkToolkitAdapter = {
@@ -463,8 +453,14 @@ describe("DeploymentService", () => {
           delete: () =>
             Effect.die(new Error("CdkToolkit.delete is not used in this test")),
         };
+        const succeeded = yield* Deferred.make<void>();
         const context = yield* Layer.build(
-          DeploymentService.layerNoDeps.pipe(
+          DeploymentService.layerWithOptions({
+            onChange: (snapshot) =>
+              snapshot.status === "succeeded"
+                ? Deferred.succeed(succeeded, undefined)
+                : Effect.void,
+          }).pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.succeed(CdkToolkit, adapter),
@@ -475,17 +471,14 @@ describe("DeploymentService", () => {
         );
         const service = Context.get(context, DeploymentService);
         const created = yield* service.create(makeRequest(), identity);
-        const final = yield* waitForSnapshot(
-          service,
-          created.id,
-          (snapshot) => snapshot.status === "succeeded",
-        );
+        yield* Deferred.await(succeeded);
+        const final = yield* service.get(created.id);
         assert.deepStrictEqual(final.outputs, outputs);
       }),
     ),
   );
 
-  it.live("returns not found for an unknown deployment id", () =>
+  it.effect("returns not found for an unknown deployment id", () =>
     withService(
       {
         deploy: () => Effect.die(new Error("must not run")),
@@ -499,7 +492,7 @@ describe("DeploymentService", () => {
     ),
   );
 
-  it.live("filters events by afterSeq without repeating earlier events", () =>
+  it.effect("filters events by afterSeq without repeating earlier events", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
       yield* withService(
@@ -514,10 +507,10 @@ describe("DeploymentService", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
-            yield* waitForSnapshot(service, created.id, (snapshot) =>
+            yield* waitForSnapshot(created.id, (snapshot) =>
               snapshot.events.some((event) => event.message === "first event"),
             );
 
@@ -557,7 +550,6 @@ describe("DeploymentService", () => {
 
             yield* Deferred.succeed(gate, undefined);
             const terminal = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -590,7 +582,7 @@ describe("DeploymentService", () => {
     }),
   );
 
-  it.live("redacts and truncates event messages to 4 KiB", () =>
+  it.effect("redacts and truncates event messages to 4 KiB", () =>
     withService(
       {
         deploy: (input) =>
@@ -613,11 +605,10 @@ describe("DeploymentService", () => {
             return outputs;
           }),
       },
-      (service) =>
+      (service, waitForSnapshot) =>
         Effect.gen(function* () {
           const created = yield* service.create(makeRequest(), identity);
           const final = yield* waitForSnapshot(
-            service,
             created.id,
             (snapshot) => snapshot.status === "succeeded",
           );
@@ -656,7 +647,7 @@ describe("DeploymentService", () => {
     ),
   );
 
-  it.live("keeps at most 1000 events and marks snapshots truncated", () =>
+  it.effect("keeps at most 1000 events and marks snapshots truncated", () =>
     withService(
       {
         deploy: (input) =>
@@ -668,11 +659,10 @@ describe("DeploymentService", () => {
             return outputs;
           }),
       },
-      (service) =>
+      (service, waitForSnapshot) =>
         Effect.gen(function* () {
           const created = yield* service.create(makeRequest(), identity);
           const final = yield* waitForSnapshot(
-            service,
             created.id,
             (snapshot) => snapshot.status === "succeeded",
           );
@@ -694,7 +684,7 @@ describe("DeploymentService", () => {
     ),
   );
 
-  it.live(
+  it.effect(
     "lists recent summaries newest first without events or outputs",
     () => {
       let tick = 0;
@@ -709,17 +699,15 @@ describe("DeploymentService", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const first = yield* service.create(makeRequest(), identity);
               yield* waitForSnapshot(
-                service,
                 first.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
               const second = yield* service.create(makeRequest(), identity);
               yield* waitForSnapshot(
-                service,
                 second.id,
                 (snapshot) => snapshot.status === "succeeded",
               );
@@ -743,7 +731,7 @@ describe("DeploymentService", () => {
     },
   );
 
-  it.live(
+  it.effect(
     "retains the last 20 finished deployments and never evicts the active one",
     () =>
       Effect.gen(function* () {
@@ -759,14 +747,13 @@ describe("DeploymentService", () => {
                 return outputs;
               }),
           },
-          (service) =>
+          (service, waitForSnapshot) =>
             Effect.gen(function* () {
               const completed: Array<string> = [];
               for (let index = 0; index < 20; index += 1) {
                 const created = yield* service.create(makeRequest(), identity);
                 completed.push(created.id);
                 yield* waitForSnapshot(
-                  service,
                   created.id,
                   (snapshot) => snapshot.status === "succeeded",
                 );
@@ -775,7 +762,6 @@ describe("DeploymentService", () => {
               hold = true;
               const active = yield* service.create(makeRequest(), identity);
               yield* waitForSnapshot(
-                service,
                 active.id,
                 (snapshot) => snapshot.status === "running",
               );
@@ -790,7 +776,6 @@ describe("DeploymentService", () => {
 
               yield* Deferred.succeed(gate, undefined);
               yield* waitForSnapshot(
-                service,
                 active.id,
                 (snapshot) => snapshot.status === "succeeded",
               );

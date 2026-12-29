@@ -47,27 +47,8 @@ export const healthProbePort = (
  * retry attempts on a different target and to seed the gate's port input from
  * a stored session.
  */
-export const connectorStatePort = (
-  state: ConnectorState,
-): number | undefined => {
-  switch (state.status) {
-    case "connecting":
-    case "connected":
-    case "unreachable":
-    case "invalid-token":
-    case "forbidden":
-    case "protocol-error":
-    case "connection-lost":
-      return state.port;
-    case "initializing":
-    case "disconnected":
-      return undefined;
-    default: {
-      const unreachable: never = state;
-      return unreachable;
-    }
-  }
-};
+export const connectorStatePort = (state: ConnectorState): number | undefined =>
+  "port" in state ? state.port : undefined;
 
 /**
  * Reset attempts only when the state has left the retry cycle (connected,

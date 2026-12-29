@@ -12,7 +12,8 @@ import {
   UrlParams,
 } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
-import { redactLogCause, redactLogText } from "./logging.ts";
+import { redactLogText } from "../redaction.ts";
+import { redactLogCause } from "./logging.ts";
 
 const ReasonLimit = 1024;
 

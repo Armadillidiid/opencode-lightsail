@@ -6,11 +6,24 @@ import { createServer } from "node:http";
 import {
   Api,
   ConnectorPrincipal,
+  type AwsIdentity as AwsIdentityPayload,
+  type ConnectorConflict,
   type ConnectorDescriptor,
+  type ConnectorInvalidRequest,
+  type ConnectorNotFound,
+  type DeploymentCreated,
+  type DeploymentSnapshot,
+  type DeploymentSummary,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
+import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
+import { CdkToolkitLive } from "./deployments/cdk-toolkit.ts";
+import {
+  DeploymentService,
+  DeploymentServiceLive,
+} from "./deployments/service.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
 import {
@@ -50,6 +63,55 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           };
         },
       ),
+      awsIdentity: Effect.fn("ConnectorHandlers.awsIdentity")(
+        function* (): Effect.fn.Return<
+          AwsIdentityPayload,
+          never,
+          ConnectorPrincipal | AwsIdentity
+        > {
+          yield* ConnectorPrincipal;
+          return yield* AwsIdentity;
+        },
+      ),
+      createDeployment: Effect.fn("ConnectorHandlers.createDeployment")(
+        function* ({
+          payload,
+        }): Effect.fn.Return<
+          DeploymentCreated,
+          ConnectorInvalidRequest | ConnectorConflict,
+          ConnectorPrincipal | AwsIdentity | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const identity = yield* AwsIdentity;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.create(payload, identity);
+        },
+      ),
+      listDeployments: Effect.fn("ConnectorHandlers.listDeployments")(
+        function* (): Effect.fn.Return<
+          Array<DeploymentSummary>,
+          never,
+          ConnectorPrincipal | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.list();
+        },
+      ),
+      getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
+        params,
+        query,
+      }): Effect.fn.Return<
+        DeploymentSnapshot,
+        ConnectorInvalidRequest | ConnectorNotFound,
+        ConnectorPrincipal | DeploymentService
+      > {
+        yield* ConnectorPrincipal;
+        const deployments = yield* DeploymentService;
+        return yield* deployments.get(params.id, {
+          ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
+        });
+      }),
     }),
 );
 
@@ -87,8 +149,11 @@ export const AppLive = Layer.mergeAll(
 export const makeServerLiveForToken = (
   token: string | Redacted.Redacted<string>,
   config: ConnectorConfigService,
+  identity: AwsIdentityService,
 ) =>
   HttpRouter.serve(AppLive).pipe(
+    Layer.provide(DeploymentServiceLive.pipe(Layer.provide(CdkToolkitLive))),
+    Layer.provide(AwsIdentity.layerOf(identity)),
     Layer.provide(ConnectorToken.layerOf(token)),
     Layer.provide(Layer.succeed(ConnectorConfig, config)),
     Layer.provide(

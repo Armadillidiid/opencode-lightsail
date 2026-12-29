@@ -3,10 +3,19 @@ import { Cause, Effect, Layer, Logger, References, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { ConnectorInternalError } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
+import { AwsIdentity } from "../src/aws/identity.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { ApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const TestToken = "defect-test-token";
+const TestIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
 const BaseUrl = "http://127.0.0.1:48456";
 
 interface CapturedLog {
@@ -54,6 +63,12 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     ),
     loggerLayer,
   ).pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        AwsIdentity.layerOf(TestIdentity),
+        DeploymentService.layerOf(UnusedDeploymentService),
+      ),
+    ),
     Layer.provide(ConnectorToken.layerOf(TestToken)),
     Layer.provide(HttpServer.layerServices),
   );

@@ -3,7 +3,6 @@ import { CANCEL_SYMBOL } from "@clack/prompts";
 import { decodeConnectorFragment } from "@opencode-bazook/contracts";
 import { Effect, Redacted, Result } from "effect";
 import packageJson from "../package.json" with { type: "json" };
-import { createServer, type Server } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import {
   clackIntroTitle,
@@ -12,99 +11,14 @@ import {
   promptClackConfirm,
   promptConfirm,
 } from "../src/auth/consent.ts";
+import { buildHandoffUrl, cliUsage, parseCliArgs, runCli } from "../src/cli.ts";
 import {
-  buildHandoffUrl,
-  cliUsage,
-  parseCliArgs,
-  runCli,
-  type CliDeps,
-  type StartServerOptions,
-} from "../src/cli.ts";
-
-const createOutput = () => {
-  let text = "";
-  const stream = new Writable({
-    write(chunk, _encoding, callback) {
-      text += String(chunk);
-      callback();
-    },
-  });
-  return { stream, text: () => text };
-};
-
-const testToken = "test-token-abc123";
-
-const withOccupiedPort = <A, E>(
-  use: (port: number) => Effect.Effect<A, E>,
-): Effect.Effect<A, E | Error> =>
-  Effect.acquireUseRelease(
-    Effect.callback<{ readonly server: Server; readonly port: number }, Error>(
-      (resume) => {
-        const server = createServer();
-        server.once("error", (error) => resume(Effect.fail(error)));
-        server.listen(0, "127.0.0.1", () => {
-          const address = server.address();
-          if (address === null || typeof address === "string") {
-            server.close();
-            resume(Effect.fail(new Error("Expected an inet address")));
-            return;
-          }
-          resume(Effect.succeed({ server, port: address.port }));
-        });
-      },
-    ),
-    ({ port }) => use(port),
-    ({ server }) =>
-      Effect.callback<void>((resume) => {
-        server.close(() => resume(Effect.void));
-      }),
-  );
-
-const makeDeps = (overrides: Partial<CliDeps> = {}) => {
-  const stdout = createOutput();
-  const stderr = createOutput();
-  const started: StartServerOptions[] = [];
-  const opened: string[] = [];
-  let tokenCalls = 0;
-  const deps: CliDeps = {
-    stdin: new PassThrough(),
-    stdout: stdout.stream,
-    stderr: stderr.stream,
-    env: {
-      PORT: "51000",
-      CONNECTOR_WEB_ORIGIN: "https://app.example.com",
-    },
-    confirm: () => Effect.succeed(true),
-    openUrl: (url) =>
-      Effect.sync(() => {
-        opened.push(url);
-      }),
-    startServer: (options) =>
-      Effect.sync(() => {
-        started.push(options);
-      }),
-    generateToken: () => {
-      tokenCalls += 1;
-      return Redacted.make(testToken);
-    },
-    ...overrides,
-  };
-  return {
-    deps,
-    stdout,
-    stderr,
-    started,
-    opened,
-    tokenCalls: () => tokenCalls,
-  };
-};
-
-const makeInteractiveClackDeps = (outcome: boolean | symbol) =>
-  makeDeps({
-    interactive: true,
-    confirm: (options) =>
-      Effect.promise(() => promptClackConfirm(options, async () => outcome)),
-  });
+  createOutput,
+  makeDeps,
+  makeInteractiveClackDeps,
+  testToken,
+  withOccupiedPort,
+} from "./helpers/cli.ts";
 
 const askPrompt = async (answer: string | undefined): Promise<boolean> => {
   const input = new PassThrough();
@@ -132,6 +46,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: undefined,
+        profile: undefined,
       },
     });
   });
@@ -145,6 +60,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: undefined,
+        profile: undefined,
       },
     });
   });
@@ -158,6 +74,7 @@ describe("CLI argument parsing", () => {
         help: true,
         version: true,
         port: undefined,
+        profile: undefined,
       },
     });
   });
@@ -171,6 +88,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: 1234,
+        profile: undefined,
       },
     });
     assert.deepStrictEqual(parseCliArgs(["--port=1234"]), {
@@ -181,6 +99,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: 1234,
+        profile: undefined,
       },
     });
     assert.deepStrictEqual(parseCliArgs(["--yes", "--port", "1"]), {
@@ -191,6 +110,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: 1,
+        profile: undefined,
       },
     });
     assert.deepStrictEqual(parseCliArgs(["--port=65535", "--open"]), {
@@ -201,6 +121,7 @@ describe("CLI argument parsing", () => {
         help: false,
         version: false,
         port: 65535,
+        profile: undefined,
       },
     });
   });

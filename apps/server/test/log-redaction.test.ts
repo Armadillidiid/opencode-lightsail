@@ -3,11 +3,10 @@ import { Cause, Effect, Redacted } from "effect";
 import { TestConsole } from "effect/testing";
 import {
   redactLogAnnotations,
-  redactLogCause,
   redactLogText,
   redactLogValue,
-  RedactedLoggerLive,
-} from "../src/http/logging.ts";
+} from "../src/redaction.ts";
+import { redactLogCause, RedactedLoggerLive } from "../src/http/logging.ts";
 
 describe("Log redaction", () => {
   it("redacts credential headers, bearer schemes, fields, and URL query values from text", () => {
@@ -29,6 +28,28 @@ describe("Log redaction", () => {
     assert.notInclude(redacted, "unique-password");
     assert.include(redacted, "REDACTED");
     assert.include(redacted, "page=2");
+  });
+
+  it("redacts AWS access keys and AWS or environment secret assignments", () => {
+    const text = [
+      "AKIAIOSFODNN7EXAMPLE",
+      "ASIAABCDEFGHIJKLMNOP",
+      "AWS_ACCESS_KEY_ID=AKIAZZZZZZZZZZZZZZZZ",
+      "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      "export AWS_SESSION_TOKEN=session-secret-value",
+      "export TAILSCALE_AUTHKEY=tskey-auth-secret-value",
+      "OPENCODE_SERVER_PASSWORD=hunter2",
+    ].join("\n");
+    const redacted = redactLogText(text);
+    assert.notInclude(redacted, "AKIAIOSFODNN7EXAMPLE");
+    assert.notInclude(redacted, "ASIAABCDEFGHIJKLMNOP");
+    assert.notInclude(redacted, "AKIAZZZZZZZZZZZZZZZZ");
+    assert.notInclude(redacted, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+    assert.notInclude(redacted, "session-secret-value");
+    assert.notInclude(redacted, "tskey-auth-secret-value");
+    assert.notInclude(redacted, "hunter2");
+    assert.include(redacted, "AWS_ACCESS_KEY_ID=REDACTED");
+    assert.include(redacted, "OPENCODE_SERVER_PASSWORD=REDACTED");
   });
 
   it("redacts structured fields, wrapped secrets, and causes", () => {

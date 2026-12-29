@@ -2,13 +2,16 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const assetsDir = join(
+/** Default package assets location resolved relative to this module, never cwd. */
+export const DEFAULT_ASSETS_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
   "..",
   "..",
   "assets",
 );
 
-/** Reads a static asset from package assets/ relative to this module, never cwd. */
-export const readAsset = (asset: string): string =>
-  readFileSync(join(assetsDir, asset), "utf8");
+/** Reads a static asset from the given assets directory (defaults to package assets). */
+export const readAsset = (
+  asset: string,
+  assetsDir: string = DEFAULT_ASSETS_DIR,
+): string => readFileSync(join(assetsDir, asset), "utf8");

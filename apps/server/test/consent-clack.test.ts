@@ -3,8 +3,11 @@ import { CANCEL_SYMBOL } from "@clack/prompts";
 import { PassThrough, Writable, type Readable } from "node:stream";
 import {
   clackConfirmMessage,
+  clackProfileMessage,
   isInteractiveTerminal,
+  normalizeAwsProfile,
   promptClackConfirm,
+  promptClackProfile,
   promptConsent,
 } from "../src/auth/consent.ts";
 
@@ -78,6 +81,54 @@ describe("clack consent prompt", () => {
       async () => CANCEL_SYMBOL,
     );
     assert.strictEqual(accepted, false);
+  });
+
+  it("prompts for an AWS profile on stderr and accepts blank/default", async () => {
+    const input = new PassThrough();
+    const output = createOutput();
+    const seen: Array<{
+      readonly message: string;
+      readonly input: Readable;
+      readonly output: Writable;
+    }> = [];
+
+    const answer = await promptClackProfile(
+      { input, output: output.stream },
+      async (options) => {
+        seen.push(options);
+        return "  dev  ";
+      },
+    );
+    assert.strictEqual(answer, "dev");
+    assert.strictEqual(seen[0]?.message, clackProfileMessage);
+    assert.strictEqual(seen[0]?.input, input);
+    assert.strictEqual(seen[0]?.output, output.stream);
+
+    const blank = await promptClackProfile(
+      { input, output: output.stream },
+      async () => "   ",
+    );
+    assert.strictEqual(blank, undefined);
+
+    const defaulted = await promptClackProfile(
+      { input, output: output.stream },
+      async () => "default",
+    );
+    assert.strictEqual(defaulted, "default");
+
+    const cancelled = await promptClackProfile(
+      { input, output: output.stream },
+      async () => CANCEL_SYMBOL,
+    );
+    assert.strictEqual(cancelled, undefined);
+  });
+
+  it("normalizes AWS profile input", () => {
+    assert.strictEqual(normalizeAwsProfile(" work "), "work");
+    assert.strictEqual(normalizeAwsProfile(""), undefined);
+    assert.strictEqual(normalizeAwsProfile("default"), "default");
+    assert.strictEqual(normalizeAwsProfile("DEFAULT"), "DEFAULT");
+    assert.strictEqual(normalizeAwsProfile(undefined), undefined);
   });
 
   it("uses the explicit line fallback on non-interactive streams", async () => {

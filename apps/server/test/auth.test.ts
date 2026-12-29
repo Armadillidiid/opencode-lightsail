@@ -11,12 +11,27 @@ import {
 } from "@opencode-bazook/contracts";
 import { unauthorizedMessage } from "../src/auth/middleware.ts";
 import { ConnectorToken } from "../src/auth/token.ts";
+import { AwsIdentity } from "../src/aws/identity.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { schemaErrorLayer } from "../src/http/errors.ts";
 import { ApiLive, ConnectorApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const testToken = "test-connector-token";
+const testIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
 
 const ConnectorServerLayer = ConnectorApiLive.pipe(
+  HttpRouter.provideRequest(
+    Layer.mergeAll(
+      AwsIdentity.layerOf(testIdentity),
+      DeploymentService.layerOf(UnusedDeploymentService),
+    ),
+  ),
   Layer.provide(ConnectorToken.layerOf(testToken)),
 );
 
@@ -38,6 +53,12 @@ const missingClient = HttpApiMiddleware.layerClient(
 );
 
 const RawApiLayer = ApiLive.pipe(
+  HttpRouter.provideRequest(
+    Layer.mergeAll(
+      AwsIdentity.layerOf(testIdentity),
+      DeploymentService.layerOf(UnusedDeploymentService),
+    ),
+  ),
   Layer.provide(ConnectorToken.layerOf(testToken)),
   Layer.provide(HttpServer.layerServices),
 );

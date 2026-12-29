@@ -41,7 +41,7 @@ const parseArgs = (args: readonly string[]): Record<string, string> => {
 
 try {
   const context = parseArgs(process.argv.slice(2));
-  const config = loadConfig((key) => context[key]);
+  const config = loadConfig((key) => context[key], process.env);
   if (config.exposure !== "tailscale" || config.tailscale === undefined) {
     throw new Error(
       "render-tailscale-setup requires exposure=tailscale and tailscaleHostname",

@@ -3,15 +3,24 @@ import { Effect, Layer, Logger, References } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
 } from "../src/http/security.ts";
+import { AwsIdentity } from "../src/aws/identity.ts";
 import { ApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const TestToken = "request-logging-test-token";
+const TestIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
 const HostedWebOrigin = "https://app.example.test";
 const Port = DefaultPort;
 const BaseUrl = `http://127.0.0.1:${Port}`;
@@ -54,6 +63,12 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     UrlRedactionLive,
     loggerLayer,
   ).pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        AwsIdentity.layerOf(TestIdentity),
+        DeploymentService.layerOf(UnusedDeploymentService),
+      ),
+    ),
     Layer.provide(ConnectorToken.layerOf(TestToken)),
     Layer.provide(HttpServer.layerServices),
   );

@@ -86,7 +86,10 @@ const createAppStack = (
   const app = new App({
     context: { ...context, [AMI_CONTEXT_KEY]: AMI_ID },
   });
-  const config = loadConfig((key) => app.node.tryGetContext(key));
+  const config = loadConfig((key) => app.node.tryGetContext(key), {
+    CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
+    CDK_DEFAULT_REGION: TEST_REGION,
+  });
   const stack = new OpenCodeBazookStack(app, id, {
     config,
     network,

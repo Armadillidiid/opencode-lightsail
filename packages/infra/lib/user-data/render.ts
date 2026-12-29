@@ -24,9 +24,10 @@ import type { InstalledFile, UserDataValues } from "./types.ts";
 const renderInstalledFile = (
   file: InstalledFile,
   values: UserDataValues,
+  assetsDir: string | undefined,
 ): string => {
   const asset = resolveInstalledAsset(file, values.tlsMode);
-  const content = substituteTokens(readAsset(asset), values);
+  const content = substituteTokens(readAsset(asset, assetsDir), values);
   return writeHeredoc({
     target: file.target,
     marker: FILE_MARKER,
@@ -45,12 +46,15 @@ const renderInstalledFile = (
  * bash bootstrap. The result is delivered as a CDK S3 asset, not directly in
  * EC2 UserData. No secrets are accepted or embedded.
  */
-export const renderBootstrap = (values: UserDataValues): string => {
+export const renderBootstrap = (
+  values: UserDataValues,
+  assetsDir?: string,
+): string => {
   const bootstrapAsset =
     values.exposure === "tailscale"
       ? TAILSCALE_BOOTSTRAP_ASSET
       : BOOTSTRAP_ASSET;
-  const bootstrapSource = readAsset(bootstrapAsset);
+  const bootstrapSource = readAsset(bootstrapAsset, assetsDir);
   if (!bootstrapSource.includes(FILES_PLACEHOLDER)) {
     throw new Error(`${bootstrapAsset} is missing the file placeholder`);
   }
@@ -59,11 +63,11 @@ export const renderBootstrap = (values: UserDataValues): string => {
       `${bootstrapAsset} is missing the common helpers placeholder`,
     );
   }
-  const commonHelpers = readAsset(COMMON_HELPER_ASSET);
+  const commonHelpers = readAsset(COMMON_HELPER_ASSET, assetsDir);
   const files = INSTALLED_FILES.filter((file) =>
     isInstalled(file, values.exposure),
   )
-    .map((file) => renderInstalledFile(file, values))
+    .map((file) => renderInstalledFile(file, values, assetsDir))
     .join("\n");
   const rendered = substituteTokens(
     bootstrapSource
@@ -197,9 +201,12 @@ export const renderUserDataStub = (
  * asset. Also used by the offline
  * `pnpm --filter @opencode-bazook/infra run render:tailscale-setup` command.
  */
-export const renderTailscaleSetupScript = (values: UserDataValues): string => {
+export const renderTailscaleSetupScript = (
+  values: UserDataValues,
+  assetsDir?: string,
+): string => {
   const rendered = substituteTokens(
-    readAsset(TAILSCALE_SETUP_SCRIPT_ASSET),
+    readAsset(TAILSCALE_SETUP_SCRIPT_ASSET, assetsDir),
     values,
   );
   assertNoResidualTokens(rendered);

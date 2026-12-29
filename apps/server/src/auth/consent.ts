@@ -130,6 +130,71 @@ export const promptClackConfirm = async (
   return !p.isCancel(result) && result === true;
 };
 
+export const clackProfileMessage =
+  "AWS profile (leave blank for the default credential chain)";
+
+export const normalizeAwsProfile = (
+  value: string | undefined,
+): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return trimmed;
+};
+
+export interface ClackTextPromptOptions {
+  readonly message: string;
+  readonly placeholder?: string;
+  readonly initialValue?: string;
+  readonly input: Readable;
+  readonly output: Writable;
+}
+
+export type ClackTextPrompt = (
+  options: ClackTextPromptOptions,
+) => Promise<string | symbol>;
+
+const defaultClackText: ClackTextPrompt = (options) =>
+  p.text({
+    message: options.message,
+    placeholder: options.placeholder,
+    initialValue: options.initialValue,
+    input: options.input,
+    output: options.output,
+  });
+
+export interface ClackProfileOptions {
+  readonly input: Readable;
+  readonly output: Writable;
+  readonly message?: string;
+}
+
+/**
+ * Interactive profile prompt written to stderr. Blank input and clack
+ * cancellation resolve to the default credential chain; an explicit profile
+ * name such as "default" selects that profile.
+ */
+export const promptClackProfile = async (
+  { input, output, message = clackProfileMessage }: ClackProfileOptions,
+  textPrompt: ClackTextPrompt = defaultClackText,
+): Promise<string | undefined> => {
+  const result = await textPrompt({
+    message,
+    placeholder: "default credential chain",
+    initialValue: "",
+    input,
+    output,
+  });
+  if (p.isCancel(result) || typeof result !== "string") {
+    return undefined;
+  }
+  return normalizeAwsProfile(result);
+};
+
 export interface ConsentPromptOptions {
   readonly input: Readable;
   readonly output: Writable;

@@ -1,17 +1,20 @@
-import { App } from "aws-cdk-lib";
-import { ENVIRONMENT, envConfig } from "../lib/config/environment.ts";
-import { loadConfig } from "../lib/config/load-config.ts";
-import { OpenCodeBazookStack } from "../lib/stack/stack.ts";
-import { resolveStackNetwork } from "../lib/stack/network.ts";
+import { EC2Client } from "@aws-sdk/client-ec2";
+import {
+  buildOpenCodeBazookApp,
+  DEFAULT_ASSETS_DIR,
+} from "../lib/app/build-app.ts";
+import { deploymentEnvironmentSchema } from "../lib/config/environment.ts";
 
-const app = new App();
-const config = loadConfig((key) => app.node.tryGetContext(key));
-const network = await resolveStackNetwork(config);
+const environment = deploymentEnvironmentSchema.parse(process.env);
+const ec2 = new EC2Client({ region: environment.region });
 
-new OpenCodeBazookStack(app, "OpenCodeBazook", {
-  config,
-  network,
-  env: { ...envConfig[ENVIRONMENT.PRODUCTION].env },
-  description:
-    "OpenCode server on EC2 in an existing VPC: SSH, SSM, and backups",
+await buildOpenCodeBazookApp({
+  environment,
+  ec2Client: {
+    send: async (command) => {
+      const response = await ec2.send(command);
+      return response;
+    },
+  },
+  assetsDir: DEFAULT_ASSETS_DIR,
 });

@@ -5,20 +5,26 @@ import type { ResolvedConfig } from "./types.ts";
 /** Abstracts CDK context access so tests can inject a reader. */
 export type ContextReader = (key: string) => unknown;
 
+/** Environment variables parsed into the deployment target. */
+export type ConfigEnvironment = Readonly<Record<string, string | undefined>>;
+
 /**
  * Boundary between CDK context and typed config: reads exactly
- * CONFIG_CONTEXT_KEYS, includes the CDK environment, applies schema
- * defaults/coercion/validation/derivation, and returns resolved config. On
- * failure throws one Error listing every issue on its own line so synthesis
- * reports all context errors together.
+ * CONFIG_CONTEXT_KEYS, uses the explicitly injected environment (CLI callers
+ * pass process.env), applies schema defaults/coercion/validation/derivation,
+ * and returns resolved config. On failure throws one Error listing every issue
+ * on its own line so synthesis reports all context errors together.
  */
-export const loadConfig = (read: ContextReader): ResolvedConfig => {
+export const loadConfig = (
+  read: ContextReader,
+  environment: ConfigEnvironment,
+): ResolvedConfig => {
   const context = Object.fromEntries(
     CONFIG_CONTEXT_KEYS.map((key) => [key, read(key)]),
   );
   const result = configSchema.safeParse({
     ...context,
-    environment: process.env,
+    environment,
   });
   if (!result.success) {
     throw new Error(

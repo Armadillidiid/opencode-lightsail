@@ -6,6 +6,7 @@ import {
   type ChildProcess,
 } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,30 @@ const tempRoot = mkdtempSync(join(tempParent, "connector-bin-smoke-"));
 const packDir = join(tempRoot, "pack");
 const extractDir = join(tempRoot, "extract");
 const installDir = join(tempRoot, "install");
+const fakeBinDir = join(tempRoot, "bin");
 const artifactOnly = process.argv.includes("--artifact-only");
+
+mkdirSync(fakeBinDir);
+const fakeAwsPath = join(fakeBinDir, "aws");
+writeFileSync(
+  fakeAwsPath,
+  [
+    "#!/bin/sh",
+    'if [ "$1" = "sts" ] && [ "$2" = "get-caller-identity" ]; then',
+    '  printf \'%s\\n\' \'{"UserId":"AIDEXAMPLE","Account":"123456789012","Arn":"arn:aws:iam::123456789012:user/opencode-smoke"}\'',
+    "  exit 0",
+    "fi",
+    'echo "unexpected aws invocation: $*" >&2',
+    "exit 1",
+    "",
+  ].join("\n"),
+);
+chmodSync(fakeAwsPath, 0o755);
+const childEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  PATH: fakeBinDir + ":" + (process.env.PATH ?? ""),
+  CDK_DEFAULT_REGION: "eu-west-2",
+};
 
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -107,7 +131,7 @@ const verifyHandoff = async (
   const port = await getFreePort();
   const child = spawn(binPath, ["--yes"], {
     env: {
-      ...process.env,
+      ...childEnv,
       CONNECTOR_WEB_ORIGIN: hostedWebOrigin,
       PORT: String(port),
     },
@@ -184,6 +208,23 @@ const verifyHandoff = async (
       version: expectedVersion,
     });
 
+    const identityResponse = await fetch(baseUrl + "/aws/identity", {
+      headers: { authorization: "Bearer " + token },
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(identityResponse.status, 200);
+    assert.deepEqual(await identityResponse.json(), {
+      profile: null,
+      account: "123456789012",
+      arn: "arn:aws:iam::123456789012:user/opencode-smoke",
+      defaultRegion: "eu-west-2",
+    });
+    const unauthenticatedIdentityResponse = await fetch(
+      baseUrl + "/aws/identity",
+      { signal: AbortSignal.timeout(5000) },
+    );
+    assert.equal(unauthenticatedIdentityResponse.status, 401);
+
     const missingTokenResponse = await fetch(baseUrl + "/connector", {
       headers: { origin: hostedWebOrigin },
       signal: AbortSignal.timeout(5000),
@@ -251,7 +292,7 @@ const verifyOccupiedPortFailure = async (binPath: string): Promise<void> => {
     const port = address.port;
     const child = spawn(binPath, ["--yes"], {
       env: {
-        ...process.env,
+        ...childEnv,
         CONNECTOR_WEB_ORIGIN: hostedWebOrigin,
         PORT: String(port),
       },
@@ -453,6 +494,32 @@ try {
     );
   }
 
+  const extractedDistFiles = readDistFiles(join(extractedRoot, "dist"));
+  const hasInfraAsset = (assetName: string): boolean =>
+    existsSync(join(extractedRoot, "dist", "infra", "assets", assetName));
+  for (const assetName of [
+    "bootstrap.sh",
+    "bootstrap-tailscale.sh",
+    "Caddyfile",
+    "Caddyfile.http",
+    "tailscale-setup.sh",
+  ]) {
+    assert.ok(
+      hasInfraAsset(assetName),
+      "packed artifact must include infra asset " + assetName,
+    );
+  }
+  assert.ok(
+    extractedDistFiles.some((file) => {
+      const source = readFileSync(file, "utf8");
+      return (
+        source.includes("@aws-cdk/core:stackRelativeExports") &&
+        source.includes("@aws-cdk/core:newStyleStackSynthesis")
+      );
+    }),
+    "built JS must bundle the infra default CDK context",
+  );
+
   if (artifactOnly) {
     console.log("Packed artifact checks passed (install smoke skipped).");
   } else {
@@ -522,6 +589,8 @@ try {
     assert.equal(help.stderr, "");
     assert.ok(help.stdout.includes("Usage: opencode-bazook-connector"));
     assert.ok(help.stdout.includes("--yes"));
+    assert.ok(help.stdout.includes("--profile"));
+    assert.ok(help.stdout.includes("--profile=<name>"));
     assert.ok(help.stdout.includes("--open"));
     assert.ok(help.stdout.includes("--help"));
     assert.ok(help.stdout.includes("--version"));

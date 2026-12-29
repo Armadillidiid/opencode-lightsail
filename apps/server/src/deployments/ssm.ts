@@ -161,21 +161,3 @@ export const SsmSecretsLive: Layer.Layer<SsmSecrets> = Layer.effect(
     (adapter) => adapter.dispose?.() ?? Effect.void,
   ),
 );
-
-const passwordLinePrefix = "OPENCODE_PASSWORD=";
-
-/**
- * Parse only the OPENCODE_PASSWORD= line from the Secrets parameter value,
- * matching read_opencode_password in opencode-common.sh (first matching line,
- * CR stripped). Returns undefined when the line is absent or empty.
- */
-export const parseOpenCodePassword = (value: string): string | undefined => {
-  const line = value
-    .split("\n")
-    .find((entry) => entry.startsWith(passwordLinePrefix));
-  if (line === undefined) {
-    return undefined;
-  }
-  const password = line.slice(passwordLinePrefix.length).replaceAll("\r", "");
-  return password.length === 0 ? undefined : password;
-};

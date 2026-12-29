@@ -6,15 +6,8 @@ import { BAZOOK_VERSION } from "../version.ts";
 /** Version tag key derived from the shared project constant. */
 export const VERSION_TAG_KEY = `${PROJECT}-version`;
 
-export interface CanonicalTag {
-  readonly key: string;
-  readonly value: string;
-}
-
 /** Canonical tags applied to every taggable Deployment stack resource. */
-export const canonicalTags = (
-  deploymentId: string,
-): readonly CanonicalTag[] => [
+export const canonicalTags = (deploymentId: string): readonly CfnTag[] => [
   { key: "project", value: PROJECT },
   { key: "managed-by", value: "cdk" },
   { key: "deployment", value: deploymentId },
@@ -46,9 +39,5 @@ export const applyCanonicalTags = (
  */
 export const canonicalCfnTags = (
   deploymentId: string,
-  ...extra: readonly CanonicalTag[]
-): CfnTag[] =>
-  [...canonicalTags(deploymentId), ...extra].map(({ key, value }) => ({
-    key,
-    value,
-  }));
+  ...extra: readonly CfnTag[]
+): CfnTag[] => [...canonicalTags(deploymentId), ...extra];

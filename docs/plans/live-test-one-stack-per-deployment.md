@@ -107,7 +107,7 @@ cat /tmp/dep-a-created.json
 # Expect 202 { "id": "<lowercase-UUID>" }; stackId must be OpenCodeBazook-<DEP_A>.
 ```
 
-While A is still `queued` or `running`, attempt Deployment B; expect 409 `active_deployment` and no new id:
+While A is still `queued` or `running`, attempt Deployment B; expect 409 `active_operation` and no new id:
 
 ```bash
 curl -sS -o /tmp/dep-conflict.json -w 'conflict status: %{http_code}\n' -X POST "$BASE/deployments" \

@@ -91,6 +91,7 @@ const ListProbe = ({
     onRetry: retry,
     onCreate,
     onOpenDeployment,
+    onDelete: () => {},
   });
 };
 

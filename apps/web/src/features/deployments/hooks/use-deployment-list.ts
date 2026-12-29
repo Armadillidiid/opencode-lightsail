@@ -3,16 +3,19 @@ import type {
   DeploymentDeletion,
   DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { listDeploymentsAtom } from "#/lib/connector.ts";
 import {
   DeploymentListPollIntervalMs,
   deploymentListStateFromResult,
   hasDeletingDeployment,
   mergeDeletionOverrides,
+  pruneDeletionOverrides,
 } from "../deployment-list.ts";
 
 export type DeploymentListAtom = typeof listDeploymentsAtom;
+
+export type DeletionSnapshotInput = Pick<DeploymentSnapshot, "id" | "deletion">;
 
 export interface UseDeploymentListOptions {
   readonly pollIntervalMs?: number;
@@ -32,21 +35,37 @@ export function useDeploymentList(
     refreshAtom();
   }, [refreshAtom]);
 
-  const baseState = deploymentListStateFromResult(result);
-  const deployments =
-    baseState.deployments === undefined
-      ? undefined
-      : mergeDeletionOverrides(baseState.deployments, deletionOverrides);
-  const state =
-    deployments === undefined ? baseState : { ...baseState, deployments };
+  const baseState = useMemo(
+    () => deploymentListStateFromResult(result),
+    [result],
+  );
+  const deployments = useMemo(
+    () =>
+      baseState.deployments === undefined
+        ? undefined
+        : mergeDeletionOverrides(baseState.deployments, deletionOverrides),
+    [baseState.deployments, deletionOverrides],
+  );
+  const state = useMemo(
+    () =>
+      deployments === undefined ? baseState : { ...baseState, deployments },
+    [baseState, deployments],
+  );
 
-  const applyDeletionSnapshot = useCallback((snapshot: DeploymentSnapshot) => {
-    setDeletionOverrides((current) => {
-      const next = new Map(current);
-      next.set(snapshot.id, snapshot.deletion);
-      return next;
-    });
-  }, []);
+  const applyDeletionSnapshot = useCallback(
+    (snapshot: DeletionSnapshotInput) => {
+      setDeletionOverrides((current) => {
+        const pruned =
+          baseState.deployments === undefined
+            ? current
+            : pruneDeletionOverrides(baseState.deployments, current);
+        const next = new Map(pruned);
+        next.set(snapshot.id, snapshot.deletion);
+        return next;
+      });
+    },
+    [baseState.deployments],
+  );
 
   const deleting =
     deployments !== undefined && hasDeletingDeployment(deployments);
@@ -56,13 +75,13 @@ export function useDeploymentList(
     if (!deleting) {
       return;
     }
-    const handle = setTimeout(() => {
+    const handle = setInterval(() => {
       refresh();
     }, pollIntervalMs);
     return () => {
-      clearTimeout(handle);
+      clearInterval(handle);
     };
-  }, [deleting, deployments, pollIntervalMs, refresh]);
+  }, [deleting, pollIntervalMs, refresh]);
 
   return {
     state,

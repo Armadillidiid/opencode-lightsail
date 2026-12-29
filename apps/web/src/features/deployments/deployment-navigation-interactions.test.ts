@@ -58,6 +58,7 @@ describe("deployment details navigation actions", () => {
         onBackToList,
         onNewDeployment,
         onRevealPassword: async () => ({ password: "unused" }),
+        onDelete: () => {},
       }),
     );
 

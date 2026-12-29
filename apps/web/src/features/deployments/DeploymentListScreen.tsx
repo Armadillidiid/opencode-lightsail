@@ -1,5 +1,4 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
 import { deleteDeploymentAtom, listDeploymentsAtom } from "#/lib/connector.ts";
 import { DeploymentDeleteDialog } from "./components/DeploymentDeleteDialog.tsx";
 import { DeploymentListView } from "./DeploymentListView.tsx";
@@ -7,10 +6,8 @@ import {
   deploymentProgressTarget,
   newDeploymentTarget,
 } from "./deployment-routes.ts";
-import {
-  useDeleteDeployment,
-  type DeleteDeploymentAtom,
-} from "./hooks/use-delete-deployment.ts";
+import { useDeletionDialog } from "./hooks/use-deletion-dialog.ts";
+import type { DeleteDeploymentAtom } from "./hooks/use-delete-deployment.ts";
 import {
   useDeploymentList,
   type DeploymentListAtom,
@@ -32,10 +29,14 @@ export function DeploymentListScreen({
     atom,
     pollIntervalMs === undefined ? {} : { pollIntervalMs },
   );
-  const deleteDeployment = useDeleteDeployment(deleteAtom);
-  const [deleteTargetId, setDeleteTargetId] = useState<string | undefined>(
-    undefined,
-  );
+  const { targetId, openDeleteDialog, closeDeleteDialog, confirmDelete } =
+    useDeletionDialog({
+      deleteAtom,
+      onDeleted: (snapshot) => {
+        applyDeletionSnapshot(snapshot);
+        refresh();
+      },
+    });
 
   return (
     <>
@@ -43,29 +44,24 @@ export function DeploymentListScreen({
         state={state}
         onRetry={retry}
         onCreate={() => {
-          void navigate(newDeploymentTarget());
+          void navigate(newDeploymentTarget);
         }}
         onOpenDeployment={(id) => {
           void navigate(deploymentProgressTarget(id));
         }}
-        onDelete={(id) => {
-          setDeleteTargetId(id);
-        }}
+        onDelete={openDeleteDialog}
       />
-      <DeploymentDeleteDialog
-        open={deleteTargetId !== undefined}
-        deploymentId={deleteTargetId}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDeleteTargetId(undefined);
-          }
-        }}
-        onConfirm={async (id) => {
-          const snapshot = await deleteDeployment(id);
-          applyDeletionSnapshot(snapshot);
-          refresh();
-        }}
-      />
+      {targetId !== undefined && (
+        <DeploymentDeleteDialog
+          deploymentId={targetId}
+          onOpenChange={(open) => {
+            if (!open) {
+              closeDeleteDialog();
+            }
+          }}
+          onConfirm={confirmDelete}
+        />
+      )}
     </>
   );
 }

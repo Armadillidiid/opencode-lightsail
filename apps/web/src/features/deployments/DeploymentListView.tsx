@@ -26,7 +26,11 @@ import { Spinner } from "#/components/ui/spinner.tsx";
 import { DeploymentPageHeader } from "./components/DeploymentPageHeader.tsx";
 import { LoadingState } from "./components/LoadingState.tsx";
 import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
-import { canDeleteDeploymentSummary } from "./deletion.ts";
+import {
+  canDeleteDeploymentSummary,
+  deletionStateLabel,
+  deletionStateTitle,
+} from "./deletion.ts";
 import {
   sortDeploymentSummaries,
   type DeploymentListState,
@@ -43,7 +47,7 @@ export interface DeploymentListViewProps {
   readonly onRetry: () => void;
   readonly onCreate: () => void;
   readonly onOpenDeployment: (id: string) => void;
-  readonly onDelete?: (id: string) => void;
+  readonly onDelete: (id: string) => void;
 }
 
 const shouldHandleNavigation = (
@@ -167,12 +171,12 @@ export function DeploymentListView({
                                   className="size-3"
                                   aria-label="Deleting deployment"
                                 />
-                                Deleting
+                                {deletionStateLabel(deletion.state)}
                               </Badge>
                             )}
                             {deletion.state === "failed" && (
                               <Badge variant="destructive">
-                                Deletion failed
+                                {deletionStateLabel(deletion.state)}
                               </Badge>
                             )}
                           </div>
@@ -233,7 +237,7 @@ export function DeploymentListView({
                           variant="destructive"
                           disabled={!deletable}
                           onClick={() => {
-                            onDelete?.(deployment.id);
+                            onDelete(deployment.id);
                           }}
                         >
                           <Trash2 aria-hidden="true" />
@@ -244,10 +248,11 @@ export function DeploymentListView({
                   </div>
                   {deletion.state === "failed" && (
                     <Alert variant="destructive" className="mt-3">
-                      <AlertTitle>Deletion failed</AlertTitle>
+                      <AlertTitle>
+                        {deletionStateTitle(deletion.state)}
+                      </AlertTitle>
                       <AlertDescription>
-                        {deletion.error?.message ??
-                          "CloudFormation stack deletion failed. Retry deletion."}
+                        {deletion.error.message}
                       </AlertDescription>
                     </Alert>
                   )}

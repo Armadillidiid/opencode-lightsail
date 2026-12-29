@@ -30,7 +30,7 @@ export interface DeploymentProgressViewProps {
   readonly onRevealPassword: (
     id: string,
   ) => Promise<DeploymentPasswordRevealResponse>;
-  readonly onDelete?: () => void;
+  readonly onDelete: () => void;
 }
 
 export function DeploymentProgressView({

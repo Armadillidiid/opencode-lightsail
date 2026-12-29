@@ -14,7 +14,6 @@ import {
   createDeploymentSubmitter,
   DefaultInstancePreset,
   DefaultInstanceType,
-  deploymentProgressTarget,
   DeploymentSteps,
   describeDeploymentError,
   describeDeploymentFailure,
@@ -45,6 +44,7 @@ import {
   type DeploymentFormState,
   type DeploymentSubmitState,
 } from "./deployment-form.ts";
+import { deploymentProgressTarget } from "./deployment-routes.ts";
 
 const expectSuccess = <A, E>(result: Result.Result<A, E>): A => {
   if (Result.isFailure(result)) {
@@ -594,7 +594,7 @@ describe("deployment form errors", () => {
     const conflict = describeDeploymentFailure(
       new ConnectorConflict({
         message: "Deployment already active",
-        kind: "active_deployment",
+        kind: "active_operation",
       }),
     );
     expect(conflict.kind).toBe("conflict");
@@ -740,7 +740,7 @@ describe("deployment submission", () => {
       Result.fail(
         new ConnectorConflict({
           message: "A deployment is already queued or running",
-          kind: "active_deployment",
+          kind: "active_operation",
         }),
       ),
       Result.succeed({ id: "dep-3" }),

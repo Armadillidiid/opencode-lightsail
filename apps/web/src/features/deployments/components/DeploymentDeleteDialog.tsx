@@ -1,33 +1,28 @@
 import { AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
-import {
-  DefaultConfirmPhrase,
-  TypedConfirmDialog,
-} from "#/components/typed-confirm-dialog.tsx";
+import { TypedConfirmDialog } from "#/components/typed-confirm-dialog.tsx";
 import { DeleteDeploymentWarning, describeDeletionError } from "../deletion.ts";
 
 export interface DeploymentDeleteDialogProps {
-  readonly open: boolean;
-  readonly deploymentId: string | undefined;
+  readonly deploymentId: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConfirm: (deploymentId: string) => Promise<void>;
 }
 
 export function DeploymentDeleteDialog({
-  open,
   deploymentId,
   onOpenChange,
   onConfirm,
 }: DeploymentDeleteDialogProps) {
   return (
     <TypedConfirmDialog
-      open={open}
+      open
       onOpenChange={onOpenChange}
       title="Delete deployment?"
       description={
-        deploymentId === undefined
-          ? ""
-          : `This starts asynchronous deletion of the CloudFormation stack for deployment ${deploymentId}.`
+        "This starts asynchronous deletion of the CloudFormation stack for deployment " +
+        deploymentId +
+        "."
       }
       warning={
         <Alert>
@@ -36,19 +31,9 @@ export function DeploymentDeleteDialog({
           <AlertDescription>{DeleteDeploymentWarning}</AlertDescription>
         </Alert>
       }
-      confirmPhrase={DefaultConfirmPhrase}
-      confirmLabel="Delete"
       pendingLabel="Starting deletion"
-      onConfirm={async () => {
-        if (deploymentId === undefined) {
-          return;
-        }
-        try {
-          await onConfirm(deploymentId);
-        } catch (error) {
-          throw new Error(describeDeletionError(error));
-        }
-      }}
+      formatError={describeDeletionError}
+      onConfirm={() => onConfirm(deploymentId)}
     />
   );
 }

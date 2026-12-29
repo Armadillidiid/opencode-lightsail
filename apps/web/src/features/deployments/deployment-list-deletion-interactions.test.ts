@@ -637,8 +637,9 @@ describe("deployment list deletion interactions", () => {
         return jsonResponse(
           {
             _tag: "ConnectorConflict",
-            message: "Another deployment or deletion is active",
-            kind: "active_deployment",
+            message:
+              "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
+            kind: "active_operation",
           },
           409,
         );

@@ -868,7 +868,7 @@ describe("deployment HTTP API", () => {
               const conflict = Schema.decodeUnknownSync(ConnectorConflict)(
                 yield* readJson(conflictResponse),
               );
-              assert.strictEqual(conflict.kind, "active_deletion");
+              assert.strictEqual(conflict.kind, "active_operation");
 
               yield* Deferred.succeed(deleteGate, undefined);
               const deleted = yield* waitForSnapshot(
@@ -929,7 +929,7 @@ describe("deployment HTTP API", () => {
               const conflict = Schema.decodeUnknownSync(ConnectorConflict)(
                 yield* readJson(conflictResponse),
               );
-              assert.strictEqual(conflict.kind, "active_deployment");
+              assert.strictEqual(conflict.kind, "deployment_not_deletable");
 
               const missingResponse = yield* sendJson(
                 handler,

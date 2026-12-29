@@ -36,6 +36,7 @@ const renderList = (state: DeploymentListState): string =>
       onRetry: noop,
       onCreate: noop,
       onOpenDeployment: noop,
+      onDelete: noop,
     }),
   );
 

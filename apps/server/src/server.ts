@@ -34,6 +34,7 @@ import {
   RedactedLoggerLive,
   UrlRedactionLive,
 } from "./http/logging.ts";
+import { nodeRawRequestTarget } from "./http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -165,6 +166,7 @@ export const SecurityLive = Layer.unwrap(
         port: config.port,
         allowedOrigins: config.allowedOrigins,
       }),
+      nodeRawRequestTarget,
     ),
   ),
 );

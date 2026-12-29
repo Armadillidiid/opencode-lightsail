@@ -820,6 +820,58 @@ describe("DeploymentService", () => {
   );
 
   it.live(
+    "retains deleted tombstones independently without evicting visible finished history",
+    () =>
+      withService(
+        {
+          deploy: () => Effect.succeed(outputs),
+          delete: () => Effect.void,
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const visible: string[] = [];
+            for (let index = 0; index < 19; index += 1) {
+              const created = yield* service.create(makeRequest(), identity);
+              visible.push(created.id);
+              yield* waitForSnapshot(
+                service,
+                created.id,
+                (snapshot) => snapshot.status === "succeeded",
+              );
+            }
+            const deleted = yield* service.create(makeRequest(), identity);
+            yield* waitForSnapshot(
+              service,
+              deleted.id,
+              (snapshot) => snapshot.status === "succeeded",
+            );
+            yield* service.delete(deleted.id);
+            yield* waitForSnapshot(
+              service,
+              deleted.id,
+              (snapshot) => snapshot.deletion.state === "deleted",
+            );
+            const extra = yield* service.create(makeRequest(), identity);
+            visible.push(extra.id);
+            yield* waitForSnapshot(
+              service,
+              extra.id,
+              (snapshot) => snapshot.status === "succeeded",
+            );
+
+            const list = yield* service.list();
+            assert.strictEqual(list.length, 20);
+            for (const id of visible) {
+              assert.ok(list.some((summary) => summary.id === id));
+            }
+            assert.ok(list.every((summary) => summary.id !== deleted.id));
+            const tombstone = yield* service.get(deleted.id);
+            assert.strictEqual(tombstone.deletion.state, "deleted");
+          }),
+      ),
+  );
+
+  it.live(
     "deletes a terminal deployment asynchronously with target metadata, events, and tombstone filtering",
     () =>
       Effect.gen(function* () {
@@ -860,7 +912,7 @@ describe("DeploymentService", () => {
               assert.strictEqual(accepted.deletion.state, "deleting");
               assert.isString(accepted.deletion.startedAt);
               assert.isNull(accepted.deletion.finishedAt);
-              assert.isUndefined(accepted.deletion.error);
+              assert.notProperty(accepted.deletion, "error");
               assert.include(
                 accepted.events.map((event) => event.message),
                 "Deletion started",
@@ -886,7 +938,7 @@ describe("DeploymentService", () => {
               assert.strictEqual(deleted.deletion.state, "deleted");
               assert.isString(deleted.deletion.startedAt);
               assert.isString(deleted.deletion.finishedAt);
-              assert.isUndefined(deleted.deletion.error);
+              assert.notProperty(deleted.deletion, "error");
               assert.include(
                 deleted.events.map((event) => event.message),
                 "Deletion completed",
@@ -898,7 +950,6 @@ describe("DeploymentService", () => {
                 deleteInput.identity.stackId,
                 testStackId(created.id),
               );
-              assert.strictEqual(deleteInput.account, "123456789012");
               assert.strictEqual(deleteInput.region, "us-east-1");
               assert.strictEqual(deleteInput.profile, "dev");
 
@@ -938,7 +989,7 @@ describe("DeploymentService", () => {
                 .delete(created.id)
                 .pipe(Effect.flip);
               assert.instanceOf(conflict, ConnectorConflict);
-              assert.strictEqual(conflict.kind, "active_deployment");
+              assert.strictEqual(conflict.kind, "deployment_not_deletable");
               const snapshot = yield* service.get(created.id);
               assert.strictEqual(snapshot.deletion.state, "none");
               yield* Deferred.succeed(deployGate, undefined);
@@ -992,7 +1043,7 @@ describe("DeploymentService", () => {
               .create(makeRequest(), identity)
               .pipe(Effect.flip);
             assert.instanceOf(createConflict, ConnectorConflict);
-            assert.strictEqual(createConflict.kind, "active_deletion");
+            assert.strictEqual(createConflict.kind, "active_operation");
 
             const otherDelete = yield* service
               .delete(second.id)
@@ -1077,6 +1128,9 @@ describe("DeploymentService", () => {
               (snapshot) => snapshot.deletion.state === "failed",
             );
             assert.strictEqual(failed.deletion.state, "failed");
+            if (failed.deletion.state !== "failed") {
+              throw new Error("expected failed deletion state");
+            }
             assert.isString(failed.deletion.startedAt);
             assert.isString(failed.deletion.finishedAt);
             const deletionError = required(
@@ -1103,14 +1157,17 @@ describe("DeploymentService", () => {
               "failed deletion summary",
             );
             assert.strictEqual(failedSummary.deletion.state, "failed");
+            if (failedSummary.deletion.state !== "failed") {
+              throw new Error("expected failed deletion summary");
+            }
             assert.include(
-              failedSummary.deletion.error?.message ?? "",
+              failedSummary.deletion.error.message,
               "Stack deletion failed",
             );
 
             const retry = yield* service.delete(created.id);
             assert.strictEqual(retry.deletion.state, "deleting");
-            assert.isUndefined(retry.deletion.error);
+            assert.notProperty(retry.deletion, "error");
             yield* Deferred.succeed(deleteGate, undefined);
             const deleted = yield* waitForSnapshot(
               service,
@@ -1118,7 +1175,7 @@ describe("DeploymentService", () => {
               (snapshot) => snapshot.deletion.state === "deleted",
             );
             assert.strictEqual(attempts, 2);
-            assert.isUndefined(deleted.deletion.error);
+            assert.notProperty(deleted.deletion, "error");
             assert.isString(deleted.deletion.finishedAt);
           }),
       );

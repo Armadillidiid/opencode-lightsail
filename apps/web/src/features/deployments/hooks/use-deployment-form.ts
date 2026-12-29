@@ -6,7 +6,6 @@ import { createDeploymentAtom } from "#/lib/connector.ts";
 import {
   advanceDeploymentForm,
   createDeploymentSubmitter,
-  deploymentProgressTarget,
   fieldErrorFor,
   initialDeploymentFormState,
   initialDeploymentSubmitState,
@@ -28,6 +27,7 @@ import {
   type DeploymentSubmitState,
   type DnsMode,
 } from "../deployment-form.ts";
+import { deploymentProgressTarget } from "../deployment-routes.ts";
 import { useAwsIdentity } from "./use-aws-identity.ts";
 
 const fallbackErrorFieldFor = (step: DeploymentStep): DeploymentFormField => {

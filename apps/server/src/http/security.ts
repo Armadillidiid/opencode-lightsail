@@ -14,6 +14,10 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { createErrorResponseLogger } from "./logging.ts";
+import {
+  isMalformedRawRequestTarget,
+  type RawRequestTargetReader,
+} from "./request-target.ts";
 
 export const AllowedMethods = ["GET", "POST", "DELETE", "OPTIONS"] as const;
 
@@ -60,95 +64,6 @@ const invalidRequest = (
     { status: 400 },
   ).pipe(Effect.orDie);
 
-const sourceRequestTarget = (source: object): string | undefined => {
-  if (!("url" in source) || typeof source.url !== "string") {
-    return undefined;
-  }
-  return source.url;
-};
-
-/**
- * Standard Web Requests expose their target through the request abstraction,
- * while Node server requests retain the unnormalized target (including
- * absolute-form and malformed targets) on the platform source.
- */
-const rawRequestTarget = (
-  request: HttpServerRequest.HttpServerRequest,
-): string => {
-  if (request.source instanceof globalThis.Request) {
-    return request.url;
-  }
-  return sourceRequestTarget(request.source) ?? request.url;
-};
-
-const forbiddenDecodedCharacters = /[\\/;#?]/;
-
-const hasControlCharacter = (value: string): boolean => {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/**
- * Upper bound on repeated percent-decoding checks per path segment. Routers
- * and intermediaries may decode more than once, so single-, double-, and
- * deeper-encoded traversal sequences must be rejected before routing.
- */
-const MaxPathSegmentDecodePasses = 3;
-
-const decodePathSegment = (segment: string): string | undefined => {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-};
-
-const malformedPathSegment = (segment: string): boolean => {
-  let decoded = segment;
-  for (let pass = 0; pass < MaxPathSegmentDecodePasses; pass += 1) {
-    if (
-      decoded === "." ||
-      decoded === ".." ||
-      forbiddenDecodedCharacters.test(decoded) ||
-      hasControlCharacter(decoded)
-    ) {
-      return true;
-    }
-    const next = decodePathSegment(decoded);
-    if (next === undefined) {
-      return true;
-    }
-    if (next === decoded) {
-      return false;
-    }
-    decoded = next;
-  }
-  // Still encoded after the pass limit: reject instead of letting a deeper
-  // encoding reach the router.
-  return true;
-};
-
-export const isMalformedRawRequestTarget = (rawTarget: string): boolean => {
-  if (!rawTarget.startsWith("/") || rawTarget.startsWith("//")) {
-    return true;
-  }
-  if (/[#\\;]/.test(rawTarget)) {
-    return true;
-  }
-  const queryIndex = rawTarget.indexOf("?");
-  const rawPath =
-    queryIndex === -1 ? rawTarget : rawTarget.slice(0, queryIndex);
-  if (rawPath.includes("//")) {
-    return true;
-  }
-  return rawPath.split("/").some(malformedPathSegment);
-};
-
 const crossSiteOrSameSite = (
   request: HttpServerRequest.HttpServerRequest,
 ): boolean => {
@@ -175,7 +90,7 @@ const isPrivateNetworkRequest = (
     .toLowerCase() === "true";
 
 export const createSecurityMiddleware =
-  (policy: ConnectorSecurityPolicy) =>
+  (policy: ConnectorSecurityPolicy, rawTargetOf: RawRequestTargetReader) =>
   <E, R>(
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ): Effect.Effect<
@@ -208,7 +123,7 @@ export const createSecurityMiddleware =
         return yield* forbidden("origin_not_allowed", "Origin not allowed");
       }
 
-      if (isMalformedRawRequestTarget(rawRequestTarget(request))) {
+      if (isMalformedRawRequestTarget(rawTargetOf(request))) {
         return yield* invalidRequest(
           "malformed_target",
           "Malformed request target",
@@ -244,10 +159,14 @@ export const createSecurityMiddleware =
 
 export const makeConnectorSecurityLayer = (
   policy: ConnectorSecurityPolicy,
+  rawTargetOf: RawRequestTargetReader,
 ): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
   HttpRouter.middleware(
     <E, R>(
       httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
-    ) => createErrorResponseLogger(createSecurityMiddleware(policy)(httpApp)),
+    ) =>
+      createErrorResponseLogger(
+        createSecurityMiddleware(policy, rawTargetOf)(httpApp),
+      ),
     { global: true },
   );

@@ -897,7 +897,7 @@ it.effect("preserves typed conflict and not-found contract errors", () => {
         {
           _tag: "ConnectorConflict",
           message: "Deployment is already active",
-          kind: "active",
+          kind: "active_operation",
         },
         409,
       );
@@ -922,7 +922,7 @@ it.effect("preserves typed conflict and not-found contract errors", () => {
     );
     assert.instanceOf(conflict, ConnectorConflict);
     assert.strictEqual(conflict.message, "Deployment is already active");
-    assert.strictEqual(conflict.kind, "active");
+    assert.strictEqual(conflict.kind, "active_operation");
 
     const missing = yield* Effect.flip(service.getDeployment("missing"));
     assert.instanceOf(missing, ConnectorNotFound);
@@ -1021,7 +1021,7 @@ it.effect("preserves typed deletion conflicts", () => {
       {
         _tag: "ConnectorConflict",
         message: "A deployment is already queued or running",
-        kind: "active_deployment",
+        kind: "active_operation",
       },
       409,
     ),
@@ -1030,7 +1030,7 @@ it.effect("preserves typed deletion conflicts", () => {
     const service = yield* ConnectorHttp;
     const error = yield* Effect.flip(service.deleteDeployment("dep-1"));
     assert.instanceOf(error, ConnectorConflict);
-    assert.strictEqual(error.kind, "active_deployment");
+    assert.strictEqual(error.kind, "active_operation");
   }).pipe(
     Effect.provide(
       layerConnectorHttp({

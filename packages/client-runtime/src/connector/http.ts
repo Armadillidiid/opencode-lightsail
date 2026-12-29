@@ -1,12 +1,6 @@
 import {
   Api,
   ConnectorAuth,
-  ConnectorConflict,
-  ConnectorForbidden,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-  ConnectorPasswordRevealUnavailable,
-  ConnectorUnauthorized,
   SystemApi,
   type AwsIdentity,
   type ConnectorDescriptor,
@@ -18,204 +12,23 @@ import {
   type DeploymentSummary,
   type Health,
 } from "@opencode-bazook/contracts";
-import {
-  Cause,
-  Context,
-  Duration,
-  Effect,
-  Layer,
-  Redacted,
-  Schema,
-} from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientError,
-  HttpClientRequest,
-} from "effect/http";
+import { Context, Duration, Effect, Layer, Redacted } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import {
+  ConnectorTimeout,
+  decodeConnectorError,
+  type ConnectorClientError,
+} from "./failure.ts";
 
-export {
-  ConnectorConflict,
-  ConnectorForbidden,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-  ConnectorPasswordRevealUnavailable,
-  ConnectorUnauthorized,
-} from "@opencode-bazook/contracts";
+export * from "./failure.ts";
 
 export const DefaultConnectorTimeout = Duration.seconds(5);
-
-export class ConnectorUnreachable extends Schema.TaggedError<ConnectorUnreachable>()(
-  "ConnectorUnreachable",
-  {
-    message: Schema.String,
-  },
-) {}
-
-export class ConnectorTimeout extends Schema.TaggedError<ConnectorTimeout>()(
-  "ConnectorTimeout",
-  {
-    message: Schema.String,
-  },
-) {}
-
-export class ConnectorProtocolError extends Schema.TaggedError<ConnectorProtocolError>()(
-  "ConnectorProtocolError",
-  {
-    message: Schema.String,
-    status: Schema.optional(Schema.Int),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {}
-
-export type ConnectorContractError =
-  | ConnectorUnauthorized
-  | ConnectorForbidden
-  | ConnectorInvalidRequest
-  | ConnectorNotFound
-  | ConnectorConflict
-  | ConnectorPasswordRevealUnavailable;
-
-export type ConnectorClientError =
-  | ConnectorContractError
-  | ConnectorUnreachable
-  | ConnectorTimeout
-  | ConnectorProtocolError;
-
-const DeclaredContractErrorClasses = [
-  ConnectorUnauthorized,
-  ConnectorForbidden,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-  ConnectorConflict,
-  ConnectorPasswordRevealUnavailable,
-] as const;
-
-const isDeclaredContractError = (
-  error: unknown,
-): error is ConnectorContractError =>
-  DeclaredContractErrorClasses.some(
-    (ErrorClass) => error instanceof ErrorClass,
-  );
 
 const layerConnectorAuth = (token: Redacted.Redacted<string>) =>
   HttpApiMiddleware.layerClient(ConnectorAuth, ({ next, request }) =>
     next(HttpClientRequest.bearerToken(request, Redacted.value(token))),
   );
-
-const timeoutError = (): ConnectorTimeout =>
-  new ConnectorTimeout({ message: "Connector request timed out" });
-
-const protocolErrorCause = (error: unknown): string => {
-  if (HttpClientError.isHttpClientError(error)) {
-    return error.reason._tag;
-  }
-  if (Schema.isSchemaError(error)) {
-    return "SchemaError";
-  }
-  if (error instanceof Error) {
-    return error.name;
-  }
-  return typeof error;
-};
-
-const protocolError = (
-  message: string,
-  error: unknown,
-  status?: number,
-): ConnectorProtocolError =>
-  new ConnectorProtocolError({
-    message,
-    ...(status === undefined ? {} : { status }),
-    cause: protocolErrorCause(error),
-  });
-
-const contractErrorForStatus = (
-  status: number,
-): ConnectorContractError | undefined => {
-  switch (status) {
-    case 400:
-      return new ConnectorInvalidRequest({
-        message: "Connector rejected the request as invalid",
-      });
-    case 401:
-      return new ConnectorUnauthorized({
-        message: "Connector rejected the bearer token",
-        reason: "invalid_credential",
-      });
-    case 403:
-      return new ConnectorForbidden({
-        message: "Connector rejected the request",
-        reason: "origin_not_allowed",
-      });
-    case 404:
-      return new ConnectorNotFound({
-        message: "Connector resource was not found",
-      });
-    case 409:
-      return new ConnectorConflict({
-        message: "Connector reported a conflict",
-      });
-    default:
-      return undefined;
-  }
-};
-
-const classifyError = (error: unknown): ConnectorClientError => {
-  if (isDeclaredContractError(error)) {
-    return error;
-  }
-  if (
-    error instanceof ConnectorUnreachable ||
-    error instanceof ConnectorTimeout ||
-    error instanceof ConnectorProtocolError
-  ) {
-    return error;
-  }
-  if (HttpClientError.isHttpClientError(error)) {
-    const reason = error.reason;
-    switch (reason._tag) {
-      case "TransportError":
-        if (Cause.isTimeoutError(reason.cause)) {
-          return timeoutError();
-        }
-        return new ConnectorUnreachable({
-          message: "Connector is unreachable",
-        });
-      case "StatusCodeError": {
-        const status = reason.response.status;
-        const contractError = contractErrorForStatus(status);
-        if (contractError !== undefined) {
-          return contractError;
-        }
-        return protocolError(
-          `Connector returned unexpected status ${status}`,
-          reason,
-          status,
-        );
-      }
-      case "DecodeError":
-      case "EmptyBodyError":
-        return protocolError(
-          "Connector response could not be decoded",
-          reason,
-          error.response?.status,
-        );
-      case "EncodeError":
-        return protocolError("Connector request could not be encoded", reason);
-      case "InvalidUrlError":
-        return protocolError("Connector URL is invalid", reason);
-    }
-  }
-  if (Schema.isSchemaError(error)) {
-    return protocolError(
-      "Connector response did not match the contract",
-      error,
-    );
-  }
-  return protocolError("Connector request failed", error);
-};
 
 export interface ConnectorHttpShape {
   readonly describe: () => Effect.Effect<
@@ -274,6 +87,9 @@ const makeFetchHttpClientLayer = (options: {
   return FetchHttpClient.layer.pipe(Layer.provide(fetchContextLayer));
 };
 
+const timeoutError = (): ConnectorTimeout =>
+  new ConnectorTimeout({ message: "Connector request timed out" });
+
 const makeRun =
   (timeout: Duration.Duration) =>
   <A, E>(effect: Effect.Effect<A, E>) =>
@@ -285,7 +101,7 @@ const makeRun =
       // Classify transport and contract failures before the timeout
       // boundary so the timeout result is emitted directly as
       // `ConnectorTimeout` instead of being reclassified.
-      Effect.catch((error) => Effect.fail(classifyError(error))),
+      Effect.catch((error) => Effect.fail(decodeConnectorError(error))),
       // A single timeout bounds the whole request, including response
       // headers and body decoding.
       Effect.timeoutOrElse({

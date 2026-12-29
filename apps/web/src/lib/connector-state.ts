@@ -1,4 +1,5 @@
 import {
+  classifyConnectorFailure,
   type ConnectorClientError,
   type ConnectorFragmentErrorReason,
 } from "@opencode-bazook/client-runtime";
@@ -88,23 +89,21 @@ export const describeConnectorHealthFailure = (
   error: ConnectorClientError,
   port: number,
 ): ConnectorHealthState => {
-  switch (error._tag) {
-    case "ConnectorUnreachable":
+  const failure = classifyConnectorFailure(error);
+  switch (failure.category) {
+    case "unreachable":
       return { status: "unreachable", port, reason: "unreachable" };
-    case "ConnectorTimeout":
+    case "timeout":
       return { status: "unreachable", port, reason: "timeout" };
-    case "ConnectorUnauthorized":
-    case "ConnectorForbidden":
-    case "ConnectorInvalidRequest":
-    case "ConnectorNotFound":
-    case "ConnectorConflict":
-    case "ConnectorPasswordRevealUnavailable":
-    case "ConnectorProtocolError":
+    case "unauthorized":
+    case "forbidden":
+    case "invalid_request":
+    case "not_found":
+    case "conflict":
+    case "password_reveal_unavailable":
+    case "protocol":
+    case "unknown":
       return { status: "protocol-error", port };
-    default: {
-      const unreachable: never = error;
-      return unreachable;
-    }
   }
 };
 
@@ -133,24 +132,26 @@ export const describeConnectorFailure = (
   port: number,
   previous?: ConnectorConnectedSnapshot,
 ): ConnectorFailureOutcome => {
-  switch (error._tag) {
-    case "ConnectorUnauthorized":
+  const failure = classifyConnectorFailure(error);
+  switch (failure.category) {
+    case "unauthorized":
       return {
         state: { status: "invalid-token", port },
         clearCredentials: true,
       };
-    case "ConnectorForbidden":
+    case "forbidden":
       return {
         state: { status: "forbidden", port },
         clearCredentials: false,
       };
-    case "ConnectorUnreachable":
-    case "ConnectorTimeout":
-    case "ConnectorInvalidRequest":
-    case "ConnectorNotFound":
-    case "ConnectorConflict":
-    case "ConnectorPasswordRevealUnavailable":
-    case "ConnectorProtocolError": {
+    case "unreachable":
+    case "timeout":
+    case "invalid_request":
+    case "not_found":
+    case "conflict":
+    case "password_reveal_unavailable":
+    case "protocol":
+    case "unknown": {
       if (previous !== undefined) {
         return {
           state: {
@@ -161,35 +162,22 @@ export const describeConnectorFailure = (
           clearCredentials: false,
         };
       }
-      switch (error._tag) {
-        case "ConnectorUnreachable":
-          return {
-            state: { status: "unreachable", port, reason: "unreachable" },
-            clearCredentials: false,
-          };
-        case "ConnectorTimeout":
-          return {
-            state: { status: "unreachable", port, reason: "timeout" },
-            clearCredentials: false,
-          };
-        case "ConnectorInvalidRequest":
-        case "ConnectorNotFound":
-        case "ConnectorConflict":
-        case "ConnectorPasswordRevealUnavailable":
-        case "ConnectorProtocolError":
-          return {
-            state: { status: "protocol-error", port },
-            clearCredentials: false,
-          };
-        default: {
-          const unreachable: never = error;
-          return unreachable;
-        }
+      if (failure.category === "unreachable") {
+        return {
+          state: { status: "unreachable", port, reason: "unreachable" },
+          clearCredentials: false,
+        };
       }
-    }
-    default: {
-      const unreachable: never = error;
-      return unreachable;
+      if (failure.category === "timeout") {
+        return {
+          state: { status: "unreachable", port, reason: "timeout" },
+          clearCredentials: false,
+        };
+      }
+      return {
+        state: { status: "protocol-error", port },
+        clearCredentials: false,
+      };
     }
   }
 };

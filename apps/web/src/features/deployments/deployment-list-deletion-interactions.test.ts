@@ -664,6 +664,42 @@ describe("deployment list deletion interactions", () => {
     }
   });
 
+  it("uses the conflict kind fallback when deletion status returns an empty message", async () => {
+    const target = summary(
+      "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "2026-11-01T00:00:00.000Z",
+    );
+    const harness = createHarness((request) => {
+      if (request.method === "DELETE") {
+        return jsonResponse(
+          {
+            _tag: "ConnectorConflict",
+            message: "",
+            kind: "deletion_in_progress",
+          },
+          409,
+        );
+      }
+      return jsonResponse([target]);
+    });
+    try {
+      const { container, unmount } = await renderScreen(harness);
+      await waitForText(container, target.id);
+      await confirmDelete(container, target.id);
+
+      await waitForText(document.body, "Deletion is already in progress.");
+      expect(dialog()).not.toBeNull();
+      expect(container.textContent).toContain(target.id);
+      expect(dialogInput().value).toBe("confirm");
+      expect(document.body.textContent).not.toContain(
+        "Connector reported a conflict",
+      );
+      await unmount();
+    } finally {
+      harness.registry.dispose();
+    }
+  });
+
   it("preserves deleting state and polling across navigating away and back", async () => {
     const deletingTarget = summary(
       "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",

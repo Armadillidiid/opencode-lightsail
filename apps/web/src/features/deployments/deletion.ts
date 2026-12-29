@@ -1,7 +1,4 @@
-import {
-  ConnectorConflict,
-  ConnectorNotFound,
-} from "@opencode-bazook/client-runtime";
+import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
 import type {
   ConnectorConflictKind,
   DeploymentDeletion,
@@ -89,15 +86,18 @@ const deletionConflictFallbacks: Record<ConnectorConflictKind, string> = {
 };
 
 export const describeDeletionError = (error: unknown): string => {
-  if (error instanceof ConnectorConflict) {
-    const message = error.message.trim();
-    if (message.length > 0) {
-      return message;
+  const failure = classifyConnectorFailure(error);
+  switch (failure.category) {
+    case "conflict": {
+      const message = failure.message.trim();
+      if (message.length > 0) {
+        return message;
+      }
+      return deletionConflictFallbacks[failure.kind ?? "active_operation"];
     }
-    return deletionConflictFallbacks[error.kind ?? "active_operation"];
+    case "not_found":
+      return "The deployment could not be found. It may have been removed.";
+    default:
+      return describeDeploymentError(error);
   }
-  if (error instanceof ConnectorNotFound) {
-    return "The deployment could not be found. It may have been removed.";
-  }
-  return describeDeploymentError(error);
 };

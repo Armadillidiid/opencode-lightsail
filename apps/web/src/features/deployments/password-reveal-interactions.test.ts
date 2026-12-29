@@ -505,4 +505,89 @@ describe("interactive reveal orchestration with connector atoms", () => {
       registry.dispose();
     }
   });
+
+  it("renders permission_denied guidance for a typed 409 from the reveal atom", async () => {
+    const requests: Array<{ readonly method: string; readonly url: string }> =
+      [];
+    const { atoms, registry, fake } = createRevealAtoms((request) => {
+      requests.push(request);
+      if (request.method === "POST") {
+        return jsonResponse(
+          {
+            _tag: "ConnectorPasswordRevealUnavailable",
+            reason: "permission_denied",
+            message: "Operator lacks ssm:GetParameter permission",
+          },
+          409,
+        );
+      }
+      return descriptorResponse();
+    });
+    try {
+      const { container, unmount } = await renderTracked(
+        createElement(
+          RegistryContext.Provider,
+          { value: registry },
+          createElement(AtomRevealSection, { atoms }),
+        ),
+      );
+      await act(async () => {
+        findButton(container, PasswordRevealButtonLabel).click();
+      });
+      await flush();
+
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.url.includes("/deployments/dep-1/password/reveal"),
+        ),
+      ).toBe(true);
+      expect(container.textContent).toContain("Password reveal unavailable");
+      expect(container.textContent).toContain("ssm:GetParameter");
+      expect(container.textContent).toContain("aws/ssm");
+      expect(container.textContent).toContain("MOTD");
+      expect(container.textContent).not.toContain(PasswordRevealButtonLabel);
+      expect(fake.calls.some((call) => call.startsWith("set:"))).toBe(false);
+      await unmount();
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("treats a bare 409 status body as a generic reveal error without inventing a reason", async () => {
+    const { atoms, registry } = createRevealAtoms((request) => {
+      if (request.method === "POST") {
+        return new Response("busy", { status: 409 });
+      }
+      return descriptorResponse();
+    });
+    try {
+      const { container, unmount } = await renderTracked(
+        createElement(
+          RegistryContext.Provider,
+          { value: registry },
+          createElement(AtomRevealSection, { atoms }),
+        ),
+      );
+      await act(async () => {
+        findButton(container, PasswordRevealButtonLabel).click();
+      });
+      await flush();
+
+      expect(container.textContent).toContain("Could not reveal password");
+      expect(container.textContent).toContain("Connector reported a conflict");
+      expect(container.textContent).not.toContain(
+        "Password reveal unavailable",
+      );
+      expect(container.textContent).not.toContain("ssm:GetParameter");
+      expect(container.textContent).not.toContain("MOTD");
+      expect(findButton(container, PasswordRevealButtonLabel).disabled).toBe(
+        false,
+      );
+      await unmount();
+    } finally {
+      registry.dispose();
+    }
+  });
 });

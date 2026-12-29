@@ -1,13 +1,4 @@
-import {
-  ConnectorConflict,
-  ConnectorForbidden,
-  ConnectorInvalidRequest,
-  ConnectorNotFound,
-  ConnectorProtocolError,
-  ConnectorTimeout,
-  ConnectorUnauthorized,
-  ConnectorUnreachable,
-} from "@opencode-bazook/client-runtime";
+import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
 import type { DeploymentFieldError } from "./deployment-form-state.ts";
 
 export type DeploymentSubmitFailureKind =
@@ -44,84 +35,82 @@ const ensureSentence = (message: string): string => {
 export const describeDeploymentFailure = (
   error: unknown,
 ): DeploymentSubmitFailure => {
-  if (error instanceof ConnectorConflict) {
-    return {
-      kind: "conflict",
-      title: "A deployment is already active",
-      message: withPreservedState(
-        "Only one deployment can be active at a time. Wait for it to finish, then retry from this form.",
-      ),
-    };
+  const failure = classifyConnectorFailure(error);
+  switch (failure.category) {
+    case "conflict":
+      return {
+        kind: "conflict",
+        title: "A deployment is already active",
+        message: withPreservedState(
+          "Only one deployment can be active at a time. Wait for it to finish, then retry from this form.",
+        ),
+      };
+    case "unauthorized":
+      return {
+        kind: "unauthorized",
+        title: "Connector session rejected",
+        message: withPreservedState(
+          "Reconnect to the Local connector and try again.",
+        ),
+      };
+    case "forbidden":
+      return {
+        kind: "forbidden",
+        title: "Connector origin rejected",
+        message: withPreservedState(
+          "Open the app from an allowed origin and try again.",
+        ),
+      };
+    case "invalid_request": {
+      const detail = ensureSentence(failure.message);
+      return {
+        kind: "validation",
+        title: "Deployment request was rejected",
+        message: withPreservedState(
+          `${detail === "" ? "The Local connector rejected the deployment request." : detail} Correct the deployment settings and retry.`,
+        ),
+      };
+    }
+    case "not_found":
+      return {
+        kind: "not_found",
+        title: "Deployment not found",
+        message: "The deployment could not be found. It may have been removed.",
+      };
+    case "unreachable":
+      return {
+        kind: "unreachable",
+        title: "Local connector unreachable",
+        message: withPreservedState(
+          "Start the Local connector and confirm it is running, then retry.",
+        ),
+      };
+    case "timeout":
+      return {
+        kind: "timeout",
+        title: "Local connector timed out",
+        message: withPreservedState(
+          "The request timed out waiting for the Local connector. Retry when it is responsive.",
+        ),
+      };
+    case "password_reveal_unavailable":
+    case "protocol":
+      return {
+        kind: "protocol",
+        title: "Unexpected connector response",
+        message: withPreservedState(
+          "Check the connector and web app versions, then retry.",
+        ),
+      };
+    case "unknown":
+      return {
+        kind: "unknown",
+        title: "Could not reach the Local connector",
+        message: withPreservedState(
+          "Check that the Local connector is running, then retry.",
+        ),
+      };
   }
-  if (error instanceof ConnectorUnauthorized) {
-    return {
-      kind: "unauthorized",
-      title: "Connector session rejected",
-      message: withPreservedState(
-        "Reconnect to the Local connector and try again.",
-      ),
-    };
-  }
-  if (error instanceof ConnectorForbidden) {
-    return {
-      kind: "forbidden",
-      title: "Connector origin rejected",
-      message: withPreservedState(
-        "Open the app from an allowed origin and try again.",
-      ),
-    };
-  }
-  if (error instanceof ConnectorInvalidRequest) {
-    const detail = ensureSentence(error.message);
-    return {
-      kind: "validation",
-      title: "Deployment request was rejected",
-      message: withPreservedState(
-        `${detail === "" ? "The Local connector rejected the deployment request." : detail} Correct the deployment settings and retry.`,
-      ),
-    };
-  }
-  if (error instanceof ConnectorNotFound) {
-    return {
-      kind: "not_found",
-      title: "Deployment not found",
-      message: "The deployment could not be found. It may have been removed.",
-    };
-  }
-  if (error instanceof ConnectorUnreachable) {
-    return {
-      kind: "unreachable",
-      title: "Local connector unreachable",
-      message: withPreservedState(
-        "Start the Local connector and confirm it is running, then retry.",
-      ),
-    };
-  }
-  if (error instanceof ConnectorTimeout) {
-    return {
-      kind: "timeout",
-      title: "Local connector timed out",
-      message: withPreservedState(
-        "The request timed out waiting for the Local connector. Retry when it is responsive.",
-      ),
-    };
-  }
-  if (error instanceof ConnectorProtocolError) {
-    return {
-      kind: "protocol",
-      title: "Unexpected connector response",
-      message: withPreservedState(
-        "Check the connector and web app versions, then retry.",
-      ),
-    };
-  }
-  return {
-    kind: "unknown",
-    title: "Could not reach the Local connector",
-    message: withPreservedState(
-      "Check that the Local connector is running, then retry.",
-    ),
-  };
 };
 
 export const describeDeploymentError = (error: unknown): string => {

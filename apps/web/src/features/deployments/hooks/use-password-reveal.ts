@@ -3,7 +3,7 @@ import type {
   DeploymentPasswordRevealResponse,
   PasswordRevealUnavailableReason,
 } from "@opencode-bazook/contracts";
-import { ConnectorPasswordRevealUnavailable } from "@opencode-bazook/client-runtime";
+import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
 import { useEffect, useReducer, useRef } from "react";
 import { copyTextToClipboard } from "#/features/connector/clipboard.ts";
 import {
@@ -28,17 +28,26 @@ export interface PasswordRevealController {
   readonly onHide: () => void;
 }
 
-const failureMessage = (error: unknown): string =>
-  error instanceof Error && error.message.length > 0
-    ? error.message
-    : "Could not reveal password.";
+export interface PasswordRevealFailure {
+  readonly message: string;
+  readonly reason: PasswordRevealUnavailableReason | undefined;
+}
 
-const failureReason = (
+export const describePasswordRevealFailure = (
   error: unknown,
-): PasswordRevealUnavailableReason | undefined =>
-  error instanceof ConnectorPasswordRevealUnavailable
-    ? error.reason
-    : undefined;
+): PasswordRevealFailure => {
+  const failure = classifyConnectorFailure(error);
+  return {
+    message:
+      failure.message.trim().length > 0
+        ? failure.message
+        : "Could not reveal password.",
+    reason:
+      failure.category === "password_reveal_unavailable"
+        ? failure.reason
+        : undefined,
+  };
+};
 
 export function usePasswordReveal({
   id,
@@ -85,10 +94,11 @@ export function usePasswordReveal({
           return;
         }
         pendingRef.current = false;
+        const failure = describePasswordRevealFailure(error);
         dispatch({
           type: "fail",
-          reason: failureReason(error),
-          message: failureMessage(error),
+          reason: failure.reason,
+          message: failure.message,
         });
       }
     })();

@@ -34,13 +34,17 @@ export class OpenCodeBazookStack extends Stack {
     const snapshotPolicy = createSnapshotPolicy(this, config);
 
     if (config.exposure === "caddy" && config.dns.mode === "route53") {
-      const eip = instanceResources.eip;
-      if (eip === undefined) {
+      if (instanceResources.egressKind !== "igw") {
         throw new Error(
           "Route 53 DNS records require internet-gateway placement with an Elastic IP",
         );
       }
-      createDnsRecord(this, config.dns, config.recordName, eip);
+      createDnsRecord(
+        this,
+        config.dns,
+        config.recordName,
+        instanceResources.eip,
+      );
     }
 
     createOutputs(this, config, {

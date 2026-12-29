@@ -228,28 +228,30 @@ export const createInstanceResources = (
   }
   Tags.of(instance).add("Name", config.instanceName);
 
-  let eip: CfnEIP | undefined;
-  let eipAssociation: CfnEIPAssociation | undefined;
-  if (isIgw) {
-    eip = new CfnEIP(scope, "ElasticIp", {
-      domain: "vpc",
-      tags: [
-        { key: "Name", value: `${config.instanceName}-ip` },
-        ...stackTags(),
-      ],
-    });
-    eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
-      allocationId: eip.attrAllocationId,
-      instanceId: instance.instanceId,
-    });
-  }
-
-  return {
+  const baseResources = {
     keyPair,
     securityGroup,
     role,
     instance,
     bootstrapAsset,
+  };
+
+  if (network.egressKind !== "igw") {
+    return { ...baseResources, egressKind: "nat" };
+  }
+
+  const eip = new CfnEIP(scope, "ElasticIp", {
+    domain: "vpc",
+    tags: [{ key: "Name", value: `${config.instanceName}-ip` }, ...stackTags()],
+  });
+  const eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
+    allocationId: eip.attrAllocationId,
+    instanceId: instance.instanceId,
+  });
+
+  return {
+    ...baseResources,
+    egressKind: "igw",
     eip,
     eipAssociation,
   };

@@ -25,19 +25,29 @@ export interface OpenCodeBazookStackProps extends StackProps {
   assetsDir?: string;
 }
 
-export interface InstanceResources {
+interface InstanceResourcesBase {
   readonly keyPair: KeyPair;
   readonly securityGroup: SecurityGroup;
   readonly role: Role;
   readonly instance: Instance;
   readonly bootstrapAsset: Asset;
-  /** Present only for internet-gateway placement. */
-  readonly eip: CfnEIP | undefined;
-  /** Present only for internet-gateway placement. */
-  readonly eipAssociation: CfnEIPAssociation | undefined;
 }
 
-export interface StackResources extends InstanceResources {
+/** Internet-gateway placement owns an Elastic IP and its instance association. */
+export interface IgwInstanceResources extends InstanceResourcesBase {
+  readonly egressKind: "igw";
+  readonly eip: CfnEIP;
+  readonly eipAssociation: CfnEIPAssociation;
+}
+
+/** NAT placement has no public IPv4 address and therefore no Elastic IP. */
+export interface NatInstanceResources extends InstanceResourcesBase {
+  readonly egressKind: "nat";
+}
+
+export type InstanceResources = IgwInstanceResources | NatInstanceResources;
+
+export type StackResources = InstanceResources & {
   readonly bucket: Bucket;
   readonly snapshotPolicy: CfnLifecyclePolicy;
-}
+};

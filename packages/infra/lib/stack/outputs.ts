@@ -31,7 +31,8 @@ export const createOutputs = (
   config: ResolvedConfig,
   resources: StackResources,
 ): void => {
-  const publicIp = resources.eip?.attrPublicIp ?? "";
+  const publicIp =
+    resources.egressKind === "igw" ? resources.eip.attrPublicIp : "";
   new CfnOutput(scope, "PublicIp", { value: publicIp });
   new CfnOutput(scope, "BucketName", { value: config.bucketName });
   new CfnOutput(scope, "Hostname", { value: hostnameOutput(config) });

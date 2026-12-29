@@ -10,12 +10,12 @@ import {
 import {
   ConnectorInternalError,
   ConnectorInvalidRequest,
-  ConnectorPasswordRevealUnavailable,
   ConnectorSchemaError,
 } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { RevealUnavailable } from "../src/deployments/errors.ts";
 import {
   DeploymentService,
   type DeploymentServiceService,
@@ -305,7 +305,7 @@ const revealUnavailableService: DeploymentServiceService = {
   ...UnusedDeploymentService,
   revealPassword: () =>
     Effect.fail(
-      new ConnectorPasswordRevealUnavailable({
+      new RevealUnavailable({
         message: "Password reveal is no longer available",
         reason: "already_revealed",
       }),

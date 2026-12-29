@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Result } from "effect";
-import {
-  ConnectorNotFound,
-  ConnectorPasswordRevealUnavailable,
-} from "@opencode-bazook/contracts";
 import { CdkToolkitError } from "../src/deployments/cdk-toolkit.ts";
+import {
+  DeploymentNotFound,
+  RevealUnavailable,
+} from "../src/deployments/errors.ts";
 import type {
   SecretsParameterReadResult,
   SsmSecretsAdapter,
@@ -90,7 +90,7 @@ describe("Deployment password reveal", () => {
             const second = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(second, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(second, RevealUnavailable);
             assert.strictEqual(second.reason, "already_revealed");
             assert.notInclude(second.message, secret);
 
@@ -142,7 +142,7 @@ describe("Deployment password reveal", () => {
           assert.deepStrictEqual(calls, [false]);
           assert.notInclude(JSON.stringify(succeeded), "existing-password");
           const error = yield* Effect.flip(service.revealPassword(created.id));
-          assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+          assert.instanceOf(error, RevealUnavailable);
           assert.strictEqual(error.reason, "existing_parameter");
         }),
       {},
@@ -187,7 +187,7 @@ describe("Deployment password reveal", () => {
             const error = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(error, RevealUnavailable);
             assert.strictEqual(error.reason, "permission_denied");
           }),
         {},
@@ -278,7 +278,7 @@ describe("Deployment password reveal", () => {
             const error = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(error, RevealUnavailable);
             assert.strictEqual(error.reason, "unavailable");
           }),
         {},
@@ -329,7 +329,7 @@ describe("Deployment password reveal", () => {
           });
           assert.notInclude(JSON.stringify(failed), "must-not-be-held");
           const error = yield* Effect.flip(service.revealPassword(created.id));
-          assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+          assert.instanceOf(error, RevealUnavailable);
           assert.strictEqual(error.reason, "not_succeeded");
         }),
       {},
@@ -377,10 +377,7 @@ describe("Deployment password reveal", () => {
           assert.strictEqual(failures.length, 2);
           assert.strictEqual(successes[0]?.success.password, secret);
           for (const failure of failures) {
-            assert.instanceOf(
-              failure.failure,
-              ConnectorPasswordRevealUnavailable,
-            );
+            assert.instanceOf(failure.failure, RevealUnavailable);
             assert.strictEqual(failure.failure.reason, "already_revealed");
             assert.notInclude(failure.failure.message, secret);
           }
@@ -398,8 +395,8 @@ describe("Deployment password reveal", () => {
           const error = yield* Effect.flip(
             service.revealPassword("missing-id"),
           );
-          assert.instanceOf(error, ConnectorNotFound);
-          assert.strictEqual(error.kind, "deployment");
+          assert.instanceOf(error, DeploymentNotFound);
+          assert.strictEqual(error.deploymentId, "missing-id");
         }),
     ),
   );

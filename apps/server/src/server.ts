@@ -28,6 +28,12 @@ import {
 } from "./deployments/service.ts";
 import { SsmSecretsLive } from "./deployments/ssm.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
+import {
+  toConnectorCreateDeploymentError,
+  toConnectorDeleteDeploymentError,
+  toConnectorNotFound,
+  toConnectorRevealDeploymentPasswordError,
+} from "./http/errors.ts";
 import { schemaErrorLayer } from "./http/failed-request.ts";
 import {
   HeaderRedactionLive,
@@ -88,7 +94,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           yield* ConnectorPrincipal;
           const identity = yield* AwsIdentity;
           const deployments = yield* DeploymentService;
-          return yield* deployments.create(payload, identity);
+          return yield* deployments
+            .create(payload, identity)
+            .pipe(Effect.mapError(toConnectorCreateDeploymentError));
         },
       ),
       listDeployments: Effect.fn("ConnectorHandlers.listDeployments")(
@@ -112,7 +120,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
         > {
           yield* ConnectorPrincipal;
           const deployments = yield* DeploymentService;
-          return yield* deployments.delete(params.id);
+          return yield* deployments
+            .delete(params.id)
+            .pipe(Effect.mapError(toConnectorDeleteDeploymentError));
         },
       ),
       getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
@@ -125,9 +135,13 @@ export const ConnectorHandlers = HttpApiBuilder.group(
       > {
         yield* ConnectorPrincipal;
         const deployments = yield* DeploymentService;
-        return yield* deployments.get(params.id, {
-          ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
-        });
+        return yield* deployments
+          .get(params.id, {
+            ...(query.afterSeq === undefined
+              ? {}
+              : { afterSeq: query.afterSeq }),
+          })
+          .pipe(Effect.mapError(toConnectorNotFound));
       }),
       revealDeploymentPassword: Effect.fn(
         "ConnectorHandlers.revealDeploymentPassword",
@@ -140,7 +154,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
       > {
         yield* ConnectorPrincipal;
         const deployments = yield* DeploymentService;
-        const body = yield* deployments.revealPassword(params.id);
+        const body = yield* deployments
+          .revealPassword(params.id)
+          .pipe(Effect.mapError(toConnectorRevealDeploymentPasswordError));
         return HttpApiSchema.withHeaders({
           body,
           headers: { "cache-control": "no-store" },

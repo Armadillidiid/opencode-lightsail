@@ -1,4 +1,5 @@
 import type { Readable, Writable } from "node:stream";
+import { parseArgs } from "node:util";
 import {
   encodeConnectorFragment,
   parseConnectorPortInput,
@@ -90,79 +91,138 @@ const invalidPort = (value: string): ParsedCliArgs => ({
     cliUsage,
 });
 
-/**
- * Parse CLI flags. Supports --port, --profile, --yes, --open, --help, and
- * --version; unknown arguments and invalid port/profile values fail clearly
- * instead of being silently ignored.
- */
-export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
-  let yes = false;
-  let open = false;
-  let help = false;
-  let version = false;
-  let port: number | undefined;
-  let profile: string | undefined;
+const cliFlagOptions = {
+  port: { type: "string" },
+  profile: { type: "string" },
+  yes: { type: "boolean" },
+  open: { type: "boolean" },
+  help: { type: "boolean" },
+  version: { type: "boolean" },
+} as const;
 
+const missingValue = (flag: string): ParsedCliArgs => ({
+  ok: false,
+  error: "Missing value for " + flag + "\n" + cliUsage,
+});
+
+const unknownArgument = (arg: string): ParsedCliArgs => ({
+  ok: false,
+  error: "Unknown argument: " + arg + "\n" + cliUsage,
+});
+
+/**
+ * parseArgs rejects separate option values that start with "-" as ambiguous.
+ * This CLI accepts single-dash values such as negative numbers ("--port -1")
+ * and reports them through port/profile validation instead, while "--" flags
+ * remain missing values. Normalize those values to inline form first.
+ */
+const normalizeOptionValues = (argv: readonly string[]): string[] => {
+  const normalized: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--yes") {
-      yes = true;
-    } else if (arg === "--open") {
-      open = true;
-    } else if (arg === "--help") {
-      help = true;
-    } else if (arg === "--version") {
-      version = true;
-    } else if (arg === "--port" || arg.startsWith("--port=")) {
-      const inline = arg.startsWith("--port=");
-      const value = inline ? arg.slice("--port=".length) : argv.at(index + 1);
-      if (
-        value === undefined ||
-        (inline && value.length === 0) ||
-        (!inline && value.startsWith("--"))
-      ) {
-        return {
-          ok: false,
-          error: "Missing value for --port\n" + cliUsage,
-        };
-      }
-      if (!inline) {
-        index += 1;
-      }
-      const parsedPort = parseConnectorPortInput(value);
-      if (Result.isFailure(parsedPort)) {
-        return invalidPort(value);
-      }
-      port = parsedPort.success;
-    } else if (arg === "--profile" || arg.startsWith("--profile=")) {
-      const inline = arg.startsWith("--profile=");
-      const value = inline
-        ? arg.slice("--profile=".length)
-        : argv.at(index + 1);
-      const trimmed = value?.trim();
-      if (
-        trimmed === undefined ||
-        trimmed.length === 0 ||
-        (!inline && value?.startsWith("--") === true)
-      ) {
-        return {
-          ok: false,
-          error: "Missing value for --profile\n" + cliUsage,
-        };
-      }
-      if (!inline) {
-        index += 1;
-      }
-      profile = trimmed;
+    const next = argv.at(index + 1);
+    if (
+      (arg === "--port" || arg === "--profile") &&
+      next !== undefined &&
+      next.startsWith("-") &&
+      !next.startsWith("--")
+    ) {
+      normalized.push(arg + "=" + next);
+      index += 1;
     } else {
-      return {
-        ok: false,
-        error: "Unknown argument: " + arg + "\n" + cliUsage,
-      };
+      normalized.push(arg);
     }
   }
+  return normalized;
+};
 
-  return { ok: true, options: { yes, open, help, version, port, profile } };
+const parseArgsFailure = (error: unknown): ParsedCliArgs => {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  const message = errorMessage(error);
+
+  if (code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE") {
+    if (message.includes("'--port")) {
+      return missingValue("--port");
+    }
+    if (message.includes("'--profile")) {
+      return missingValue("--profile");
+    }
+  }
+  if (code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
+    const arg = /Unknown option '([^']+)'/.exec(message)?.[1];
+    if (arg !== undefined) {
+      return unknownArgument(arg);
+    }
+  }
+  if (code === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL") {
+    const arg = /Unexpected argument '([^']+)'/.exec(message)?.[1];
+    if (arg !== undefined) {
+      return unknownArgument(arg);
+    }
+  }
+  return { ok: false, error: message + "\n" + cliUsage };
+};
+
+/**
+ * Parse CLI flags with node:util.parseArgs. Supports --port, --profile, --yes,
+ * --open, --help, and --version; unknown arguments and invalid port/profile
+ * values fail clearly instead of being silently ignored.
+ */
+export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
+  let parseResult;
+  try {
+    parseResult = parseArgs({
+      args: normalizeOptionValues(argv),
+      options: cliFlagOptions,
+      strict: true,
+      allowPositionals: false,
+      tokens: true,
+    });
+  } catch (error) {
+    return parseArgsFailure(error);
+  }
+
+  if (parseResult.tokens.some((token) => token.kind === "option-terminator")) {
+    return unknownArgument("--");
+  }
+
+  const { port: rawPort, profile: rawProfile } = parseResult.values;
+
+  let port: number | undefined;
+  if (rawPort !== undefined) {
+    if (rawPort.length === 0) {
+      return missingValue("--port");
+    }
+    const parsedPort = parseConnectorPortInput(rawPort);
+    if (Result.isFailure(parsedPort)) {
+      return invalidPort(rawPort);
+    }
+    port = parsedPort.success;
+  }
+
+  let profile: string | undefined;
+  if (rawProfile !== undefined) {
+    const trimmed = rawProfile.trim();
+    if (trimmed.length === 0) {
+      return missingValue("--profile");
+    }
+    profile = trimmed;
+  }
+
+  return {
+    ok: true,
+    options: {
+      yes: parseResult.values.yes ?? false,
+      open: parseResult.values.open ?? false,
+      help: parseResult.values.help ?? false,
+      version: parseResult.values.version ?? false,
+      port,
+      profile,
+    },
+  };
 };
 
 /**

@@ -6,25 +6,28 @@ import {
   clackProfileMessage,
   consentPrompt,
   consentWarning,
-  createClackAuthSpinner,
-  isInteractiveTerminal,
-  normalizeAwsProfile,
   promptClackConfirm,
   promptClackProfile,
   promptConsent,
-  shouldUseColor,
+  showClackConsentIntro,
+} from "../src/auth/terminal-prompts.ts";
+import {
+  createClackAuthSpinner,
   showClackAuthenticated,
   showClackConnectBox,
   showClackConnectionStatus,
-  showClackConsentIntro,
   showClackLoginWarning,
   showClackServerExited,
+} from "../src/auth/terminal-status.ts";
+import {
+  isInteractiveTerminal,
+  shouldUseColor,
   styleBoldUnderlineCyan,
   styleCyan,
   styleDim,
   styleGreen,
   styleOrange,
-} from "../src/auth/consent.ts";
+} from "../src/auth/terminal-style.ts";
 
 const escape = "\u001b";
 const orangeAnsi = (text: string): string =>
@@ -246,14 +249,6 @@ describe("clack consent prompt", () => {
       async () => CANCEL_SYMBOL,
     );
     assert.strictEqual(cancelled, undefined);
-  });
-
-  it("normalizes AWS profile input", () => {
-    assert.strictEqual(normalizeAwsProfile(" work "), "work");
-    assert.strictEqual(normalizeAwsProfile(""), undefined);
-    assert.strictEqual(normalizeAwsProfile("default"), "default");
-    assert.strictEqual(normalizeAwsProfile("DEFAULT"), "DEFAULT");
-    assert.strictEqual(normalizeAwsProfile(undefined), undefined);
   });
 
   it("uses the explicit line fallback on non-interactive streams", async () => {

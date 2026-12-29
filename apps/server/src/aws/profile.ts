@@ -16,6 +16,19 @@ export type AwsProfiles = Readonly<Record<string, AwsProfile | undefined>>;
 const nonEmpty = (value: string | undefined): string | undefined =>
   value !== undefined && value.length > 0 ? value : undefined;
 
+export const normalizeAwsProfile = (
+  value: string | undefined,
+): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return trimmed;
+};
+
 /** Effective profile used to interpret AWS config and SSO settings. */
 export const resolveEffectiveAwsProfile = (
   profile: string | undefined,

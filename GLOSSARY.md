@@ -110,6 +110,14 @@ The default Client screen shown when no Connector session exists. It presents Lo
 
 The process on the operator's computer that gives the hosted frontend access to infrastructure operations. There is one Local connector per operator machine. It binds only to loopback and is reached only by the frontend, not by other local processes. It does not host OpenCode sessions.
 
+## Deployment
+
+One tracked attempt by the Local connector to synthesize and deploy the `OpenCodeBazook` stack through the AWS CDK Toolkit Library using the active AWS identity. A Deployment moves from queued through running phases and ends succeeded or failed, and records Deployment events. The Local connector runs at most one Deployment at a time. The first slice deploys only the single `OpenCodeBazook` stack; a future slice creates one stack per Deployment request.
+
+## Deployment event
+
+An ordered, timestamped progress message emitted during a Deployment and exposed to the authenticated frontend. It carries a sequence number, timestamp, level, and message, and never contains secret values.
+
 ## Provider credential
 
 An API key or OAuth token used by the OpenCode server to call a model provider. Env-style provider credentials belong in the [Secrets parameter](#secrets-parameter) and are written to root-only `/opt/opencode/secrets.env`. They never belong in CDK context, the template, user data, the bootstrap asset, the Backup bucket, or logs. OpenCode-managed provider credentials may also live in the OpenCode database and are treated as secrets in S3 backups.

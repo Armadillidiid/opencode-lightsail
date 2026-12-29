@@ -66,7 +66,7 @@ import {
   connectorStatePort,
   shouldAutoRetry,
   visibleHealthState,
-} from "./retry-policy.ts";
+} from "#/lib/connector-policy.ts";
 import { useConnector } from "./use-connector.ts";
 
 const packageManagerItems = packageManagerOptions.map((option) => ({
@@ -223,8 +223,19 @@ export function ConnectorConnectPage() {
     [portInput],
   );
   const healthPort = parsedPort.ok ? parsedPort.port : undefined;
-  const connector = useConnector({ healthPort });
-  const { state, authError } = connector;
+  const connector = useConnector();
+  const { state, authError, setHealthPort } = connector;
+
+  useEffect(() => {
+    setHealthPort(healthPort);
+  }, [healthPort, setHealthPort]);
+
+  useEffect(
+    () => () => {
+      setHealthPort(undefined);
+    },
+    [setHealthPort],
+  );
 
   const presentation = presentConnectorStatus(state);
   const command = buildConnectorCommand(

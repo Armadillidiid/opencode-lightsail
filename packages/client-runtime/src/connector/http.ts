@@ -1,11 +1,19 @@
 import {
   Api,
   ConnectorAuth,
+  ConnectorConflict,
   ConnectorForbidden,
   ConnectorInvalidRequest,
+  ConnectorNotFound,
   ConnectorUnauthorized,
   SystemApi,
+  type AwsIdentity,
   type ConnectorDescriptor,
+  type DeploymentCreated,
+  type DeploymentQuery,
+  type DeploymentRequest,
+  type DeploymentSnapshot,
+  type DeploymentSummary,
   type Health,
 } from "@opencode-bazook/contracts";
 import {
@@ -26,8 +34,10 @@ import {
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
 export {
+  ConnectorConflict,
   ConnectorForbidden,
   ConnectorInvalidRequest,
+  ConnectorNotFound,
   ConnectorUnauthorized,
 } from "@opencode-bazook/contracts";
 
@@ -59,7 +69,9 @@ export class ConnectorProtocolError extends Schema.TaggedError<ConnectorProtocol
 export type ConnectorContractError =
   | ConnectorUnauthorized
   | ConnectorForbidden
-  | ConnectorInvalidRequest;
+  | ConnectorInvalidRequest
+  | ConnectorNotFound
+  | ConnectorConflict;
 
 export type ConnectorClientError =
   | ConnectorContractError
@@ -71,6 +83,8 @@ const DeclaredContractErrorClasses = [
   ConnectorUnauthorized,
   ConnectorForbidden,
   ConnectorInvalidRequest,
+  ConnectorNotFound,
+  ConnectorConflict,
 ] as const;
 
 const isDeclaredContractError = (
@@ -147,6 +161,21 @@ const classifyError = (error: unknown): ConnectorClientError => {
             reason: "origin_not_allowed",
           });
         }
+        if (status === 400) {
+          return new ConnectorInvalidRequest({
+            message: "Connector rejected the request as invalid",
+          });
+        }
+        if (status === 404) {
+          return new ConnectorNotFound({
+            message: "Connector resource was not found",
+          });
+        }
+        if (status === 409) {
+          return new ConnectorConflict({
+            message: "Connector reported a conflict",
+          });
+        }
         return protocolError(
           `Connector returned unexpected status ${status}`,
           reason,
@@ -178,6 +207,18 @@ export interface ConnectorHttpShape {
     ConnectorDescriptor,
     ConnectorClientError
   >;
+  readonly awsIdentity: () => Effect.Effect<AwsIdentity, ConnectorClientError>;
+  readonly createDeployment: (
+    request: DeploymentRequest,
+  ) => Effect.Effect<DeploymentCreated, ConnectorClientError>;
+  readonly listDeployments: () => Effect.Effect<
+    ReadonlyArray<DeploymentSummary>,
+    ConnectorClientError
+  >;
+  readonly getDeployment: (
+    id: string,
+    options?: DeploymentQuery,
+  ) => Effect.Effect<DeploymentSnapshot, ConnectorClientError>;
 }
 
 export class ConnectorHttp extends Context.Service<
@@ -275,8 +316,37 @@ const makeConnectorHttp = (
       const describe: ConnectorHttpShape["describe"] = Effect.fn(
         "ConnectorHttp.describe",
       )(() => run(client.connector.describe()));
+      const awsIdentity: ConnectorHttpShape["awsIdentity"] = Effect.fn(
+        "ConnectorHttp.awsIdentity",
+      )(() => run(client.connector.awsIdentity()));
+      const createDeployment: ConnectorHttpShape["createDeployment"] =
+        Effect.fn("ConnectorHttp.createDeployment")((request) =>
+          run(client.connector.createDeployment({ payload: request })),
+        );
+      const listDeployments: ConnectorHttpShape["listDeployments"] = Effect.fn(
+        "ConnectorHttp.listDeployments",
+      )(() => run(client.connector.listDeployments()));
+      const getDeployment: ConnectorHttpShape["getDeployment"] = Effect.fn(
+        "ConnectorHttp.getDeployment",
+      )((id, options) =>
+        run(
+          client.connector.getDeployment({
+            params: { id },
+            query:
+              options?.afterSeq === undefined
+                ? {}
+                : { afterSeq: options.afterSeq },
+          }),
+        ),
+      );
 
-      return { describe };
+      return {
+        describe,
+        awsIdentity,
+        createDeployment,
+        listDeployments,
+        getDeployment,
+      };
     },
   );
 

@@ -17,7 +17,9 @@ export const deletionView = (
   }
 };
 
-export const baseRecordView = (record: DeploymentRecord): DeploymentSummary => ({
+export const baseRecordView = (
+  record: DeploymentRecord,
+): DeploymentSummary => ({
   id: record.identity.id,
   stackId: record.identity.stackId,
   status: record.status,

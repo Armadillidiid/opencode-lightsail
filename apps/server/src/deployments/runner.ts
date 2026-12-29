@@ -134,9 +134,7 @@ export const runDeployment = Effect.fn("DeploymentRunner.run")(function* (
   const failure = describeFailure(Cause.squash(exit.cause));
   const message = redactLogText(failure.message);
   const error: DeploymentErrorPayload =
-    failure.kind === undefined
-      ? { message }
-      : { message, kind: failure.kind };
+    failure.kind === undefined ? { message } : { message, kind: failure.kind };
   yield* deps.updateState((state) =>
     finishDeploymentFailure(state, id, {
       error,

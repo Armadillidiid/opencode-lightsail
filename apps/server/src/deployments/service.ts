@@ -186,40 +186,40 @@ export const makeDeploymentServiceLive = (
         return snapshotOf(record, afterSeq ?? 0);
       });
 
-      const deleteDeployment = Effect.fn("DeploymentService.delete")(
-        function* (id: string) {
-          const transition = yield* Ref.modify(stateRef, (state) =>
-            planDeletion(state, id, {
-              startedAt: now(),
-              timestamp: now(),
-            }),
-          );
-          switch (transition.outcome) {
-            case "missing":
-              return yield* Effect.fail(notFound(id));
-            case "conflict":
-              return yield* Effect.fail(
-                new DeploymentConflict({
-                  message: transition.decision.message,
-                  kind: transition.decision.conflictKind,
-                }),
-              );
-            case "started": {
-              const snapshot = snapshotOf(transition.record);
-              yield* Effect.forkIn(
-                runDeletion(
-                  deletionDeps,
-                  id,
-                  transition.identity,
-                  transition.target,
-                ),
-                scope,
-              );
-              return snapshot;
-            }
+      const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
+        id: string,
+      ) {
+        const transition = yield* Ref.modify(stateRef, (state) =>
+          planDeletion(state, id, {
+            startedAt: now(),
+            timestamp: now(),
+          }),
+        );
+        switch (transition.outcome) {
+          case "missing":
+            return yield* Effect.fail(notFound(id));
+          case "conflict":
+            return yield* Effect.fail(
+              new DeploymentConflict({
+                message: transition.decision.message,
+                kind: transition.decision.conflictKind,
+              }),
+            );
+          case "started": {
+            const snapshot = snapshotOf(transition.record);
+            yield* Effect.forkIn(
+              runDeletion(
+                deletionDeps,
+                id,
+                transition.identity,
+                transition.target,
+              ),
+              scope,
+            );
+            return snapshot;
           }
-        },
-      );
+        }
+      });
 
       const revealPassword = Effect.fn("DeploymentService.revealPassword")(
         function* (id: string) {

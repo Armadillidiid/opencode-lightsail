@@ -21,11 +21,7 @@ import {
   type RevealSlot,
 } from "./password-reveal.ts";
 
-export {
-  baseRecordView,
-  listSummaries,
-  snapshotOf,
-} from "./snapshots.ts";
+export { baseRecordView, listSummaries, snapshotOf } from "./snapshots.ts";
 
 export const FinishedRetentionLimit = 20;
 export const DeletedTombstoneRetentionLimit = 20;

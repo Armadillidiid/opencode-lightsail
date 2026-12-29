@@ -265,6 +265,88 @@ describe("DeploymentService", () => {
   );
 
   it.live(
+    "records the bootstrapping phase and continues the same deployment to success",
+    () =>
+      withService(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("bootstrapping");
+              yield* input.onEvent("info", "bootstrapping environment");
+              yield* input.onPhase("synthesizing");
+              yield* input.onPhase("deploying");
+              yield* input.onPhase("finalizing");
+              return outputs;
+            }),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const created = yield* service.create(makeRequest(), identity);
+            const snapshot = yield* waitForSnapshot(
+              service,
+              created.id,
+              (current) => current.status === "succeeded",
+            );
+            assert.strictEqual(snapshot.status, "succeeded");
+            assert.strictEqual(snapshot.phase, "finalizing");
+            assert.deepStrictEqual(snapshot.outputs, outputs);
+            assert.ok(
+              snapshot.events.some(
+                (event) => event.message === "Phase: bootstrapping",
+              ),
+            );
+            assert.ok(
+              snapshot.events.some(
+                (event) => event.message === "bootstrapping environment",
+              ),
+            );
+            assertOrderedEvents(snapshot);
+          }),
+      ),
+  );
+
+  it.live(
+    "marks bootstrap failures failed in the bootstrapping phase with no outputs",
+    () =>
+      withService(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("bootstrapping");
+              return yield* Effect.fail(
+                new CdkToolkitError(
+                  "bootstrap",
+                  "CDK bootstrap failed: bootstrap denied",
+                ),
+              );
+            }),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const created = yield* service.create(makeRequest(), identity);
+            const failed = yield* waitForSnapshot(
+              service,
+              created.id,
+              (snapshot) => snapshot.status === "failed",
+            );
+            assert.strictEqual(failed.phase, "bootstrapping");
+            assert.deepStrictEqual(failed.error, {
+              message: "CDK bootstrap failed: bootstrap denied",
+              kind: "bootstrap",
+            });
+            assert.isUndefined(failed.outputs);
+            assert.isString(failed.finishedAt);
+            assert.ok(
+              failed.events.every(
+                (event) => event.message !== "Phase: synthesizing",
+              ),
+            );
+            assertOrderedEvents(failed);
+          }),
+      ),
+  );
+
+  it.live(
     "propagates identity account, profile, region override, and context to the adapter",
     () =>
       Effect.gen(function* () {

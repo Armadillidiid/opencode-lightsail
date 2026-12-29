@@ -1,10 +1,12 @@
 import { Context, Effect, Layer } from "effect";
 import {
   BaseCredentials,
+  BootstrapEnvironments,
   StackSelectionStrategy,
   Toolkit,
   type AssemblyBuilder,
   type AssemblyBuilderProps,
+  type BootstrapOptions,
   type DeployOptions,
   type FromAssemblyBuilderOptions,
   type ICloudAssemblySource,
@@ -74,6 +76,10 @@ export class CdkToolkit extends Context.Service<
 >()("opencode-bazook/server/CdkToolkit") {}
 
 export interface ToolkitClient {
+  bootstrap(
+    environments: BootstrapEnvironments,
+    options?: BootstrapOptions,
+  ): Promise<unknown>;
   fromAssemblyBuilder(
     builder: AssemblyBuilder,
     props?: FromAssemblyBuilderOptions,
@@ -122,6 +128,10 @@ export interface CdkToolkitAdapterDeps {
   readonly createCloudFormationClient?: (
     config: AwsClientConfig,
   ) => CloudFormationClientLike;
+  readonly createBootstrapEnvironments?: (
+    account: string,
+    region: string,
+  ) => BootstrapEnvironments;
   readonly resolveAssetsDir?: () => string;
 }
 
@@ -210,6 +220,42 @@ export const createToolkitIoHost = (
   };
 };
 
+const CDK_BOOTSTRAP_STACK_NAME = "CDKToolkit";
+
+const errorName = (error: unknown): string => {
+  if (typeof error !== "object" || error === null || !("name" in error)) {
+    return "";
+  }
+  return typeof error.name === "string" ? error.name : "";
+};
+
+const isMissingBootstrapStack = (error: unknown): boolean => {
+  const name = errorName(error);
+  const message = errorMessage(error);
+  if (/stack with id .+ does not exist/i.test(message)) {
+    return true;
+  }
+  return name === "ValidationError" && /does not exist/i.test(message);
+};
+
+const bootstrapCheckError = (error: unknown): CdkToolkitError => {
+  if (error instanceof CdkToolkitError) return error;
+  return new CdkToolkitError(
+    "bootstrap",
+    "Unable to check CDK bootstrap stack: " + errorMessage(error),
+    { cause: error },
+  );
+};
+
+const bootstrapError = (error: unknown): CdkToolkitError => {
+  if (error instanceof CdkToolkitError) return error;
+  return new CdkToolkitError(
+    "bootstrap",
+    "CDK bootstrap failed: " + errorMessage(error),
+    { cause: error },
+  );
+};
+
 const requiredOutputs = [
   "PublicIp",
   "BucketName",
@@ -290,11 +336,47 @@ export const createCdkToolkitAdapter = (
   const createEc2Client = deps.createEc2Client ?? createDefaultEc2Client;
   const createCloudFormationClient =
     deps.createCloudFormationClient ?? createDefaultCloudFormationClient;
+  const createBootstrapEnvironments =
+    deps.createBootstrapEnvironments ??
+    ((account: string, region: string) =>
+      BootstrapEnvironments.fromList(["aws://" + account + "/" + region]));
   const resolveAssetsDir = deps.resolveAssetsDir ?? resolveInfraAssetsDir;
 
   return {
     deploy: (input) =>
       Effect.gen(function* () {
+        const cloudFormation = createCloudFormationClient({
+          region: input.region,
+          profile: input.profile,
+        });
+        const bootstrapCheck = yield* Effect.promise(async () => {
+          try {
+            const response = await cloudFormation.send(
+              new DescribeStacksCommand({
+                StackName: CDK_BOOTSTRAP_STACK_NAME,
+              }),
+            );
+            return {
+              kind: "result" as const,
+              exists: (response.Stacks?.length ?? 0) > 0,
+            };
+          } catch (error) {
+            return { kind: "error" as const, error };
+          }
+        });
+        let needsBootstrap = false;
+        if (bootstrapCheck.kind === "error") {
+          if (!isMissingBootstrapStack(bootstrapCheck.error)) {
+            yield* input.onPhase("bootstrapping");
+            return yield* Effect.fail(
+              bootstrapCheckError(bootstrapCheck.error),
+            );
+          }
+          needsBootstrap = true;
+        } else if (!bootstrapCheck.exists) {
+          needsBootstrap = true;
+        }
+
         const ioHost = createToolkitIoHost(input.onEvent);
         const toolkit = yield* Effect.try({
           try: () =>
@@ -307,6 +389,19 @@ export const createCdkToolkitAdapter = (
             ),
           catch: synthError,
         });
+
+        if (needsBootstrap) {
+          yield* input.onPhase("bootstrapping");
+          const environments = createBootstrapEnvironments(
+            input.account,
+            input.region,
+          );
+          yield* Effect.tryPromise({
+            try: () => toolkit.bootstrap(environments),
+            catch: bootstrapError,
+          });
+        }
+
         const selector = {
           strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
           patterns: [input.stackId],
@@ -366,10 +461,6 @@ export const createCdkToolkitAdapter = (
           });
 
           yield* input.onPhase("finalizing");
-          const cloudFormation = createCloudFormationClient({
-            region: input.region,
-            profile: input.profile,
-          });
           return yield* Effect.tryPromise({
             try: () => fetchStackOutputs(cloudFormation, input.stackId),
             catch: outputsError,

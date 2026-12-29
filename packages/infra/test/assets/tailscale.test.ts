@@ -16,10 +16,10 @@ import {
   assertShellSyntax,
   readAsset,
   TAILSCALE_FIXTURE,
-  TEST_DEPLOYMENT_ID,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
 } from "../helpers.ts";
 
-const AUTH_PARAM = `/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key`;
+const AUTH_PARAM = TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME;
 const setup = renderTailscaleSetupScript(TAILSCALE_FIXTURE);
 const asset = readAsset("tailscale-setup.sh");
 const tempDir = mkdtempSync(join(tmpdir(), "opencode-tailscale-test-"));

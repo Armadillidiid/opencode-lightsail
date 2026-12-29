@@ -13,11 +13,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   extractInstalledFile,
   renderFixture,
-  TEST_DEPLOYMENT_ID,
+  TEST_SECRETS_PARAMETER_NAME,
 } from "../helpers.ts";
 
 const script = renderFixture();
-const PARAMETER_NAME = `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`;
+const PARAMETER_NAME = TEST_SECRETS_PARAMETER_NAME;
 const fetch = extractInstalledFile(
   script,
   "/opt/opencode/bin/fetch-secrets.sh",

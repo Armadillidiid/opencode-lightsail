@@ -36,6 +36,10 @@ import {
   type RevealSlot,
 } from "./password-reveal.ts";
 import {
+  createDeploymentIdentity,
+  type DeploymentIdentity,
+} from "./identity.ts";
+import {
   validateDeploymentRequest,
   type ValidatedDeploymentInput,
 } from "./request.ts";
@@ -43,8 +47,7 @@ import {
 const FinishedRetentionLimit = 20;
 
 interface DeploymentRecord {
-  readonly id: string;
-  readonly stackId: string;
+  readonly identity: DeploymentIdentity;
   status: DeploymentStatus;
   phase: DeploymentPhase;
   readonly createdAt: string;
@@ -113,8 +116,8 @@ const isTerminal = (status: DeploymentStatus): boolean =>
   status === "succeeded" || status === "failed";
 
 const baseRecordView = (record: DeploymentRecord) => ({
-  id: record.id,
-  stackId: record.stackId,
+  id: record.identity.id,
+  stackId: record.identity.stackId,
   status: record.status,
   phase: record.phase,
   createdAt: record.createdAt,
@@ -140,7 +143,9 @@ const pruneFinished = (
   activeId: string | null,
 ): ReadonlyMap<string, DeploymentRecord> => {
   const finished = [...records.values()]
-    .filter((record) => isTerminal(record.status) && record.id !== activeId)
+    .filter(
+      (record) => isTerminal(record.status) && record.identity.id !== activeId,
+    )
     .sort((left, right) => left.order - right.order);
   if (finished.length <= FinishedRetentionLimit) {
     return records;
@@ -148,7 +153,7 @@ const pruneFinished = (
   const evicted = finished.slice(0, finished.length - FinishedRetentionLimit);
   const next = new Map(records);
   for (const record of evicted) {
-    next.delete(record.id);
+    next.delete(record.identity.id);
   }
   return next;
 };
@@ -305,11 +310,11 @@ export const makeDeploymentServiceLive = (
         });
 
       const runDeployment = (
-        id: string,
-        stackId: string,
+        deploymentIdentity: DeploymentIdentity,
         validated: ValidatedDeploymentInput,
-      ): Effect.Effect<void> =>
-        Effect.gen(function* () {
+      ): Effect.Effect<void> => {
+        const id = deploymentIdentity.id;
+        return Effect.gen(function* () {
           yield* updateRecord(id, (record) => {
             if (record.status !== "queued") return;
             record.status = "running";
@@ -330,7 +335,7 @@ export const makeDeploymentServiceLive = (
 
           const exit = yield* Effect.exit(
             toolkit.deploy({
-              stackId,
+              identity: deploymentIdentity,
               account: validated.account,
               region: validated.region,
               profile: validated.profile,
@@ -354,13 +359,18 @@ export const makeDeploymentServiceLive = (
           }
           yield* finishFailure(id, describeFailure(Cause.squash(exit.cause)));
         });
+      };
 
       const create = Effect.fn("DeploymentService.create")(function* (
         request: DeploymentRequest,
-        identity: AwsIdentity,
+        awsIdentity: AwsIdentity,
       ) {
-        const id = makeId();
-        const validation = validateDeploymentRequest(request, identity, id);
+        const deploymentIdentity = createDeploymentIdentity(makeId());
+        const validation = validateDeploymentRequest(
+          request,
+          awsIdentity,
+          deploymentIdentity,
+        );
         if (Result.isFailure(validation)) {
           return yield* Effect.fail(
             new ConnectorInvalidRequest({
@@ -372,8 +382,7 @@ export const makeDeploymentServiceLive = (
         const validated = validation.success;
         const createdAt = now();
         const record: DeploymentRecord = {
-          id,
-          stackId: validated.stackId,
+          identity: deploymentIdentity,
           status: "queued",
           phase: "queued",
           createdAt,
@@ -394,10 +403,14 @@ export const makeDeploymentServiceLive = (
           const order = state.nextOrder;
           record.order = order;
           const records = new Map(state.records);
-          records.set(id, record);
+          records.set(deploymentIdentity.id, record);
           return [
             true,
-            { records, activeId: id, nextOrder: order + 1 },
+            {
+              records,
+              activeId: deploymentIdentity.id,
+              nextOrder: order + 1,
+            },
           ] as const;
         });
         if (!inserted) {
@@ -410,10 +423,10 @@ export const makeDeploymentServiceLive = (
         }
 
         yield* Effect.forkIn(
-          runDeployment(id, validated.stackId, validated),
+          runDeployment(deploymentIdentity, validated),
           scope,
         );
-        return { id };
+        return { id: deploymentIdentity.id };
       });
 
       const list = Effect.fn("DeploymentService.list")(function* () {

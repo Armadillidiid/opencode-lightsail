@@ -17,12 +17,17 @@ import {
 } from "../src/deployments/service.ts";
 import { SsmSecrets } from "../src/deployments/ssm.ts";
 import {
+  TEST_DEPLOYMENT_ID,
+  TEST_STACK_ID,
   assertOrderedEvents,
   existingSecrets,
   identity,
   makeRequest,
   outputs,
   required,
+  testBucketName,
+  testSecretsParameterName,
+  testStackId,
   waitForSnapshot,
   withService,
 } from "./helpers/deployment.ts";
@@ -59,10 +64,7 @@ describe("DeploymentService", () => {
               created.id,
               /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
             );
-            assert.strictEqual(
-              snapshot.stackId,
-              "OpenCodeBazook-" + created.id,
-            );
+            assert.strictEqual(snapshot.stackId, testStackId(created.id));
             assert.strictEqual(snapshot.status, "succeeded");
             assert.strictEqual(snapshot.phase, "finalizing");
             assert.isString(snapshot.createdAt);
@@ -328,7 +330,6 @@ describe("DeploymentService", () => {
   it.live(
     "propagates identity account, profile, region override, and context to the adapter",
     () => {
-      const deploymentId = "123e4567-e89b-12d3-a456-426614174000";
       return Effect.gen(function* () {
         let captured: CdkToolkitDeploymentInput | undefined;
         yield* withService(
@@ -350,29 +351,27 @@ describe("DeploymentService", () => {
                 }),
                 identity,
               );
-              assert.strictEqual(created.id, deploymentId);
+              assert.strictEqual(created.id, TEST_DEPLOYMENT_ID);
               const snapshot = yield* waitForSnapshot(
                 service,
                 created.id,
                 (current) => current.status === "succeeded",
               );
-              assert.strictEqual(
-                snapshot.stackId,
-                "OpenCodeBazook-" + deploymentId,
-              );
+              assert.strictEqual(snapshot.stackId, TEST_STACK_ID);
             }),
-          { makeId: () => deploymentId },
+          { makeId: () => TEST_DEPLOYMENT_ID },
         );
         const input = required(captured, "adapter input");
-        assert.strictEqual(input.stackId, "OpenCodeBazook-" + deploymentId);
+        assert.strictEqual(input.identity.id, TEST_DEPLOYMENT_ID);
+        assert.strictEqual(input.identity.stackId, TEST_STACK_ID);
         assert.strictEqual(input.account, "123456789012");
         assert.strictEqual(input.region, "us-east-1");
         assert.strictEqual(input.profile, "dev");
-        assert.strictEqual(input.config.deploymentId, deploymentId);
+        assert.strictEqual(input.config.deploymentId, TEST_DEPLOYMENT_ID);
         assert.strictEqual(input.config.instanceName, "bazook");
         assert.strictEqual(input.config.region, "us-east-1");
         assert.deepStrictEqual(input.context, {
-          deploymentId,
+          deploymentId: TEST_DEPLOYMENT_ID,
           instanceName: "bazook",
           hostname: "oc.example.com",
         });
@@ -409,14 +408,8 @@ describe("DeploymentService", () => {
                 (snapshot) => snapshot.status === "succeeded",
               );
               assert.notStrictEqual(first.id, second.id);
-              assert.strictEqual(
-                firstFinal.stackId,
-                "OpenCodeBazook-" + first.id,
-              );
-              assert.strictEqual(
-                secondFinal.stackId,
-                "OpenCodeBazook-" + second.id,
-              );
+              assert.strictEqual(firstFinal.stackId, testStackId(first.id));
+              assert.strictEqual(secondFinal.stackId, testStackId(second.id));
               assert.notStrictEqual(firstFinal.stackId, secondFinal.stackId);
             }),
         );
@@ -425,16 +418,17 @@ describe("DeploymentService", () => {
         assert.isDefined(captured[1]);
         for (const input of [captured[0], captured[1]]) {
           assert.isDefined(input);
-          const deploymentId = input.config.deploymentId;
-          assert.strictEqual(input.stackId, "OpenCodeBazook-" + deploymentId);
+          const deploymentId = input.identity.id;
+          assert.strictEqual(input.config.deploymentId, deploymentId);
+          assert.strictEqual(input.identity.stackId, testStackId(deploymentId));
           assert.strictEqual(input.context.deploymentId, deploymentId);
           assert.strictEqual(
             input.config.bucketName,
-            "opencode-bazook-" + deploymentId,
+            testBucketName(deploymentId),
           );
           assert.strictEqual(
             input.config.secretsParameterName,
-            "/opencode-bazook/" + deploymentId + "/secrets.env",
+            testSecretsParameterName(deploymentId),
           );
         }
         assert.notStrictEqual(
@@ -736,10 +730,7 @@ describe("DeploymentService", () => {
               );
               for (const summary of list) {
                 assert.strictEqual(summary.status, "succeeded");
-                assert.strictEqual(
-                  summary.stackId,
-                  "OpenCodeBazook-" + summary.id,
-                );
+                assert.strictEqual(summary.stackId, testStackId(summary.id));
                 assert.isString(summary.createdAt);
                 assert.isUndefined(Reflect.get(summary, "events"));
                 assert.isUndefined(Reflect.get(summary, "outputs"));

@@ -19,8 +19,9 @@ import {
   STUB_ASSET_FIXTURE,
   TAILSCALE_FIXTURE,
   TEST_BUCKET_NAME,
-  TEST_DEPLOYMENT_ID,
+  TEST_SECRETS_PARAMETER_NAME,
   TEST_STACK_NAME,
+  TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME,
   USER_DATA_BUDGET_BYTES,
   USER_DATA_ENCODED_BUDGET_BYTES,
   userDataSizes,
@@ -46,9 +47,7 @@ describe("renderBootstrap", () => {
   it("substitutes the hostname, bucket, secrets parameter, region, and OpenCode version", () => {
     expect(script).toContain("host=test.example.com");
     expect(script).toContain(`BUCKET="${TEST_BUCKET_NAME}"`);
-    expect(script).toContain(
-      `PARAMETER_NAME="/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env"`,
-    );
+    expect(script).toContain(`PARAMETER_NAME="${TEST_SECRETS_PARAMETER_NAME}"`);
     expect(script).toContain('REGION="eu-west-2"');
     expect(script).toContain('--version "2.6.4"');
     expect(script).not.toContain("__HOSTNAME__");
@@ -520,9 +519,7 @@ describe("renderBootstrap tailscale exposure", () => {
     expect(script).toContain("chmod 0750 /opt/opencode/bin/tailscale-setup.sh");
     expect(setup).toBe(renderTailscaleSetupScript(TAILSCALE_FIXTURE).trimEnd());
     expect(setup).toContain('R="eu-west-2"');
-    expect(setup).toContain(
-      `K="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
-    );
+    expect(setup).toContain(`K="${TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME}"`);
     expect(setup).toContain('H="box.tail1234.ts.net"');
     expect(setup).toContain('A="serve"');
     expect(setup).toContain('P="443"');
@@ -544,7 +541,7 @@ describe("renderBootstrap tailscale exposure", () => {
       "/etc/update-motd.d/99-opencode-bazook",
     );
     expect(motd).toContain(
-      `AUTH_PARAM="/opencode-bazook/${TEST_DEPLOYMENT_ID}/tailscale-auth-key"`,
+      `AUTH_PARAM="${TEST_TAILSCALE_AUTH_KEY_PARAMETER_NAME}"`,
     );
     expect(motd).toContain('TAG="tag:opencode-bazook"');
     expect(motd).not.toContain("caddy.service");
@@ -710,7 +707,7 @@ describe("renderUserDataStub", () => {
           stackName: TEST_STACK_NAME,
           hostname: "test.example.com",
           bucketName: TEST_BUCKET_NAME,
-          secretsParameterName: `/opencode-bazook/${TEST_DEPLOYMENT_ID}/secrets.env`,
+          secretsParameterName: TEST_SECRETS_PARAMETER_NAME,
           region: "eu-west-2",
           opencodeVersion: "2.6.4",
           backupRetentionDays: 30,

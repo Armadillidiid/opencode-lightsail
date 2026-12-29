@@ -5,6 +5,7 @@ import {
   ConnectorForbidden,
   ConnectorUnauthorized,
 } from "./auth.ts";
+import { AwsIdentity } from "./aws.ts";
 import { ConnectorSchemaError } from "./errors.ts";
 
 export interface Health extends Schema.Schema.Type<typeof Health> {}
@@ -30,6 +31,12 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
   .add(
     HttpApiEndpoint.get("describe", "/connector", {
       success: ConnectorDescriptor,
+      error: [ConnectorUnauthorized, ConnectorForbidden],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("awsIdentity", "/aws/identity", {
+      success: AwsIdentity,
       error: [ConnectorUnauthorized, ConnectorForbidden],
     }),
   )

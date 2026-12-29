@@ -6,11 +6,13 @@ import { createServer } from "node:http";
 import {
   Api,
   ConnectorPrincipal,
+  type AwsIdentity as AwsIdentityPayload,
   type ConnectorDescriptor,
 } from "@opencode-bazook/contracts";
 import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
+import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
 import {
@@ -47,6 +49,22 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           return {
             name: ConnectorName,
             version: ConnectorVersion,
+          };
+        },
+      ),
+      awsIdentity: Effect.fn("ConnectorHandlers.awsIdentity")(
+        function* (): Effect.fn.Return<
+          AwsIdentityPayload,
+          never,
+          ConnectorPrincipal | AwsIdentity
+        > {
+          yield* ConnectorPrincipal;
+          const identity = yield* AwsIdentity;
+          return {
+            profile: identity.profile,
+            account: identity.account,
+            arn: identity.arn,
+            defaultRegion: identity.defaultRegion,
           };
         },
       ),
@@ -87,8 +105,10 @@ export const AppLive = Layer.mergeAll(
 export const makeServerLiveForToken = (
   token: string | Redacted.Redacted<string>,
   config: ConnectorConfigService,
+  identity: AwsIdentityService,
 ) =>
   HttpRouter.serve(AppLive).pipe(
+    Layer.provide(AwsIdentity.layerOf(identity)),
     Layer.provide(ConnectorToken.layerOf(token)),
     Layer.provide(Layer.succeed(ConnectorConfig, config)),
     Layer.provide(

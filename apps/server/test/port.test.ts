@@ -9,6 +9,13 @@ import {
 } from "../src/config.ts";
 import { makeServerLiveForToken } from "../src/server.ts";
 
+const TestIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
+
 const parsePort = (env: Record<string, string>) =>
   PortConfig.parse(configProviderFromEnv(env));
 
@@ -105,7 +112,9 @@ describe("PortConfig", () => {
 
       yield* Effect.gen(function* () {
         const config = yield* loadConnectorConfig({ PORT: String(port) });
-        yield* Layer.build(makeServerLiveForToken("port-test-token", config));
+        yield* Layer.build(
+          makeServerLiveForToken("port-test-token", config, TestIdentity),
+        );
 
         const response = yield* Effect.tryPromise(() =>
           fetch(`http://127.0.0.1:${port}/health`, {

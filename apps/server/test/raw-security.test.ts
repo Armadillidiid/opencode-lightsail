@@ -5,6 +5,12 @@ import { loadConnectorConfig } from "../src/config.ts";
 import { makeServerLiveForToken } from "../src/server.ts";
 
 const TestToken = "raw-security-test-token";
+const TestIdentity = {
+  profile: null,
+  account: "123456789012",
+  arn: "arn:aws:iam::123456789012:user/operator",
+  defaultRegion: "eu-west-2",
+} as const;
 
 const getFreePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -78,7 +84,9 @@ describe("Raw HTTP security boundary", () => {
 
       yield* Effect.gen(function* () {
         const config = yield* loadConnectorConfig({ PORT: String(port) });
-        yield* Layer.build(makeServerLiveForToken(TestToken, config));
+        yield* Layer.build(
+          makeServerLiveForToken(TestToken, config, TestIdentity),
+        );
 
         const validHost = `127.0.0.1:${port}`;
 

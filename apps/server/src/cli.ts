@@ -2,12 +2,12 @@ import type { Readable, Writable } from "node:stream";
 import {
   encodeConnectorFragment,
   parseConnectorPortInput,
+  type AwsIdentity,
 } from "@opencode-bazook/contracts";
 import {
   Cause,
   Effect,
   Layer,
-  Option,
   type PlatformError,
   Redacted,
   Result,
@@ -20,12 +20,17 @@ import { type ConnectorConfigService, loadConnectorConfig } from "./config.ts";
 import {
   consentWarning,
   isInteractiveTerminal,
+  normalizeAwsProfile,
+  promptClackProfile,
   promptConsent,
   showClackConsentIntro,
   showClackStarting,
   showConsentDeclined,
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
+import { resolveAwsIdentity, type AwsCliRunner } from "./aws/auth.ts";
+import { runAwsCliWithSpawner } from "./aws/cli.ts";
+import type { AwsIdentityService } from "./aws/identity.ts";
 import { RedactedLoggerLive } from "./http/logging.ts";
 import { makeServerLiveForToken } from "./server.ts";
 import { ConnectorVersion } from "./version.ts";
@@ -39,6 +44,7 @@ export interface CliOptions {
   readonly help: boolean;
   readonly version: boolean;
   readonly port: number | undefined;
+  readonly profile: string | undefined;
 }
 
 export type ParsedCliArgs =
@@ -46,19 +52,29 @@ export type ParsedCliArgs =
   | { readonly ok: false; readonly error: string };
 
 export const cliUsage =
-  "Usage: opencode-bazook-connector [--port <n>] [--yes] [--open] [--help] [--version]\n" +
-  "  --port <n>  Loopback connector port from 1 to 65535 (overrides PORT; default: 48456)\n" +
-  "  --yes      Skip the interactive consent confirmation (explicit bypass only)\n" +
-  "  --open     Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
-  "  --help     Print this usage information and exit\n" +
-  "  --version  Print the connector version and exit\n" +
+  "Usage: opencode-bazook-connector [--port <n>] [--profile <name>] [--yes] [--open] [--help] [--version]\n" +
+  "  --port <n>       Loopback connector port from 1 to 65535 (overrides PORT; default: 48456)\n" +
+  "  --profile <name> AWS profile for the startup auth check and connector AWS access\n" +
+  "                   (accepts --profile <name> or --profile=<name>; prompts on an interactive TTY when omitted;\n" +
+  "                   blank or default uses AWS_PROFILE/AWS_DEFAULT_PROFILE or the default credential chain)\n" +
+  "  --yes            Skip the interactive consent confirmation (explicit bypass only; still prompts for a profile on a TTY unless --profile is given)\n" +
+  "  --open           Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
+  "  --help           Print this usage information and exit\n" +
+  "  --version        Print the connector version and exit\n" +
+  "Startup runs aws sts get-caller-identity after consent and profile selection. Interactive terminals may run\n" +
+  "aws login (or aws sso login for IAM Identity Center profiles) with one re-check; non-interactive terminals fail\n" +
+  "with guidance instead of logging in. Login output and prompts go to stderr.\n" +
   "Environment:\n" +
   "  CONNECTOR_WEB_ORIGIN  Exact hosted frontend origin for the Origin allowlist and handoff URL\n" +
   "                        (default: http://localhost:3000; no path, query, fragment, credentials, or wildcard)\n" +
   "  CONNECTOR_DEV_ORIGINS Comma-separated exact dev origins allowed in addition to the hosted origin\n" +
   "                        (default: http://localhost:3000,http://127.0.0.1:3000 when CONNECTOR_WEB_ORIGIN is unset;\n" +
   "                        none when CONNECTOR_WEB_ORIGIN is set; set empty to disable dev origins)\n" +
-  "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n";
+  "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n" +
+  "  AWS_PROFILE           Default credential chain profile used when no explicit profile is selected\n" +
+  "  AWS_DEFAULT_PROFILE   Fallback default credential chain profile\n" +
+  "  CDK_DEFAULT_REGION    Default region exposed by GET /aws/identity (then AWS_REGION, then eu-west-2)\n" +
+  "  AWS_REGION            Fallback default region exposed by GET /aws/identity\n";
 
 const invalidPort = (value: string): ParsedCliArgs => ({
   ok: false,
@@ -70,9 +86,9 @@ const invalidPort = (value: string): ParsedCliArgs => ({
 });
 
 /**
- * Parse CLI flags. Supports --port, --yes, --open, --help, and --version;
- * unknown arguments and invalid port values fail clearly instead of being
- * silently ignored.
+ * Parse CLI flags. Supports --port, --profile, --yes, --open, --help, and
+ * --version; unknown arguments and invalid port/profile values fail clearly
+ * instead of being silently ignored.
  */
 export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
   let yes = false;
@@ -80,6 +96,7 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
   let help = false;
   let version = false;
   let port: number | undefined;
+  let profile: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -112,6 +129,26 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
         return invalidPort(value);
       }
       port = parsedPort.success;
+    } else if (arg === "--profile" || arg.startsWith("--profile=")) {
+      const inline = arg.startsWith("--profile=");
+      const value = inline
+        ? arg.slice("--profile=".length)
+        : argv.at(index + 1);
+      const trimmed = value?.trim();
+      if (
+        trimmed === undefined ||
+        trimmed.length === 0 ||
+        (!inline && value?.startsWith("--") === true)
+      ) {
+        return {
+          ok: false,
+          error: "Missing value for --profile\n" + cliUsage,
+        };
+      }
+      if (!inline) {
+        index += 1;
+      }
+      profile = trimmed;
     } else {
       return {
         ok: false,
@@ -120,7 +157,7 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
     }
   }
 
-  return { ok: true, options: { yes, open, help, version, port } };
+  return { ok: true, options: { yes, open, help, version, port, profile } };
 };
 
 /**
@@ -181,7 +218,29 @@ export const openInBrowser = (
 export interface StartServerOptions {
   readonly token: Redacted.Redacted<string>;
   readonly config: ConnectorConfigService;
+  readonly identity: AwsIdentityService;
 }
+
+export interface PromptProfileOptions {
+  readonly input: Readable;
+  readonly output: Writable;
+  readonly interactive: boolean;
+}
+
+export type PromptProfile = (
+  options: PromptProfileOptions,
+) => Effect.Effect<string | undefined>;
+
+export interface CliAuthOptions {
+  readonly profile: string | undefined;
+  readonly interactive: boolean;
+  readonly env: NodeJS.ProcessEnv;
+  readonly stderr: Writable;
+}
+
+export type CliAuthenticate = (
+  options: CliAuthOptions,
+) => Effect.Effect<AwsIdentity, unknown>;
 
 export interface ConfirmConsentOptions {
   readonly input: Readable;
@@ -201,6 +260,8 @@ export interface CliDeps {
   readonly env?: NodeJS.ProcessEnv;
   readonly interactive?: boolean;
   readonly confirm?: ConfirmConsent;
+  readonly promptProfile?: PromptProfile;
+  readonly authenticate?: CliAuthenticate;
   readonly openUrl?: (url: string) => Effect.Effect<void, unknown>;
   readonly startServer?: (
     options: StartServerOptions,
@@ -211,9 +272,10 @@ export interface CliDeps {
 const startServerProgram = Effect.fn("defaultStartServer")(function* (
   token: Redacted.Redacted<string>,
   config: ConnectorConfigService,
+  identity: AwsIdentityService,
   onStarted: () => void,
 ) {
-  yield* Layer.build(makeServerLiveForToken(token, config));
+  yield* Layer.build(makeServerLiveForToken(token, config, identity));
   yield* Effect.sync(onStarted);
   yield* Effect.never;
 });
@@ -226,6 +288,7 @@ const startServerProgram = Effect.fn("defaultStartServer")(function* (
 const defaultStartServer = ({
   token,
   config,
+  identity,
 }: StartServerOptions): Effect.Effect<void, Error> =>
   Effect.callback<void, Error>((resume) => {
     let settled = false;
@@ -240,7 +303,7 @@ const defaultStartServer = ({
     };
 
     const program = Effect.scoped(
-      startServerProgram(token, config, () => settle()),
+      startServerProgram(token, config, identity, () => settle()),
     ).pipe(
       Effect.catch((error) =>
         Effect.sync(() =>
@@ -276,6 +339,29 @@ const defaultStartServer = ({
 const defaultConfirm: ConfirmConsent = (options) =>
   Effect.promise(() => promptConsent(options));
 
+const defaultPromptProfile: PromptProfile = (options) =>
+  Effect.promise(() =>
+    promptClackProfile({ input: options.input, output: options.output }),
+  );
+
+const defaultAuthenticate: CliAuthenticate = (options) => {
+  const runAwsCli: AwsCliRunner = (args, runOptions) =>
+    Effect.provide(
+      runAwsCliWithSpawner(args, {
+        ...runOptions,
+        env: options.env,
+      }),
+      NodeServices.layer,
+    );
+  return resolveAwsIdentity({
+    profile: options.profile,
+    interactive: options.interactive,
+    env: options.env,
+    runAwsCli,
+    forwardOutputTo: options.stderr,
+  });
+};
+
 const defaultOpenUrl = (
   url: string,
 ): Effect.Effect<void, PlatformError.PlatformError> =>
@@ -301,6 +387,8 @@ export const runCliProgram = Effect.fn("runCli")(function* (
   const env = deps.env ?? process.env;
   const interactive = deps.interactive ?? isInteractiveTerminal(stdin, stderr);
   const confirm = deps.confirm ?? defaultConfirm;
+  const promptProfile = deps.promptProfile ?? defaultPromptProfile;
+  const authenticate = deps.authenticate ?? defaultAuthenticate;
   const openUrl = deps.openUrl ?? defaultOpenUrl;
   const startServer = deps.startServer ?? defaultStartServer;
   const makeToken = deps.generateToken ?? generateToken;
@@ -353,6 +441,35 @@ export const runCliProgram = Effect.fn("runCli")(function* (
     }
   }
 
+  let profile = normalizeAwsProfile(parsed.options.profile);
+  if (parsed.options.profile === undefined && interactive) {
+    const prompted = yield* promptProfile({
+      input: stdin,
+      output: stderr,
+      interactive: true,
+    });
+    profile = normalizeAwsProfile(prompted);
+  }
+
+  const authResult = yield* Effect.result(
+    authenticate({
+      profile,
+      interactive,
+      env,
+      stderr,
+    }),
+  );
+  if (Result.isFailure(authResult)) {
+    yield* writeTo(
+      stderr,
+      "Failed to start Local connector: " +
+        errorMessage(authResult.failure) +
+        "\n",
+    );
+    return 1;
+  }
+  const identity = authResult.success;
+
   const token = makeToken();
 
   if (interactive) {
@@ -361,7 +478,9 @@ export const runCliProgram = Effect.fn("runCli")(function* (
     );
   }
 
-  const startResult = yield* Effect.result(startServer({ token, config }));
+  const startResult = yield* Effect.result(
+    startServer({ token, config, identity }),
+  );
   if (Result.isFailure(startResult)) {
     yield* writeTo(
       stderr,

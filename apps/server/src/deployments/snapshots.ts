@@ -17,9 +17,7 @@ export const deletionView = (
   }
 };
 
-export const baseRecordView = (
-  record: DeploymentRecord,
-): DeploymentSummary => ({
+const baseRecordFields = (record: DeploymentRecord) => ({
   id: record.identity.id,
   stackId: record.identity.stackId,
   status: record.status,
@@ -32,11 +30,14 @@ export const baseRecordView = (
   deletion: deletionView(record.deletion),
 });
 
+export const baseRecordView = (record: DeploymentRecord): DeploymentSummary =>
+  baseRecordFields(record);
+
 export const snapshotOf = (
   record: DeploymentRecord,
   afterSeq = 0,
 ): DeploymentSnapshot => ({
-  ...baseRecordView(record),
+  ...baseRecordFields(record),
   events: record.events.filter((event) => event.seq > afterSeq),
   ...(record.outputs === undefined ? {} : { outputs: record.outputs }),
   ...(record.error === undefined ? {} : { error: record.error }),

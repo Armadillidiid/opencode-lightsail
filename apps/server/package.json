@@ -37,7 +37,6 @@
     "@effect/platform-node": "catalog:",
     "@smithy/core": "catalog:",
     "aws-cdk-lib": "catalog:",
-    "constructs": "catalog:",
     "effect": "catalog:",
     "zod": "catalog:"
   },

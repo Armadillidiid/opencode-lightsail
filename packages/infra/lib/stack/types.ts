@@ -21,6 +21,8 @@ export interface OpenCodeBazookStackProps extends StackProps {
   config: ResolvedConfig;
   /** Existing VPC/subnet resolved by resolveStackNetwork at synth time. */
   network: ResolvedNetwork;
+  /** Directory containing user-data and bootstrap assets. */
+  assetsDir?: string;
 }
 
 export interface InstanceResources {

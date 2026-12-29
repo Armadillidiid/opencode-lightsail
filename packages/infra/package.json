@@ -4,6 +4,11 @@
   "private": true,
   "description": "OpenCode on AWS EC2 in an existing VPC, deployed via AWS CDK",
   "type": "module",
+  "exports": {
+    ".": "./lib/app/build-app.ts",
+    "./default-context": "./lib/app/default-context.ts",
+    "./assets": "./lib/user-data/assets.ts"
+  },
   "scripts": {
     "cdk": "cdk",
     "synth": "cdk synth",

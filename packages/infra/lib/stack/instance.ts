@@ -138,8 +138,9 @@ export const createInstanceResources = (
   config: ResolvedConfig,
   network: ResolvedNetwork,
   bucketArn: string,
+  assetsDir?: string,
 ): InstanceResources => {
-  const bootstrapScript = renderBootstrap(config);
+  const bootstrapScript = renderBootstrap(config, assetsDir);
   const bootstrapPath = stageBootstrapAsset(bootstrapScript);
   const bootstrapSha256 = createHash("sha256")
     .update(bootstrapScript, "utf8")

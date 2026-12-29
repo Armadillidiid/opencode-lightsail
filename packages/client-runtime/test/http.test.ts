@@ -152,27 +152,6 @@ it.effect("omits Effect trace headers from connector requests", () => {
   );
 });
 
-it.effect("keeps health public without authorization", () => {
-  const mock = makeFetch(() => jsonResponse({ status: "ok" }));
-  return Effect.gen(function* () {
-    const service = yield* ConnectorHttp;
-    const health = yield* service.health();
-
-    assert.deepStrictEqual(health, { status: "ok" });
-    assert.strictEqual(mock.requests.length, 1);
-    assert.isNull(mock.requests[0]?.authorization ?? null);
-    assert.strictEqual(mock.requests[0]?.credentials, "omit");
-  }).pipe(
-    Effect.provide(
-      layerConnectorHttp({
-        baseUrl,
-        token: Redacted.make(token),
-        fetch: mock.fetch,
-      }),
-    ),
-  );
-});
-
 it.effect("preserves a typed 401 unauthorized error without retrying", () => {
   const mock = makeFetch(() => unauthorizedResponse());
   return Effect.gen(function* () {

@@ -1,5 +1,6 @@
 import { assert } from "@effect/vitest";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
 import {
   DeploymentRequest,
   type AwsIdentity,
@@ -20,6 +21,15 @@ import {
   SsmSecrets,
   type SsmSecretsAdapter,
 } from "../../src/deployments/ssm.ts";
+import {
+  DefaultDevWebOrigins,
+  DefaultPort,
+  DefaultWebOrigin,
+  Host,
+  type ConnectorConfigService,
+} from "../../src/config.ts";
+import { webRawRequestTarget } from "../../src/http/request-target-adapters.ts";
+import { makeAppLayer } from "../../src/server.ts";
 
 export const UnusedDeploymentService: DeploymentServiceService = {
   create: () =>
@@ -87,25 +97,104 @@ export const existingSecrets: SsmSecretsAdapter = {
     Effect.succeed({ status: "found", value: "OPENCODE_PASSWORD=existing" }),
 };
 
+export const makeDeploymentServiceLayer = (
+  adapter: TestCdkToolkitAdapter,
+  ssm: SsmSecretsAdapter = existingSecrets,
+  options: DeploymentServiceOptions = {},
+): Layer.Layer<DeploymentService> =>
+  makeDeploymentServiceLive(options).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
+        Layer.succeed(SsmSecrets, ssm),
+      ),
+    ),
+  );
+
 export const withService = <A, E>(
   adapter: TestCdkToolkitAdapter,
   f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
   options: DeploymentServiceOptions = {},
   ssm: SsmSecretsAdapter = existingSecrets,
-) =>
+): Effect.Effect<A, E> =>
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        makeDeploymentServiceLive(options).pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
-              Layer.succeed(SsmSecrets, ssm),
-            ),
-          ),
-        ),
+        makeDeploymentServiceLayer(adapter, ssm, options),
       );
       return yield* f(Context.get(context, DeploymentService));
+    }),
+  );
+
+export const httpTestToken = "test-connector-token";
+
+export const testConnectorConfig: ConnectorConfigService = {
+  host: Host,
+  port: DefaultPort,
+  webOrigin: DefaultWebOrigin,
+  devOrigins: DefaultDevWebOrigins,
+  allowedOrigins: [DefaultWebOrigin, ...DefaultDevWebOrigins],
+};
+
+export const testBaseUrl =
+  "http://" + Host + ":" + String(testConnectorConfig.port);
+export const testHost = Host + ":" + String(testConnectorConfig.port);
+
+export type HttpHandler = (request: Request) => Promise<Response>;
+
+export interface TestHttpAppOptions {
+  readonly deploymentService: Layer.Layer<DeploymentService>;
+  readonly token?: string | Redacted.Redacted<string>;
+  readonly config?: ConnectorConfigService;
+  readonly identity?: AwsIdentity;
+}
+
+export const makeTestHttpLayer = ({
+  deploymentService,
+  token = httpTestToken,
+  config = testConnectorConfig,
+  identity: testIdentity = identity,
+}: TestHttpAppOptions): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
+  makeAppLayer({
+    token,
+    config,
+    identity: testIdentity,
+    deploymentService,
+    rawRequestTarget: webRawRequestTarget,
+  }).pipe(Layer.provide(HttpServer.layerServices));
+
+export const withTestHttp = <A, E>(
+  options: TestHttpAppOptions,
+  f: (handler: HttpHandler) => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(makeTestHttpLayer(options), {
+        disableLogger: true,
+      }),
+    ),
+    ({ handler }) => f(handler),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+
+export const withDeploymentHttp = <A, E>(
+  adapter: TestCdkToolkitAdapter,
+  f: (
+    handler: HttpHandler,
+    service: DeploymentServiceService,
+  ) => Effect.Effect<A, E>,
+  ssm: SsmSecretsAdapter = existingSecrets,
+): Effect.Effect<A, E> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(
+        makeDeploymentServiceLayer(adapter, ssm),
+      );
+      const service = Context.get(context, DeploymentService);
+      return yield* withTestHttp(
+        { deploymentService: DeploymentService.layerOf(service) },
+        (handler) => f(handler, service),
+      );
     }),
   );
 

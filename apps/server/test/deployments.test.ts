@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Context, Deferred, Effect, Layer, Schema } from "effect";
-import { HttpRouter, HttpServer } from "effect/http";
+import { Deferred, Effect, Schema } from "effect";
 import {
   ConnectorConflict,
   ConnectorInvalidRequest,
@@ -12,83 +11,21 @@ import {
   DeploymentSnapshot,
   DeploymentSummary,
 } from "@opencode-bazook/contracts";
-import { ConnectorToken } from "../src/auth/token.ts";
-import { AwsIdentity as AwsIdentityService } from "../src/aws/identity.ts";
 import {
-  CdkToolkit,
   CdkToolkitError,
   type CdkToolkitDeploymentInput,
 } from "../src/deployments/cdk-toolkit.ts";
+import { type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
 import {
-  DeploymentService,
-  makeDeploymentServiceLive,
-  type DeploymentServiceService,
-} from "../src/deployments/service.ts";
-import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
-import { ApiLive } from "../src/server.ts";
-import {
-  completeCdkToolkitAdapter,
-  existingSecrets,
-  identity,
+  httpTestToken as testToken,
   outputs,
+  testBaseUrl as baseUrl,
+  testHost,
   testSecretsParameterName,
   testStackId,
-  type TestCdkToolkitAdapter,
+  withDeploymentHttp as withHttp,
+  type HttpHandler as Handler,
 } from "./helpers/deployment.ts";
-
-const testToken = "test-connector-token";
-const baseUrl = "http://127.0.0.1:48456";
-
-type Handler = (request: Request) => Promise<Response>;
-
-const makeServiceLayer = (
-  adapter: TestCdkToolkitAdapter,
-  ssm: SsmSecretsAdapter = existingSecrets,
-) =>
-  makeDeploymentServiceLive().pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
-        Layer.succeed(SsmSecrets, ssm),
-      ),
-    ),
-  );
-
-const makeRawLayer = (service: DeploymentServiceService) =>
-  ApiLive.pipe(
-    HttpRouter.provideRequest(
-      Layer.mergeAll(
-        AwsIdentityService.layerOf(identity),
-        DeploymentService.layerOf(service),
-      ),
-    ),
-    Layer.provide(ConnectorToken.layerOf(testToken)),
-    Layer.provide(HttpServer.layerServices),
-  );
-
-const withHttp = <A, E>(
-  adapter: TestCdkToolkitAdapter,
-  f: (
-    handler: Handler,
-    service: DeploymentServiceService,
-  ) => Effect.Effect<A, E>,
-  ssm: SsmSecretsAdapter = existingSecrets,
-) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const context = yield* Layer.build(makeServiceLayer(adapter, ssm));
-      const service = Context.get(context, DeploymentService);
-      return yield* Effect.acquireUseRelease(
-        Effect.sync(() =>
-          HttpRouter.toWebHandler(makeRawLayer(service), {
-            disableLogger: true,
-          }),
-        ),
-        ({ handler }) => f(handler, service),
-        ({ dispose }) => Effect.promise(dispose),
-      );
-    }),
-  );
 
 const sendJson = (
   handler: Handler,
@@ -100,7 +37,7 @@ const sendJson = (
   } = {},
 ): Effect.Effect<Response> =>
   Effect.tryPromise(() => {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { host: testHost };
     if (options.body !== undefined) {
       headers["content-type"] = "application/json";
     }

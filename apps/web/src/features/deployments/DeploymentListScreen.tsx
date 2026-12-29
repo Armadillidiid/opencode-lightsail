@@ -1,12 +1,8 @@
-import type { DeploymentSnapshot } from "@opencode-bazook/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertTriangle } from "lucide-react";
 import { useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
-import { TypedConfirmDialog } from "#/components/typed-confirm-dialog.tsx";
 import { deleteDeploymentAtom, listDeploymentsAtom } from "#/lib/connector.ts";
+import { DeploymentDeleteDialog } from "./components/DeploymentDeleteDialog.tsx";
 import { DeploymentListView } from "./DeploymentListView.tsx";
-import { DeleteDeploymentWarning, describeDeletionError } from "./deletion.ts";
 import {
   deploymentProgressTarget,
   newDeploymentTarget,
@@ -56,39 +52,16 @@ export function DeploymentListScreen({
           setDeleteTargetId(id);
         }}
       />
-      <TypedConfirmDialog
+      <DeploymentDeleteDialog
         open={deleteTargetId !== undefined}
+        deploymentId={deleteTargetId}
         onOpenChange={(open) => {
           if (!open) {
             setDeleteTargetId(undefined);
           }
         }}
-        title="Delete deployment?"
-        description={
-          deleteTargetId === undefined
-            ? ""
-            : `This starts asynchronous deletion of the CloudFormation stack for deployment ${deleteTargetId}.`
-        }
-        warning={
-          <Alert>
-            <AlertTriangle className="size-4" aria-hidden="true" />
-            <AlertTitle>Retained resources remain</AlertTitle>
-            <AlertDescription>{DeleteDeploymentWarning}</AlertDescription>
-          </Alert>
-        }
-        confirmPhrase="confirm"
-        confirmLabel="Delete"
-        pendingLabel="Starting deletion"
-        onConfirm={async () => {
-          if (deleteTargetId === undefined) {
-            return;
-          }
-          let snapshot: DeploymentSnapshot;
-          try {
-            snapshot = await deleteDeployment(deleteTargetId);
-          } catch (error) {
-            throw new Error(describeDeletionError(error));
-          }
+        onConfirm={async (id) => {
+          const snapshot = await deleteDeployment(id);
           applyDeletionSnapshot(snapshot);
           refresh();
         }}

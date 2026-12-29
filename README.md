@@ -92,7 +92,7 @@ First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CD
 
 To rotate the auth key, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` on the instance. A single-use key is consumed on enrollment, so store a fresh key before reauth or instance replacement.
 
-Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), existing DLM snapshots, and the Elastic IP (internet-gateway placement only) survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. NAT placement has no Elastic IP; changing placement between IGW and NAT creates or releases it. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
+Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), and the Elastic IP (internet-gateway placement only) survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. NAT placement has no Elastic IP; changing placement between IGW and NAT creates or releases it. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
 
 The standalone render command is available for offline inspection. Deployment does not need it.
 

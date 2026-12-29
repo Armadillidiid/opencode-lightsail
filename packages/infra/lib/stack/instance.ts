@@ -115,6 +115,23 @@ const grantInstanceRoleAccess = (
       ],
     }),
   );
+  const stack = Stack.of(scope);
+  role.addToPolicy(
+    new PolicyStatement({
+      sid: "BootstrapSignal",
+      actions: [
+        "cloudformation:SignalResource",
+        "cloudformation:ListStackResources",
+      ],
+      resources: [
+        stack.formatArn({
+          service: "cloudformation",
+          resource: "stack",
+          resourceName: `${stack.stackName}/*`,
+        }),
+      ],
+    }),
+  );
   for (const tag of stackTags()) {
     Tags.of(role).add(tag.key, tag.value);
   }
@@ -141,7 +158,9 @@ export const createInstanceResources = (
   bucketArn: string,
   assetsDir?: string,
 ): InstanceResources => {
-  const bootstrapScript = renderBootstrap(config, assetsDir);
+  const stack = Stack.of(scope);
+  const userDataValues = { ...config, stackName: stack.stackName };
+  const bootstrapScript = renderBootstrap(userDataValues, assetsDir);
   const bootstrapPath = stageBootstrapAsset(bootstrapScript);
   const bootstrapSha256 = createHash("sha256")
     .update(bootstrapScript, "utf8")
@@ -186,7 +205,7 @@ export const createInstanceResources = (
     bootstrapAsset,
   );
 
-  const userData = renderUserDataStub(config, {
+  const userData = renderUserDataStub(userDataValues, {
     bucket: bootstrapAsset.s3BucketName,
     key: bootstrapAsset.s3ObjectKey,
     sha256: bootstrapSha256,
@@ -222,6 +241,12 @@ export const createInstanceResources = (
     userData: UserData.custom(userData),
     userDataCausesReplacement: true,
   });
+  instance.instance.cfnOptions.creationPolicy = {
+    resourceSignal: {
+      count: 1,
+      timeout: "PT10M",
+    },
+  };
 
   for (const tag of stackTags()) {
     Tags.of(instance).add(tag.key, tag.value);

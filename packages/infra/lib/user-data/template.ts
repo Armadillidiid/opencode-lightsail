@@ -1,11 +1,15 @@
 /**
- * Single substitution table for user-data tokens. Token syntax is __NAME__ where
+ * Substitution tables for user-data tokens. Token syntax is __NAME__ where
  * NAME matches [A-Z_]+; values come from validated config or DEPLOYMENT
  * constants. Assets must use tokens instead of hardcoded deployment literals.
  */
 import { TAILSCALE_NODE_TAG } from "../config/constants.ts";
 import { DEPLOYMENT } from "../deployment/constants.ts";
-import type { TokenDefinition, UserDataValues } from "./types.ts";
+import type {
+  TokenDefinition,
+  UserDataConfig,
+  UserDataValues,
+} from "./types.ts";
 
 const TOKEN_DELIMITER = "__";
 const TOKEN_NAME_PATTERN = "[A-Z_]+";
@@ -18,14 +22,14 @@ const placeholder = (name: string): string =>
 
 const constant = (value: string | number) => () => String(value);
 
-const requireTailscale = (values: UserDataValues) => {
+const requireTailscale = (values: UserDataConfig) => {
   if (values.tailscale === undefined) {
     throw new Error("Tailscale user-data token requires tailscale config");
   }
   return values.tailscale;
 };
 
-const TOKEN_DEFINITIONS = [
+const CONFIG_TOKEN_DEFINITIONS = [
   { name: "HOSTNAME", resolve: (values) => values.hostname },
   { name: "BUCKET", resolve: (values) => values.bucketName },
   {
@@ -106,19 +110,43 @@ const TOKEN_DEFINITIONS = [
   },
   { name: "OPENCODE_CONFIG_DIR", resolve: constant(DEPLOYMENT.configDir) },
   { name: "OPENCODE_DB_PATH", resolve: constant(DEPLOYMENT.dbPath) },
-] as const satisfies readonly TokenDefinition[];
+] as const satisfies readonly TokenDefinition<UserDataConfig>[];
 
-/** Replaces every known __NAME__ token in text with its resolved value; absent tokens are not resolved. */
-export const substituteTokens = (
+const BOOTSTRAP_TOKEN_DEFINITIONS = [
+  {
+    name: "STACK_NAME",
+    resolve: (values: UserDataValues) => values.stackName,
+  },
+] as const satisfies readonly TokenDefinition<UserDataValues>[];
+
+const applyDefinitions = <Values>(
+  definitions: readonly TokenDefinition<Values>[],
   text: string,
-  values: UserDataValues,
+  values: Values,
 ): string =>
-  TOKEN_DEFINITIONS.reduce((result, definition) => {
+  definitions.reduce((result, definition) => {
     const token = placeholder(definition.name);
     return result.includes(token)
       ? result.replaceAll(token, definition.resolve(values))
       : result;
   }, text);
+
+/** Replaces every config token in text with its resolved value; absent tokens are not resolved. */
+export const substituteTokens = (
+  text: string,
+  values: UserDataConfig,
+): string => applyDefinitions(CONFIG_TOKEN_DEFINITIONS, text, values);
+
+/** Replaces config tokens plus the bootstrap-only stack name token. */
+export const substituteBootstrapTokens = (
+  text: string,
+  values: UserDataValues,
+): string =>
+  applyDefinitions(
+    BOOTSTRAP_TOKEN_DEFINITIONS,
+    applyDefinitions(CONFIG_TOKEN_DEFINITIONS, text, values),
+    values,
+  );
 
 /**
  * Fails if any __NAME__ token remains after substitution (including token-like

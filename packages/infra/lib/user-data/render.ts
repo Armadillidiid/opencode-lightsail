@@ -2,12 +2,14 @@ import { readAsset } from "./assets.ts";
 import {
   BOOTSTRAP_ASSET,
   BOOTSTRAP_PATH,
+  CLOUDFORMATION_SIGNAL_ASSET,
   COMMON_HELPER_ASSET,
   COMMON_HELPERS_PLACEHOLDER,
   FILE_MARKER,
   FILES_PLACEHOLDER,
   MAX_USER_DATA_ENCODED_BYTES,
   MAX_USER_DATA_RAW_BYTES,
+  SIGNAL_HELPERS_PLACEHOLDER,
   TAILSCALE_BOOTSTRAP_ASSET,
   TAILSCALE_SETUP_SCRIPT_ASSET,
   USER_DATA_LOG_PATH,
@@ -18,8 +20,12 @@ import {
   isInstalled,
   resolveInstalledAsset,
 } from "./manifest.ts";
-import { assertNoResidualTokens, substituteTokens } from "./template.ts";
-import type { InstalledFile, UserDataValues } from "./types.ts";
+import {
+  assertNoResidualTokens,
+  substituteBootstrapTokens,
+  substituteTokens,
+} from "./template.ts";
+import type { InstalledFile, UserDataConfig, UserDataValues } from "./types.ts";
 
 const renderInstalledFile = (
   file: InstalledFile,
@@ -63,15 +69,22 @@ export const renderBootstrap = (
       `${bootstrapAsset} is missing the common helpers placeholder`,
     );
   }
+  if (!bootstrapSource.includes(SIGNAL_HELPERS_PLACEHOLDER)) {
+    throw new Error(
+      `${bootstrapAsset} is missing the signal helpers placeholder`,
+    );
+  }
   const commonHelpers = readAsset(COMMON_HELPER_ASSET, assetsDir);
+  const signalHelpers = readAsset(CLOUDFORMATION_SIGNAL_ASSET, assetsDir);
   const files = INSTALLED_FILES.filter((file) =>
     isInstalled(file, values.exposure),
   )
     .map((file) => renderInstalledFile(file, values, assetsDir))
     .join("\n");
-  const rendered = substituteTokens(
+  const rendered = substituteBootstrapTokens(
     bootstrapSource
       .replace(COMMON_HELPERS_PLACEHOLDER, () => commonHelpers)
+      .replace(SIGNAL_HELPERS_PLACEHOLDER, () => signalHelpers)
       .replace(FILES_PLACEHOLDER, () => files),
     values,
   );
@@ -93,9 +106,7 @@ const USER_DATA_STUB_TEMPLATE = `#!/bin/bash
 set -euo pipefail
 exec > >(tee -a __USER_DATA_LOG__) 2>&1
 echo "[user-data] start $(date -u +%FT%TZ) host=__HOSTNAME__"
-
 export DEBIAN_FRONTEND=noninteractive
-
 ensure_ssm_agent() {
   if systemctl is-active --quiet amazon-ssm-agent.service 2>/dev/null; then
     return 0
@@ -111,7 +122,6 @@ ensure_ssm_agent() {
   systemctl enable --now amazon-ssm-agent.service >/dev/null 2>&1 || true
 }
 ensure_ssm_agent
-
 echo "[user-data] ensuring AWS CLI v2 for bootstrap asset download"
 aws_cli_major_version() {
   aws --version 2>&1 | sed -n 's/^aws-cli\\/\\([0-9][0-9]*\\)\\..*/\\1/p' | head -n1
@@ -131,26 +141,26 @@ if [ "$(aws_cli_major_version)" != "2" ]; then
   echo "[user-data] ERROR: AWS CLI v2 installation failed" >&2
   exit 1
 fi
-
+# __CLOUDFORMATION_SIGNAL_HELPERS__
+signal_user_data_failure() { bootstrap_signal_resource FAILURE || true; }
 BOOTSTRAP_PATH="__BOOTSTRAP_PATH__"
 BOOTSTRAP_SHA256="__ASSET_SHA256__"
 BOOTSTRAP_URI="s3://__ASSET_BUCKET__/__ASSET_KEY__"
 install -d -m 0755 "$(dirname "\${BOOTSTRAP_PATH}")"
-
 echo "[user-data] downloading bootstrap asset \${BOOTSTRAP_URI}"
 if ! aws s3 cp "\${BOOTSTRAP_URI}" "\${BOOTSTRAP_PATH}" --region "__REGION__" --only-show-errors; then
   echo "[user-data] ERROR: failed to download bootstrap asset \${BOOTSTRAP_URI}; check the instance role S3 read policy and asset bucket" >&2
+  signal_user_data_failure
   exit 1
 fi
-
 if [ -n "\${BOOTSTRAP_SHA256}" ]; then
   actual_sha256="$(sha256sum "\${BOOTSTRAP_PATH}" | awk '{print $1}')"
   if [ "\${actual_sha256}" != "\${BOOTSTRAP_SHA256}" ]; then
     echo "[user-data] ERROR: bootstrap asset checksum mismatch: got \${actual_sha256}, expected \${BOOTSTRAP_SHA256}" >&2
+    signal_user_data_failure
     exit 1
   fi
 fi
-
 chmod 0700 "\${BOOTSTRAP_PATH}"
 echo "[user-data] executing bootstrap asset"
 exec /bin/bash "\${BOOTSTRAP_PATH}"
@@ -169,15 +179,20 @@ export const renderUserDataStub = (
   const replacements: ReadonlyArray<readonly [string, string]> = [
     ["__USER_DATA_LOG__", USER_DATA_LOG_PATH],
     ["__HOSTNAME__", values.hostname],
+    ["__STACK_NAME__", values.stackName],
     ["__REGION__", values.region],
     ["__BOOTSTRAP_PATH__", BOOTSTRAP_PATH],
     ["__ASSET_SHA256__", asset.sha256 ?? ""],
     ["__ASSET_BUCKET__", asset.bucket],
     ["__ASSET_KEY__", asset.key],
   ];
+  const template = USER_DATA_STUB_TEMPLATE.replace(
+    SIGNAL_HELPERS_PLACEHOLDER,
+    () => readAsset(CLOUDFORMATION_SIGNAL_ASSET),
+  );
   const stub = replacements.reduce(
     (result, [token, value]) => fillLiteral(result, token, value),
-    USER_DATA_STUB_TEMPLATE,
+    template,
   );
   assertNoResidualTokens(stub);
   const rawBytes = Buffer.byteLength(stub, "utf8");
@@ -202,7 +217,7 @@ export const renderUserDataStub = (
  * `pnpm --filter @opencode-bazook/infra run render:tailscale-setup` command.
  */
 export const renderTailscaleSetupScript = (
-  values: UserDataValues,
+  values: UserDataConfig,
   assetsDir?: string,
 ): string => {
   const rendered = substituteTokens(

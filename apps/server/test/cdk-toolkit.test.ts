@@ -33,17 +33,19 @@ import type {
 import {
   CdkToolkitError,
   createCdkToolkitAdapter,
-  createCredentialsProvider,
   createToolkitIoHost,
   createToolkitOptions,
   fetchStackOutputs,
   mapIoLevel,
-  type AwsClientConfig,
   type CdkToolkitDeploymentInput,
   type CloudFormationClientLike,
   type OpenCodeBazookAppBuilder,
   type ToolkitClient,
 } from "../src/deployments/cdk-toolkit.ts";
+import {
+  createCredentialsProvider,
+  type AwsClientConfig,
+} from "../src/aws/client.ts";
 
 const outputs: DeploymentOutputs = {
   PublicIp: "203.0.113.10",
@@ -672,6 +674,42 @@ describe("CDK toolkit adapter", () => {
         assert.strictEqual(error.kind, "deploy");
         assert.include(error.message, "Deployment failed: rollback trigger");
         assert.deepStrictEqual(phases, ["synthesizing", "deploying"]);
+        assert.strictEqual(state.disposed, 1);
+        assert.deepStrictEqual(cfnStacks, ["CDKToolkit"]);
+      }),
+  );
+
+  it.effect(
+    "surfaces a CloudFormation creation failure during deploying with rollback enabled",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit({
+          onDeploy: async () => {
+            throw new Error(
+              "Stack create failed: Instance CREATE_FAILED ResourceSignal timed out",
+            );
+          },
+        });
+        const cfnStacks: Array<string | undefined> = [];
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () =>
+            fakeCloudFormation((command) => {
+              cfnStacks.push(command.input.StackName);
+            }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const error = yield* adapter.deploy(input).pipe(Effect.flip);
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "deploy");
+        assert.include(error.message, "Deployment failed:");
+        assert.include(error.message, "ResourceSignal timed out");
+        assert.deepStrictEqual(phases, ["synthesizing", "deploying"]);
+        assert.strictEqual(state.deployOptions?.rollback, true);
         assert.strictEqual(state.disposed, 1);
         assert.deepStrictEqual(cfnStacks, ["CDKToolkit"]);
       }),

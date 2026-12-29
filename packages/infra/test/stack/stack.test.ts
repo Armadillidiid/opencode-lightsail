@@ -147,6 +147,16 @@ describe("OpenCodeBazookStack", () => {
     expect(properties.UserDataCausesReplacement).toBeUndefined();
   });
 
+  it("waits for one bootstrap signal with a 10-minute creation timeout", () => {
+    const instance = firstResource(template, "AWS::EC2::Instance");
+    expect(instance.resource.CreationPolicy).toEqual({
+      ResourceSignal: {
+        Count: 1,
+        Timeout: "PT10M",
+      },
+    });
+  });
+
   it("embeds a tiny user-data stub referencing the bootstrap CDK asset and expected SHA", () => {
     const stub = stubFor(template);
     const sizes = userDataSizes(stub);
@@ -160,9 +170,11 @@ describe("OpenCodeBazookStack", () => {
     );
     expect(stub).toContain("s3://cdk-hnb659fds-assets-123456789012-eu-west-2/");
     expect(stub).toContain(".sh");
-    const expectedBootstrap = renderBootstrap(
-      createAppStack({}, TEST_NETWORK, "StubHash").config,
-    );
+    const hashStack = createAppStack({}, TEST_NETWORK, "StubHash");
+    const expectedBootstrap = renderBootstrap({
+      ...hashStack.config,
+      stackName: "DefaultTemplate",
+    });
     const expectedSha = createHash("sha256")
       .update(expectedBootstrap, "utf8")
       .digest("hex");
@@ -219,7 +231,7 @@ describe("OpenCodeBazookStack", () => {
     expect(JSON.stringify(roleProperties.ManagedPolicyArns)).toContain(
       "AmazonSSMManagedInstanceCore",
     );
-    expect(statements).toHaveLength(4);
+    expect(statements).toHaveLength(5);
 
     const listStatement = statementBySid(statements, "BackupBucketList");
     expect(listStatement).toMatchObject({
@@ -257,6 +269,19 @@ describe("OpenCodeBazookStack", () => {
     );
     expect(assetResource).toMatch(/[0-9a-f]{64}\.sh/);
     expect(assetResource).not.toContain("/*");
+
+    const signalStatement = statementBySid(statements, "BootstrapSignal");
+    expect(signalStatement.Action).toEqual([
+      "cloudformation:SignalResource",
+      "cloudformation:ListStackResources",
+    ]);
+    const signalResource = JSON.stringify(signalStatement.Resource);
+    expect(signalResource).toContain(
+      ":cloudformation:eu-west-2:123456789012:stack/DefaultTemplate/*",
+    );
+    expect(signalResource).not.toContain("cloudformation:*");
+    expect(signalResource).not.toContain("stack/*");
+    expect(signalStatement.Condition).toBeUndefined();
 
     const serialized =
       JSON.stringify(roleProperties) + JSON.stringify(statements);
@@ -636,7 +661,7 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
     expect(JSON.stringify(roleProperties.ManagedPolicyArns)).toContain(
       "AmazonSSMManagedInstanceCore",
     );
-    expect(statements).toHaveLength(5);
+    expect(statements).toHaveLength(6);
     const authKey = statementBySid(statements, "TailscaleAuthKeyParameter");
     expect(authKey).toEqual({
       Sid: "TailscaleAuthKeyParameter",

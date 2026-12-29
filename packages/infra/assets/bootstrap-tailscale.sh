@@ -5,6 +5,8 @@ echo "[bootstrap] start $(date -u +%FT%TZ) host=__TAILSCALE_HOSTNAME__"
 export DEBIAN_FRONTEND=noninteractive
 apt_get() { apt-get -o DPkg::Lock::Timeout=300 "$@"; }
 # __COMMON_HELPERS__
+# __CLOUDFORMATION_SIGNAL_HELPERS__
+bootstrap_signal_install_trap
 health_check_passed() { :; }
 health_check_failed() { :; }
 SWAPFILE=/swapfile

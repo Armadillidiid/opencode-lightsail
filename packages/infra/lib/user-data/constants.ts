@@ -2,8 +2,11 @@ export const BOOTSTRAP_ASSET = "bootstrap.sh";
 export const TAILSCALE_BOOTSTRAP_ASSET = "bootstrap-tailscale.sh";
 export const TAILSCALE_SETUP_SCRIPT_ASSET = "tailscale-setup.sh";
 export const COMMON_HELPER_ASSET = "opencode-common.sh";
+export const CLOUDFORMATION_SIGNAL_ASSET = "cloudformation-signal.sh";
 /** Placeholder comment in bootstrap.sh replaced with opencode-common.sh source. */
 export const COMMON_HELPERS_PLACEHOLDER = "# __COMMON_HELPERS__";
+/** Placeholder comment in bootstraps and the user-data stub replaced with the shared signal fragment. */
+export const SIGNAL_HELPERS_PLACEHOLDER = "# __CLOUDFORMATION_SIGNAL_HELPERS__";
 /** Path where the EC2 user-data stub writes and executes the bootstrap asset. */
 export const BOOTSTRAP_PATH = "/usr/local/sbin/opencode-bootstrap.sh";
 /** Path where the user-data stub logs its own progress. */

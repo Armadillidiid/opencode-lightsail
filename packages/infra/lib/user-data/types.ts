@@ -1,7 +1,7 @@
 import type { ExposureMode, ResolvedConfig, TlsMode } from "../config/types.ts";
 
-/** Public values allowed in user-data tokens; deliberately excludes secrets. */
-export type UserDataValues = Pick<
+/** Public config values shared by all user-data renders; deliberately excludes secrets. */
+export type UserDataConfig = Pick<
   ResolvedConfig,
   | "hostname"
   | "bucketName"
@@ -14,10 +14,16 @@ export type UserDataValues = Pick<
   | "tailscale"
 >;
 
+/** Public values allowed in EC2 user-data tokens; deliberately excludes secrets. */
+export type UserDataValues = UserDataConfig & {
+  /** Deployment stack name used to signal the Instance creation policy. */
+  readonly stackName: string;
+};
+
 /** Maps a token name to its string value for substitution. */
-export interface TokenDefinition {
+export interface TokenDefinition<Values> {
   readonly name: string;
-  readonly resolve: (values: UserDataValues) => string;
+  readonly resolve: (values: Values) => string;
 }
 
 /** Installed asset entry: source asset, target path, mode, optional TLS-specific variant. */

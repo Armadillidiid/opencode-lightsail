@@ -247,6 +247,20 @@ const statusPresentations = {
   }),
 } satisfies StatusPresentationTable;
 
+export const connectorStatusTone = (state: ConnectorState): StatusTone =>
+  statusPresentations[state.status](state).tone;
+
+export const connectorStatusGlyph = (state: ConnectorState): StatusGlyphKind =>
+  statusPresentations[state.status](state).glyph;
+
+export const retryIntervalLabel = (intervalMs: number): string => {
+  const seconds = intervalMs / 1000;
+  if (Number.isInteger(seconds)) {
+    return `retrying every ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+  }
+  return `retrying every ${intervalMs} ms`;
+};
+
 export const presentConnectorStatus = (
   state: ConnectorState,
 ): StatusPresentation => statusPresentations[state.status](state);

@@ -22,12 +22,17 @@ import {
   presentConnectorHealth,
   presentConnectorStatus,
   retryAttemptLabel,
+  retryIntervalLabel,
   type ConnectorActionKind,
   type HealthTone,
   type StatusGlyphKind,
   type StatusTone,
 } from "./presentation.ts";
-import { shouldAutoRetry, visibleHealthState } from "#/lib/connector-policy.ts";
+import {
+  ConnectorRetryIntervalMs,
+  shouldAutoRetry,
+  visibleHealthState,
+} from "#/lib/connector-policy.ts";
 
 const toneClasses: Record<StatusTone, string> = {
   ok: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
@@ -201,7 +206,7 @@ export function ConnectorStatusHeader({
               <Spinner className="size-4" aria-label="Retrying" />
               <span className="font-medium">{retryAttemptLabel(attempts)}</span>
               <span className="text-muted-foreground">
-                · retrying every 2 seconds
+                · {retryIntervalLabel(ConnectorRetryIntervalMs)}
               </span>
             </div>
           )}

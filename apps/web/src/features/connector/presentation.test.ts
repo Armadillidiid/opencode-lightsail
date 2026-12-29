@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectorStatusGlyph,
+  connectorStatusTone,
   presentConnectorHealth,
   presentConnectorStatus,
   retryAttemptLabel,
+  retryIntervalLabel,
 } from "./presentation.ts";
 
 const descriptor = { name: "bazook", version: "1.2.3" };
@@ -146,5 +149,83 @@ describe("presentConnectorHealth", () => {
     expect(
       presentConnectorHealth({ status: "invalid-port", port: 0 }, 48456),
     ).toMatchObject({ tone: "error" });
+  });
+});
+
+describe("connectorStatusTone", () => {
+  it("maps connector states to status tones", () => {
+    expect(
+      connectorStatusTone({ status: "connected", port: 48456, descriptor }),
+    ).toBe("ok");
+    expect(connectorStatusTone({ status: "initializing" })).toBe("busy");
+    expect(connectorStatusTone({ status: "connecting", port: 48456 })).toBe(
+      "busy",
+    );
+    for (const state of [
+      { status: "unreachable", port: 48456, reason: "unreachable" },
+      { status: "invalid-token", port: 48456 },
+      { status: "forbidden", port: 48456 },
+      { status: "protocol-error", port: 48456 },
+      { status: "connection-lost", port: 48456, descriptor },
+    ] as const) {
+      expect(connectorStatusTone(state)).toBe("error");
+    }
+    expect(connectorStatusTone({ status: "disconnected" })).toBe("neutral");
+    expect(
+      connectorStatusTone({
+        status: "disconnected",
+        notice: "malformed-fragment",
+      }),
+    ).toBe("error");
+  });
+});
+
+describe("connectorStatusGlyph", () => {
+  it("maps connector states to semantic glyphs", () => {
+    expect(connectorStatusGlyph({ status: "initializing" })).toBe("spinner");
+    expect(connectorStatusGlyph({ status: "connecting", port: 48456 })).toBe(
+      "spinner",
+    );
+    expect(
+      connectorStatusGlyph({ status: "connected", port: 48456, descriptor }),
+    ).toBe("check");
+    expect(
+      connectorStatusGlyph({
+        status: "unreachable",
+        port: 48456,
+        reason: "timeout",
+      }),
+    ).toBe("offline");
+    expect(connectorStatusGlyph({ status: "invalid-token", port: 48456 })).toBe(
+      "key",
+    );
+    expect(connectorStatusGlyph({ status: "forbidden", port: 48456 })).toBe(
+      "shield-alert",
+    );
+    expect(
+      connectorStatusGlyph({ status: "protocol-error", port: 48456 }),
+    ).toBe("alert");
+    expect(
+      connectorStatusGlyph({
+        status: "connection-lost",
+        port: 48456,
+        descriptor,
+      }),
+    ).toBe("unplug");
+    expect(connectorStatusGlyph({ status: "disconnected" })).toBe("terminal");
+    expect(
+      connectorStatusGlyph({
+        status: "disconnected",
+        notice: "invalid-token-fragment",
+      }),
+    ).toBe("alert");
+  });
+});
+
+describe("retryIntervalLabel", () => {
+  it("derives copy from the retry interval in milliseconds", () => {
+    expect(retryIntervalLabel(2000)).toBe("retrying every 2 seconds");
+    expect(retryIntervalLabel(1000)).toBe("retrying every 1 second");
+    expect(retryIntervalLabel(1500)).toBe("retrying every 1500 ms");
   });
 });

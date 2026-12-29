@@ -109,9 +109,9 @@ describe("health probe policy", () => {
     expect(
       healthProbePort({ status: "invalid-token", port: 48456 }, 48457),
     ).toBe(48457);
-    expect(
-      healthProbePort({ status: "forbidden", port: 48456 }, 48456),
-    ).toBe(48456);
+    expect(healthProbePort({ status: "forbidden", port: 48456 }, 48456)).toBe(
+      48456,
+    );
     expect(
       healthProbePort({ status: "forbidden", port: 48456 }, undefined),
     ).toBeUndefined();

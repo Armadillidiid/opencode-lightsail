@@ -233,32 +233,57 @@ const makeRun =
       }),
     );
 
-const makeConnectorHttp = (
-  options: ConnectorHttpOptions,
-): Effect.Effect<ConnectorHttpShape> => {
+interface ConnectorRequestOptions {
+  readonly baseUrl: string | URL;
+  readonly timeout?: Duration.Input;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+/**
+ * Builds a connector API client with the shared timeout, fetch-layer, and
+ * request classification pipeline. `makeClient` selects the API group and
+ * `middlewareLayer` supplies any client middleware that group requires.
+ */
+const makeConnectorClient = <Client, Shape, Middleware>(
+  options: ConnectorRequestOptions,
+  middlewareLayer: Layer.Layer<Middleware>,
+  makeClient: (
+    baseUrl: string,
+  ) => Effect.Effect<Client, never, HttpClient.HttpClient | Middleware>,
+  build: (client: Client, run: ReturnType<typeof makeRun>) => Shape,
+): Effect.Effect<Shape> => {
   const timeout = Duration.fromInputUnsafe(
     options.timeout ?? DefaultConnectorTimeout,
   );
   const httpClientLayer = makeFetchHttpClientLayer(options);
-  const authLayer = layerConnectorAuth(options.token);
   const run = makeRun(timeout);
+  const baseUrl = resolveBaseUrl(options.baseUrl);
 
   return Effect.gen(function* () {
-    const client = yield* HttpApiClient.make(Api, {
-      baseUrl: resolveBaseUrl(options.baseUrl),
-    });
-
-    const describe: ConnectorHttpShape["describe"] = Effect.fn(
-      "ConnectorHttp.describe",
-    )(() => run(client.connector.describe()));
-
-    const health: ConnectorHttpShape["health"] = Effect.fn(
-      "ConnectorHttp.health",
-    )(() => run(client.health()));
-
-    return { describe, health };
-  }).pipe(Effect.provide(Layer.mergeAll(httpClientLayer, authLayer)));
+    const client = yield* makeClient(baseUrl);
+    return build(client, run);
+  }).pipe(Effect.provide(Layer.mergeAll(httpClientLayer, middlewareLayer)));
 };
+
+const makeConnectorHttp = (
+  options: ConnectorHttpOptions,
+): Effect.Effect<ConnectorHttpShape> =>
+  makeConnectorClient(
+    options,
+    layerConnectorAuth(options.token),
+    (baseUrl) => HttpApiClient.make(Api, { baseUrl }),
+    (client, run) => {
+      const describe: ConnectorHttpShape["describe"] = Effect.fn(
+        "ConnectorHttp.describe",
+      )(() => run(client.connector.describe()));
+
+      const health: ConnectorHttpShape["health"] = Effect.fn(
+        "ConnectorHttp.health",
+      )(() => run(client.health()));
+
+      return { describe, health };
+    },
+  );
 
 export const layerConnectorHttp = (
   options: ConnectorHttpOptions,
@@ -288,63 +313,97 @@ interface ConnectorHealthProbe {
 
 const makeConnectorHealthProbe = (
   options: ConnectorHealthOptions,
-): Effect.Effect<ConnectorHealthProbe> => {
-  const timeout = Duration.fromInputUnsafe(
-    options.timeout ?? DefaultConnectorTimeout,
+): Effect.Effect<ConnectorHealthProbe> =>
+  // The public health endpoint is in the system group, which has no client
+  // middleware. Building from that group keeps the probe free of credentials
+  // and Authorization headers.
+  makeConnectorClient(
+    options,
+    Layer.empty,
+    (baseUrl) => HttpApiClient.fromGroup(SystemApi, { baseUrl }),
+    (client, run) => {
+      const probe: ConnectorHealthProbe["probe"] = Effect.fn(
+        "ConnectorHealth.probe",
+      )(() => run(client.health()));
+
+      return { probe };
+    },
   );
-  const httpClientLayer = makeFetchHttpClientLayer(options);
-  const run = makeRun(timeout);
 
-  return Effect.gen(function* () {
-    // The public health endpoint is in the system group, which has no
-    // client middleware. Building from that group keeps the probe free of
-    // credentials and Authorization headers.
-    const client = yield* HttpApiClient.fromGroup(SystemApi, {
-      baseUrl: resolveBaseUrl(options.baseUrl),
-    });
-
-    const probe: ConnectorHealthProbe["probe"] = Effect.fn(
-      "ConnectorHealth.probe",
-    )(() => run(client.health()));
-
-    return { probe };
-  }).pipe(Effect.provide(httpClientLayer));
-};
-
-interface CachedConnectorHealthProbe {
-  readonly baseUrl: string;
-  readonly timeoutMillis: number;
-  readonly fetch: typeof globalThis.fetch | undefined;
-  readonly probe: Effect.Effect<ConnectorHealthProbe>;
+interface SingleEntryCache<Options, Client> {
+  readonly get: (options: Options) => Effect.Effect<Client>;
+  readonly invalidate: () => Effect.Effect<void>;
 }
+
+const sameCacheKey = (
+  left: readonly unknown[],
+  right: readonly unknown[],
+): boolean =>
+  left.length === right.length &&
+  left.every((value, index) => value === right[index]);
+
+/**
+ * Holds at most one cached client, keyed by the normalized request options.
+ * A changed key replaces the previous cached client, and `invalidate` drops
+ * it eagerly.
+ */
+const makeSingleEntryCache = <Options, Client>(
+  name: string,
+  keyOf: (options: Options) => readonly unknown[],
+  create: (options: Options) => Effect.Effect<Client>,
+): Effect.Effect<SingleEntryCache<Options, Client>> =>
+  Effect.sync(() => {
+    let current:
+      | {
+          readonly key: readonly unknown[];
+          readonly client: Effect.Effect<Client>;
+        }
+      | undefined;
+
+    const get: SingleEntryCache<Options, Client>["get"] = Effect.fn(name)(
+      function* (options: Options) {
+        const key = keyOf(options);
+        let entry = current;
+        if (entry === undefined || !sameCacheKey(entry.key, key)) {
+          const client = yield* Effect.cached(create(options));
+          entry = { key, client };
+          current = entry;
+        }
+        return yield* entry.client;
+      },
+    );
+
+    const invalidate: SingleEntryCache<Options, Client>["invalidate"] =
+      Effect.fn(`${name}.invalidate`)(() =>
+        Effect.sync(() => {
+          current = undefined;
+        }),
+      );
+
+    return { get, invalidate };
+  });
+
+const connectorHealthCacheKey = (
+  options: ConnectorHealthOptions,
+): readonly unknown[] => [
+  resolveBaseUrl(options.baseUrl),
+  timeoutMillis(options),
+  options.fetch,
+];
 
 export const layerConnectorHealth: Layer.Layer<ConnectorHealth> = Layer.effect(
   ConnectorHealth,
-  Effect.sync(() => {
-    let current: CachedConnectorHealthProbe | undefined;
+  Effect.gen(function* () {
+    const cache = yield* makeSingleEntryCache(
+      "ConnectorHealth.getProbe",
+      connectorHealthCacheKey,
+      makeConnectorHealthProbe,
+    );
 
     const probe: ConnectorHealthShape["probe"] = Effect.fn(
       "ConnectorHealth.probe",
     )(function* (options: ConnectorHealthOptions) {
-      const baseUrl = resolveBaseUrl(options.baseUrl);
-      const timeout = timeoutMillis(options);
-      let entry = current;
-      if (
-        entry === undefined ||
-        entry.baseUrl !== baseUrl ||
-        entry.timeoutMillis !== timeout ||
-        entry.fetch !== options.fetch
-      ) {
-        const cached = yield* Effect.cached(makeConnectorHealthProbe(options));
-        entry = {
-          baseUrl,
-          timeoutMillis: timeout,
-          fetch: options.fetch,
-          probe: cached,
-        };
-        current = entry;
-      }
-      const client = yield* entry.probe;
+      const client = yield* cache.get(options);
       return yield* client.probe();
     });
 
@@ -352,28 +411,18 @@ export const layerConnectorHealth: Layer.Layer<ConnectorHealth> = Layer.effect(
   }),
 );
 
-interface CachedConnectorHttp {
-  readonly baseUrl: string;
-  readonly token: Redacted.Redacted<string>;
-  readonly timeoutMillis: number;
-  readonly fetch: typeof globalThis.fetch | undefined;
-  readonly client: Effect.Effect<ConnectorHttpShape>;
-}
-
 const timeoutMillis = (options: {
   readonly timeout?: Duration.Input;
 }): number => Duration.toMillis(options.timeout ?? DefaultConnectorTimeout);
 
-const sameHttpOptions = (
-  cached: CachedConnectorHttp,
+const connectorHttpCacheKey = (
   options: ConnectorHttpOptions,
-  baseUrl: string,
-  timeout: number,
-): boolean =>
-  cached.baseUrl === baseUrl &&
-  cached.timeoutMillis === timeout &&
-  cached.fetch === options.fetch &&
-  Redacted.value(cached.token) === Redacted.value(options.token);
+): readonly unknown[] => [
+  resolveBaseUrl(options.baseUrl),
+  timeoutMillis(options),
+  options.fetch,
+  Redacted.value(options.token),
+];
 
 export interface ConnectorHttpCacheShape {
   readonly get: (
@@ -397,40 +446,9 @@ export class ConnectorHttpCache extends Context.Service<
 export const layerConnectorHttpCache: Layer.Layer<ConnectorHttpCache> =
   Layer.effect(
     ConnectorHttpCache,
-    Effect.sync(() => {
-      let current: CachedConnectorHttp | undefined;
-
-      const get: ConnectorHttpCacheShape["get"] = Effect.fn(
-        "ConnectorHttpCache.get",
-      )(function* (options: ConnectorHttpOptions) {
-        const baseUrl = resolveBaseUrl(options.baseUrl);
-        const timeout = timeoutMillis(options);
-        let entry = current;
-        if (
-          entry === undefined ||
-          !sameHttpOptions(entry, options, baseUrl, timeout)
-        ) {
-          const client = yield* Effect.cached(makeConnectorHttp(options));
-          entry = {
-            baseUrl,
-            token: options.token,
-            timeoutMillis: timeout,
-            fetch: options.fetch,
-            client,
-          };
-          current = entry;
-        }
-        return yield* entry.client;
-      });
-
-      const invalidate: ConnectorHttpCacheShape["invalidate"] = Effect.fn(
-        "ConnectorHttpCache.invalidate",
-      )(() =>
-        Effect.sync(() => {
-          current = undefined;
-        }),
-      );
-
-      return { get, invalidate };
-    }),
+    makeSingleEntryCache(
+      "ConnectorHttpCache.get",
+      connectorHttpCacheKey,
+      makeConnectorHttp,
+    ),
   );

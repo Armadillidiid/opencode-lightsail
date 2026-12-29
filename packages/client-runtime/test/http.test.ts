@@ -577,6 +577,22 @@ it.effect(
   },
 );
 
+it.effect(
+  "replaces the cached health probe when the fetch implementation changes",
+  () => {
+    const first = makeFetch(() => jsonResponse({ status: "ok" }));
+    const second = makeFetch(() => jsonResponse({ status: "ok" }));
+    return Effect.gen(function* () {
+      const health = yield* ConnectorHealth;
+      yield* health.probe({ baseUrl, fetch: first.fetch });
+      yield* health.probe({ baseUrl, fetch: second.fetch });
+
+      assert.strictEqual(first.requests.length, 1);
+      assert.strictEqual(second.requests.length, 1);
+    }).pipe(Effect.provide(layerConnectorHealth));
+  },
+);
+
 it.effect("maps health transport failures to ConnectorUnreachable", () => {
   const mock = makeFetch(() => Promise.reject(new TypeError("fetch failed")));
   return Effect.gen(function* () {

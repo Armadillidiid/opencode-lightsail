@@ -29,7 +29,7 @@ No new glossary terms are needed.
   4. Run the existing `aws login` or `aws sso login --profile <name>` login flow with child output visible on stderr, keeping the spinner stopped while the child owns the terminal.
   5. Re-check authentication (spinner or status while waiting), then show `Authenticated as: <arn>`.
   6. On auth failure, stop/error the spinner and keep the existing failure message path.
-- Display the identity ARN in the success step, for example `Authenticated as: arn:aws:iam::123456789012:user/operator`.
+- Display the identity ARN in the clack info line, for example `Authenticated as: arn:aws:iam::123456789012:user/operator`.
 - Non-interactive runs keep current behavior: no spinner or styled steps, existing AWS guidance/errors, no token, server, or handoff on auth failure.
 - Explicit profile validation and non-interactive failure checks must happen before showing the "Starting CLI login" warning, so a missing profile still fails fast without a misleading login notice.
 
@@ -37,16 +37,17 @@ No new glossary terms are needed.
 
 - Interactive TTY:
   - Render the final handoff only on stderr via clack, after the listener has bound successfully.
-  - Box title: `Click to connect`.
+  - Render a clack note box with plain/reset title `Click to connect`.
   - Box content:
-    - `Open: <handoffUrl>` with the URL underlined in cyan.
-    - `Or paste token manually: <token>` with the row gray/dim.
+    - `Open: <handoffUrl>` with the URL bold, underlined, and cyan.
+    - An empty line between the Open row and the token row.
+    - `Or paste token manually: <token>` with the row dim.
   - Keep the existing URL form: `<webOrigin>/connect#token=<token>&port=<port>` with token and port in the fragment, no query string.
-  - After the box, render static status lines:
+  - After the box, render the listening line with green `➜ Listening on:` and cyan `http://127.0.0.1:<port>/`, then the clack info waiting line (`│` guide and blue `●` plus two spaces before the plain message):
     ```
     ➜ Listening on: http://127.0.0.1:<port>/
     │
-    ● Waiting for connection... (Press Ctrl+C to stop)
+    ●  Waiting for connection... (Press Ctrl+C to stop)
     ```
   - Do not write the raw two-line stdout handoff in interactive mode.
 - Non-interactive runs:
@@ -62,7 +63,8 @@ No new glossary terms are needed.
 
 - Use a small ANSI 256-color orange helper (`38;5;208`) in the terminal boundary; no new dependency.
 - Apply custom styles only on interactive TTYs and when `NO_COLOR` is unset; otherwise emit plain text.
-- Use cyan + underline for the connect URL, and gray/dim for the manual-token row.
+- Use bold + underline + cyan (`1;4;36`) for the connect URL and dim (`2`) for the manual-token row.
+- Use green (`32`) for the `➜ Listening on:` prefix and cyan (`36`) for the listener URL.
 - Keep all clack and terminal formatting inside `apps/server/src/auth/consent.ts`.
 
 ## Implementation
@@ -72,14 +74,14 @@ No new glossary terms are needed.
 - Shorten `consentWarning` to the single sentence with `webOrigin` interpolated.
 - Update `consentPrompt` and `clackConfirmMessage`.
 - Update `clackProfileMessage`.
-- Add style helpers for orange, cyan underline, and gray/dim with TTY/`NO_COLOR` handling.
+- Add style helpers for orange, dim, bold underline cyan, green, and cyan with TTY/`NO_COLOR` handling.
 - Update `showClackConsentIntro` to render the orange warning text and keep the clack intro.
 - Add clack terminal helpers for the new interactive outputs:
   - spinner controller for `Checking AWS authentication...`, with start/stop/error lifecycle;
   - orange warning step `Not logged in to AWS. Starting CLI login...`;
-  - success step `Authenticated as: <arn>`;
-  - connect box for handoff URL and manual token;
-  - static `Listening on` and `Waiting for connection...` status lines.
+  - info line `Authenticated as: <arn>`;
+  - clack note connect box for handoff URL and manual token;
+  - styled `Listening on:` line and clack info `Waiting for connection...` line.
 - Keep Promise/Node-stream adapters in this module; never import it from Effect server services or layers.
 
 ### 2. AWS authentication phases: `apps/server/src/aws/auth.ts`
@@ -119,12 +121,12 @@ No new glossary terms are needed.
 ### 5. Tests
 
 - `apps/server/test/consent-clack.test.ts`:
-  - warning sentence and orange/gray/cyan helpers;
+  - warning sentence and orange/dim/bold-underline-cyan/green/cyan helpers;
   - `Do you accept?` confirm message;
   - `AWS profile (optional)` profile message;
   - `NO_COLOR` / non-TTY plain fallback.
 - `apps/server/test/cli.test.ts`:
-  - interactive stderr contains the connect box title, fragment URL, manual token, `Listening on`, and `Waiting for connection...`;
+  - interactive stderr contains the connect note title, fragment URL, manual token, `Listening on:`, and `Waiting for connection...`;
   - interactive stdout is empty for final handoff;
   - non-interactive stdout remains exactly two lines, token absent from stderr, no styled box/status lines;
   - handoff still appears only after startup readiness and never on startup failure.

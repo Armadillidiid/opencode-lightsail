@@ -685,7 +685,7 @@ export const runCliProgram = Effect.fn("runCli")(function* (
         interactive,
         env,
       });
-      showClackConnectionStatus(stderr, config.port);
+      showClackConnectionStatus(stderr, config.port, env);
     });
   } else {
     yield* writeTo(

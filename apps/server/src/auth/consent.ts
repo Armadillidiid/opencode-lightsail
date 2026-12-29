@@ -102,17 +102,29 @@ export const styleOrange = (
   env: NodeJS.ProcessEnv = process.env,
 ): string => ansiStyle("38;5;208", text, output, env);
 
-export const styleCyanUnderline = (
+export const styleDim = (
   text: string,
   output: Writable,
   env: NodeJS.ProcessEnv = process.env,
-): string => ansiStyle("4;36", text, output, env);
+): string => ansiStyle("2", text, output, env);
 
-export const styleGray = (
+export const styleBoldUnderlineCyan = (
   text: string,
   output: Writable,
   env: NodeJS.ProcessEnv = process.env,
-): string => ansiStyle("2;90", text, output, env);
+): string => ansiStyle("1;4;36", text, output, env);
+
+export const styleGreen = (
+  text: string,
+  output: Writable,
+  env: NodeJS.ProcessEnv = process.env,
+): string => ansiStyle("32", text, output, env);
+
+export const styleCyan = (
+  text: string,
+  output: Writable,
+  env: NodeJS.ProcessEnv = process.env,
+): string => ansiStyle("36", text, output, env);
 
 /**
  * Render the clack intro and security warning to stderr. Never pass stdout:
@@ -391,9 +403,9 @@ export const showClackLoginWarning = (
   });
 };
 
-/** Success step shown once the AWS caller identity is known. */
+/** Info line shown once the AWS caller identity is known. */
 export const showClackAuthenticated = (output: Writable, arn: string): void => {
-  p.log.success(clackAuthenticatedMessage(arn), { output });
+  p.log.info(clackAuthenticatedMessage(arn), { output });
 };
 
 export const clackConnectBoxTitle = "Click to connect";
@@ -409,10 +421,11 @@ export interface ShowClackConnectBoxOptions {
 }
 
 /**
- * Render the final handoff box on stderr: an orange title, a cyan underlined
- * URL, and a gray/dim manual-token row. The token is only written when the
- * output is an interactive TTY and interactive mode was not disabled; callers
- * must keep this helper on stderr and never log the token elsewhere.
+ * Render the final handoff clack note on stderr: a plain/reset title, a bold
+ * underlined cyan URL, an empty line, and a dim manual-token row. The token is
+ * only written when the output is an interactive TTY and interactive mode was
+ * not disabled; callers must keep this helper on stderr and never log the
+ * token elsewhere.
  */
 export const showClackConnectBox = ({
   output,
@@ -424,33 +437,33 @@ export const showClackConnectBox = ({
   if (!interactive || !isTTYOutput(output)) {
     return;
   }
-  const openLine =
-    clackConnectOpenPrefix + styleCyanUnderline(handoffUrl, output, env);
-  const manualLine = styleGray(
-    clackConnectManualTokenPrefix + token,
-    output,
-    env,
-  );
-  const title = styleOrange(clackConnectBoxTitle, output, env);
-  p.box(openLine + "\n" + manualLine, title, { output, width: "auto" });
+  const content = [
+    clackConnectOpenPrefix + styleBoldUnderlineCyan(handoffUrl, output, env),
+    "",
+    styleDim(clackConnectManualTokenPrefix + token, output, env),
+  ].join("\n");
+  p.note(content, clackConnectBoxTitle, { output });
 };
 
+export const clackListeningPrefix = "➜ Listening on:";
+export const clackListeningUrl = (port: number): string =>
+  "http://127.0.0.1:" + String(port) + "/";
 export const clackListeningMessage = (port: number): string =>
-  "➜ Listening on: http://127.0.0.1:" + String(port) + "/";
-export const clackStatusBarMessage = "│";
+  clackListeningPrefix + " " + clackListeningUrl(port);
 export const clackWaitingMessage =
-  "● Waiting for connection... (Press Ctrl+C to stop)";
+  "Waiting for connection... (Press Ctrl+C to stop)";
 
-/** Static post-bind listener status lines written without custom ANSI styling. */
+/** Post-bind listener status lines, styled only on interactive TTYs. */
 export const showClackConnectionStatus = (
   output: Writable,
   port: number,
+  env: NodeJS.ProcessEnv = process.env,
 ): void => {
   output.write(
-    [
-      clackListeningMessage(port),
-      clackStatusBarMessage,
-      clackWaitingMessage,
-    ].join("\n") + "\n",
+    styleGreen(clackListeningPrefix, output, env) +
+      " " +
+      styleCyan(clackListeningUrl(port), output, env) +
+      "\n",
   );
+  p.log.info(clackWaitingMessage, { output });
 };

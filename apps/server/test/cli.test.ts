@@ -398,7 +398,8 @@ describe("runCli", () => {
     const after = harness.stderr.text();
     assert.include(after, "Click to connect");
     assert.include(after, "Or paste token manually: " + testToken);
-    assert.include(after, "Listening on: http://127.0.0.1:51000/");
+    assert.include(after, "Listening on:");
+    assert.include(after, "http://127.0.0.1:51000/");
     assert.include(after, "Waiting for connection...");
     assert.strictEqual(harness.stdout.text(), "");
   });
@@ -558,7 +559,8 @@ describe("runCli", () => {
     assert.include(stderr, "Open: ");
     assert.include(stderr, "#token=" + testToken + "&port=51000");
     assert.include(stderr, "Or paste token manually: " + testToken);
-    assert.include(stderr, "Listening on: http://127.0.0.1:51000/");
+    assert.include(stderr, "Listening on:");
+    assert.include(stderr, "http://127.0.0.1:51000/");
     assert.include(stderr, "Waiting for connection...");
     assert.strictEqual(harness.stdout.text(), "");
   });
@@ -608,7 +610,8 @@ describe("runCli", () => {
     assert.include(stderr, consentWarning("https://app.example.com"));
     assert.include(stderr, "Click to connect");
     assert.include(stderr, "Or paste token manually: " + testToken);
-    assert.include(stderr, "Listening on: http://127.0.0.1:51000/");
+    assert.include(stderr, "Listening on:");
+    assert.include(stderr, "http://127.0.0.1:51000/");
     assert.strictEqual(harness.stdout.text(), "");
   });
 

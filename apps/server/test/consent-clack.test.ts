@@ -18,8 +18,10 @@ import {
   showClackConnectionStatus,
   showClackConsentIntro,
   showClackLoginWarning,
-  styleCyanUnderline,
-  styleGray,
+  styleBoldUnderlineCyan,
+  styleCyan,
+  styleDim,
+  styleGreen,
   styleOrange,
   withClackAuthSpinner,
 } from "../src/auth/consent.ts";
@@ -27,10 +29,14 @@ import {
 const escape = "\u001b";
 const orangeAnsi = (text: string): string =>
   escape + "[38;5;208m" + text + escape + "[0m";
-const cyanUnderlineAnsi = (text: string): string =>
-  escape + "[4;36m" + text + escape + "[0m";
-const grayAnsi = (text: string): string =>
-  escape + "[2;90m" + text + escape + "[0m";
+const dimAnsi = (text: string): string =>
+  escape + "[2m" + text + escape + "[0m";
+const boldUnderlineCyanAnsi = (text: string): string =>
+  escape + "[1;4;36m" + text + escape + "[0m";
+const greenAnsi = (text: string): string =>
+  escape + "[32m" + text + escape + "[0m";
+const cyanAnsi = (text: string): string =>
+  escape + "[36m" + text + escape + "[0m";
 
 const createOutput = () => {
   let text = "";
@@ -84,31 +90,52 @@ describe("consent copy", () => {
 });
 
 describe("terminal styling", () => {
-  it("emits orange, cyan underline, and gray/dim only on TTY outputs", () => {
+  it("emits custom styles only on TTY outputs", () => {
     const tty = createTtyOutput().stream;
     const plain = createOutput().stream;
     assert.strictEqual(shouldUseColor(tty, {}), true);
     assert.strictEqual(shouldUseColor(plain, {}), false);
     assert.strictEqual(styleOrange("warn", tty, {}), orangeAnsi("warn"));
+    assert.strictEqual(styleDim("token", tty, {}), dimAnsi("token"));
     assert.strictEqual(
-      styleCyanUnderline("https://example.test", tty, {}),
-      cyanUnderlineAnsi("https://example.test"),
+      styleBoldUnderlineCyan("https://example.test", tty, {}),
+      boldUnderlineCyanAnsi("https://example.test"),
     );
-    assert.strictEqual(styleGray("token", tty, {}), grayAnsi("token"));
+    assert.strictEqual(styleGreen("listen", tty, {}), greenAnsi("listen"));
+    assert.strictEqual(styleCyan("url", tty, {}), cyanAnsi("url"));
     assert.strictEqual(styleOrange("warn", plain, {}), "warn");
-    assert.strictEqual(styleCyanUnderline("url", plain, {}), "url");
-    assert.strictEqual(styleGray("token", plain, {}), "token");
+    assert.strictEqual(styleDim("token", plain, {}), "token");
+    assert.strictEqual(
+      styleBoldUnderlineCyan("https://example.test", plain, {}),
+      "https://example.test",
+    );
+    assert.strictEqual(styleGreen("listen", plain, {}), "listen");
+    assert.strictEqual(styleCyan("url", plain, {}), "url");
+  });
+
+  it("emits exact ANSI codes for each custom style", () => {
+    const tty = createTtyOutput().stream;
+    assert.strictEqual(styleOrange("warn", tty, {}), "[38;5;208mwarn[0m");
+    assert.strictEqual(styleDim("token", tty, {}), "[2mtoken[0m");
+    assert.strictEqual(
+      styleBoldUnderlineCyan("url", tty, {}),
+      "[1;4;36murl[0m",
+    );
+    assert.strictEqual(styleGreen("listen", tty, {}), "[32mlisten[0m");
+    assert.strictEqual(styleCyan("url", tty, {}), "[36murl[0m");
   });
 
   it("falls back to plain text when NO_COLOR is set", () => {
     const tty = createTtyOutput().stream;
     assert.strictEqual(shouldUseColor(tty, { NO_COLOR: "1" }), false);
     assert.strictEqual(styleOrange("warn", tty, { NO_COLOR: "1" }), "warn");
+    assert.strictEqual(styleDim("token", tty, { NO_COLOR: "1" }), "token");
     assert.strictEqual(
-      styleCyanUnderline("url", tty, { NO_COLOR: "1" }),
+      styleBoldUnderlineCyan("url", tty, { NO_COLOR: "1" }),
       "url",
     );
-    assert.strictEqual(styleGray("token", tty, { NO_COLOR: "1" }), "token");
+    assert.strictEqual(styleGreen("listen", tty, { NO_COLOR: "1" }), "listen");
+    assert.strictEqual(styleCyan("url", tty, { NO_COLOR: "1" }), "url");
     assert.strictEqual(
       styleOrange("warn", tty, { NO_COLOR: "" }),
       orangeAnsi("warn"),
@@ -387,15 +414,15 @@ describe("clack auth status helpers", () => {
     assert.notInclude(plainOutput.text(), escape + "[38;5;208m");
   });
 
-  it("renders the authenticated success step with the ARN", () => {
+  it("renders the authenticated info line with the ARN", () => {
     const output = createOutput();
     showClackAuthenticated(
       output.stream,
       "arn:aws:iam::123456789012:user/operator",
     );
-    assert.include(
+    assert.strictEqual(
       output.text(),
-      "Authenticated as: arn:aws:iam::123456789012:user/operator",
+      "│\n●  Authenticated as: arn:aws:iam::123456789012:user/operator\n",
     );
   });
 });
@@ -405,7 +432,7 @@ describe("clack connect handoff", () => {
     "http://localhost:3000/connect#token=secret-token&port=48456";
   const token = "secret-token";
 
-  it("renders the styled box with title, cyan URL, and gray token row", () => {
+  it("renders a plain-title clack note with bold underlined cyan URL, blank line, and dim token row", () => {
     const output = createTtyOutput();
     showClackConnectBox({
       output: output.stream,
@@ -414,12 +441,29 @@ describe("clack connect handoff", () => {
       env: {},
     });
     const text = output.text();
-    assert.include(text, orangeAnsi("Click to connect"));
-    assert.include(text, "Open: " + cyanUnderlineAnsi(handoffUrl));
-    assert.include(text, grayAnsi("Or paste token manually: " + token));
+    assert.include(text, "Click to connect");
+    assert.notInclude(text, orangeAnsi("Click to connect"));
+    assert.notInclude(text, escape + "[38;5;208m");
+    assert.include(text, "Open: " + boldUnderlineCyanAnsi(handoffUrl));
+    assert.include(text, dimAnsi("Or paste token manually: " + token));
+
+    const lines = text.split("\n");
+    const openIndex = lines.findIndex((line) =>
+      line.includes("Open: " + boldUnderlineCyanAnsi(handoffUrl)),
+    );
+    const tokenIndex = lines.findIndex((line) =>
+      line.includes(dimAnsi("Or paste token manually: " + token)),
+    );
+    assert.isAtLeast(openIndex, 0);
+    assert.isAtLeast(tokenIndex, openIndex + 2);
+    const blankRow = lines[openIndex + 1] ?? "";
+    assert.match(blankRow, /^│\s+│$/);
+    const titleRow =
+      lines.find((line) => line.includes("Click to connect")) ?? "";
+    assert.match(titleRow, /^◇  Click to connect /);
   });
 
-  it("renders plain connect box content when NO_COLOR is set", () => {
+  it("renders plain connect note content when NO_COLOR is set", () => {
     const output = createTtyOutput();
     showClackConnectBox({
       output: output.stream,
@@ -432,8 +476,14 @@ describe("clack connect handoff", () => {
     assert.include(text, "Open: " + handoffUrl);
     assert.include(text, "Or paste token manually: " + token);
     assert.notInclude(text, escape + "[38;5;208m");
-    assert.notInclude(text, escape + "[4;36m");
-    assert.notInclude(text, escape + "[2;90m");
+    assert.notInclude(text, escape + "[1;4;36m");
+    assert.notInclude(text, escape + "[2m");
+    const lines = text.split("\n");
+    const openIndex = lines.findIndex((line) =>
+      line.includes("Open: " + handoffUrl),
+    );
+    assert.isAtLeast(openIndex, 0);
+    assert.match(lines[openIndex + 1] ?? "", /^│\s+│$/);
   });
 
   it("does not render or leak the token without an interactive TTY", () => {
@@ -457,12 +507,34 @@ describe("clack connect handoff", () => {
     assert.strictEqual(tty.text(), "");
   });
 
-  it("renders the static listening and waiting status lines", () => {
+  it("renders plain listening and clack info waiting lines off a TTY", () => {
     const output = createOutput();
-    showClackConnectionStatus(output.stream, 48456);
+    showClackConnectionStatus(output.stream, 48456, {});
     assert.strictEqual(
       output.text(),
-      "➜ Listening on: http://127.0.0.1:48456/\n│\n● Waiting for connection... (Press Ctrl+C to stop)\n",
+      "➜ Listening on: http://127.0.0.1:48456/\n│\n●  Waiting for connection... (Press Ctrl+C to stop)\n",
     );
+  });
+
+  it("renders green prefix and cyan URL before the waiting info line on a TTY", () => {
+    const output = createTtyOutput();
+    showClackConnectionStatus(output.stream, 48456, {});
+    assert.strictEqual(
+      output.text(),
+      greenAnsi("➜ Listening on:") +
+        " " +
+        cyanAnsi("http://127.0.0.1:48456/") +
+        "\n│\n●  Waiting for connection... (Press Ctrl+C to stop)\n",
+    );
+  });
+
+  it("renders plain listening line when NO_COLOR is set", () => {
+    const output = createTtyOutput();
+    showClackConnectionStatus(output.stream, 48456, { NO_COLOR: "1" });
+    const text = output.text();
+    assert.include(text, "➜ Listening on: http://127.0.0.1:48456/");
+    assert.include(text, "Waiting for connection... (Press Ctrl+C to stop)");
+    assert.notInclude(text, escape + "[32m");
+    assert.notInclude(text, escape + "[36m");
   });
 });

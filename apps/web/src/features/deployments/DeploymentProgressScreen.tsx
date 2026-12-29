@@ -1,4 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
+import {
+  deploymentListTarget,
+  newDeploymentTarget,
+} from "./deployment-routes.ts";
 import { DeploymentProgressView } from "./DeploymentProgressView.tsx";
 import { useDeploymentProgress } from "./hooks/use-deployment-progress.ts";
 import { useRevealDeploymentPassword } from "./hooks/use-reveal-deployment-password.ts";
@@ -13,10 +17,13 @@ export function DeploymentProgressScreen({ id }: { readonly id: string }) {
       id={id}
       progress={progress}
       onRetry={retry}
-      onRevealPassword={onRevealPassword}
-      onNewDeployment={() => {
-        void navigate({ to: "/" });
+      onBackToList={() => {
+        void navigate(deploymentListTarget());
       }}
+      onNewDeployment={() => {
+        void navigate(newDeploymentTarget());
+      }}
+      onRevealPassword={onRevealPassword}
     />
   );
 }

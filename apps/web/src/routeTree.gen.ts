@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ConnectRouteImport } from './routes/connect'
+import { Route as NewRouteImport } from './routes/new'
 import { Route as DeploymentsIdRouteImport } from './routes/deployments.$id'
 
 const IndexRoute = IndexRouteImport.update({
@@ -23,6 +24,11 @@ const ConnectRoute = ConnectRouteImport.update({
   path: '/connect',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NewRoute = NewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DeploymentsIdRoute = DeploymentsIdRouteImport.update({
   id: '/deployments/$id',
   path: '/deployments/$id',
@@ -32,30 +38,34 @@ const DeploymentsIdRoute = DeploymentsIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/connect': typeof ConnectRoute
+  '/new': typeof NewRoute
   '/deployments/$id': typeof DeploymentsIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/connect': typeof ConnectRoute
+  '/new': typeof NewRoute
   '/deployments/$id': typeof DeploymentsIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/connect': typeof ConnectRoute
+  '/new': typeof NewRoute
   '/deployments/$id': typeof DeploymentsIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/connect' | '/deployments/$id'
+  fullPaths: '/' | '/connect' | '/new' | '/deployments/$id'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/connect' | '/deployments/$id'
-  id: '__root__' | '/' | '/connect' | '/deployments/$id'
+  to: '/' | '/connect' | '/new' | '/deployments/$id'
+  id: '__root__' | '/' | '/connect' | '/new' | '/deployments/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ConnectRoute: typeof ConnectRoute
+  NewRoute: typeof NewRoute
   DeploymentsIdRoute: typeof DeploymentsIdRoute
 }
 
@@ -75,6 +85,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConnectRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/new': {
+      id: '/new'
+      path: '/new'
+      fullPath: '/new'
+      preLoaderRoute: typeof NewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/deployments/$id': {
       id: '/deployments/$id'
       path: '/deployments/$id'
@@ -88,6 +105,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ConnectRoute: ConnectRoute,
+  NewRoute: NewRoute,
   DeploymentsIdRoute: DeploymentsIdRoute,
 }
 export const routeTree = rootRouteImport

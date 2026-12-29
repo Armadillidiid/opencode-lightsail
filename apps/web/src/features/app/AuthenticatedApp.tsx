@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { useConnector } from "#/features/connector/use-connector.ts";
-import { DeploymentForm } from "#/features/deployments/DeploymentForm.tsx";
+import { DeploymentListScreen } from "#/features/deployments/DeploymentListScreen.tsx";
 
 export function AuthenticatedShell({ children }: { children: ReactNode }) {
   const { state, check, disconnect } = useConnector();
@@ -80,7 +80,7 @@ export function AuthenticatedShell({ children }: { children: ReactNode }) {
 export function AuthenticatedApp() {
   return (
     <AuthenticatedShell>
-      <DeploymentForm />
+      <DeploymentListScreen />
     </AuthenticatedShell>
   );
 }

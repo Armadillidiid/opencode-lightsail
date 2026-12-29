@@ -167,6 +167,15 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     )
     .pipe(Atom.withLabel("web:deployment:identity"));
 
+  const listDeploymentsAtom = runtime
+    .atom(
+      Effect.fn("listDeploymentsAtom")(function* () {
+        const http = yield* activeConnectorHttp();
+        return yield* http.listDeployments();
+      }),
+    )
+    .pipe(Atom.withLabel("web:deployment:list"));
+
   const createDeploymentAtom = runtime.fn<DeploymentRequest>()(
     Effect.fn("createDeploymentAtom")(function* (
       request: DeploymentRequest,
@@ -634,6 +643,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     healthPortAtom,
     retryAttemptsAtom,
     awsIdentityAtom,
+    listDeploymentsAtom,
     createDeploymentAtom,
     getDeploymentAtom,
     revealDeploymentPasswordAtom,
@@ -655,6 +665,7 @@ export const connectorHealthStateAtom = defaultAtoms.healthStateAtom;
 export const connectorHealthPortAtom = defaultAtoms.healthPortAtom;
 export const connectorRetryAttemptsAtom = defaultAtoms.retryAttemptsAtom;
 export const connectorAwsIdentityAtom = defaultAtoms.awsIdentityAtom;
+export const listDeploymentsAtom = defaultAtoms.listDeploymentsAtom;
 export const createDeploymentAtom = defaultAtoms.createDeploymentAtom;
 export const getDeploymentAtom = defaultAtoms.getDeploymentAtom;
 export const revealDeploymentPasswordAtom =

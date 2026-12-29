@@ -1,5 +1,9 @@
 import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+import {
+  deriveConnectorLifecycle,
+  type ConnectorActionKind,
+} from "#/lib/connector-lifecycle.ts";
 import type {
   ConnectorHealthState,
   ConnectorState,
@@ -8,13 +12,62 @@ import type {
 
 type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
 
-export type ConnectorActionKind = "check" | "retry" | "disconnect";
+export type { ConnectorActionKind };
 
 export interface ConnectorActionPresentation {
   readonly kind: ConnectorActionKind;
   readonly label: string;
   readonly variant: "default" | "outline";
 }
+
+type ConnectorActionSpec = Omit<ConnectorActionPresentation, "kind">;
+
+const actionSpecs: Record<
+  ConnectorState["status"],
+  Partial<Record<ConnectorActionKind, ConnectorActionSpec>>
+> = {
+  initializing: {},
+  connecting: {},
+  connected: {
+    check: { label: "Check connection", variant: "outline" },
+    disconnect: { label: "Disconnect", variant: "outline" },
+  },
+  unreachable: {
+    retry: { label: "Retry now", variant: "default" },
+    disconnect: { label: "Disconnect", variant: "outline" },
+  },
+  "invalid-token": {
+    disconnect: { label: "Clear", variant: "outline" },
+  },
+  forbidden: {
+    retry: { label: "Retry now", variant: "default" },
+    disconnect: { label: "Disconnect", variant: "outline" },
+  },
+  "protocol-error": {
+    retry: { label: "Retry now", variant: "default" },
+    disconnect: { label: "Disconnect", variant: "outline" },
+  },
+  "connection-lost": {
+    retry: { label: "Retry now", variant: "default" },
+    disconnect: { label: "Disconnect", variant: "outline" },
+  },
+  disconnected: {},
+};
+
+const presentationActions = (
+  state: ConnectorState,
+): readonly ConnectorActionPresentation[] => {
+  const specs = actionSpecs[state.status];
+  return deriveConnectorLifecycle(state).actions.map((kind) => {
+    const spec = specs[kind];
+    if (spec === undefined) {
+      throw new Error(
+        `No connector action presentation for ${state.status}/${kind}`,
+      );
+    }
+    return { kind, ...spec };
+  });
+};
 
 export interface ConnectorDetailsPresentation {
   readonly label: string;
@@ -112,7 +165,7 @@ const statusRenderer =
   };
 
 const statusPresentations = {
-  initializing: statusRenderer("initializing", () => ({
+  initializing: statusRenderer("initializing", (state) => ({
     badgeLabel: "Starting",
     badgeVariant: "secondary",
     tone: "busy",
@@ -120,7 +173,7 @@ const statusPresentations = {
     title: "Preparing your connector session",
     description:
       "Reading the connect link or this tab's saved session. The URL fragment is removed before any request is sent.",
-    actions: [],
+    actions: presentationActions(state),
   })),
   connecting: statusRenderer("connecting", (state) => ({
     badgeLabel: "Connecting",
@@ -131,7 +184,7 @@ const statusPresentations = {
       ? "Reconnecting to the Local connector"
       : "Connecting to the Local connector",
     description: `Checking the token with the Local connector on localhost:${state.port}.`,
-    actions: [],
+    actions: presentationActions(state),
   })),
   connected: statusRenderer("connected", (state) => ({
     badgeLabel: "Connected",
@@ -146,10 +199,7 @@ const statusPresentations = {
       descriptor: state.descriptor,
       port: state.port,
     },
-    actions: [
-      { kind: "check", label: "Check connection", variant: "outline" },
-      { kind: "disconnect", label: "Disconnect", variant: "outline" },
-    ],
+    actions: presentationActions(state),
   })),
   unreachable: statusRenderer("unreachable", (state) => {
     const timedOut = state.reason === "timeout";
@@ -162,13 +212,10 @@ const statusPresentations = {
         ? "Local connector timed out"
         : "Local connector not running",
       description: `Nothing answered at ${connectorBaseUrl(state.port)}. Start the Local connector using the command on this page; this screen retries on its own.`,
-      actions: [
-        { kind: "retry", label: "Retry now", variant: "default" },
-        { kind: "disconnect", label: "Disconnect", variant: "outline" },
-      ],
+      actions: presentationActions(state),
     };
   }),
-  "invalid-token": statusRenderer("invalid-token", () => ({
+  "invalid-token": statusRenderer("invalid-token", (state) => ({
     badgeLabel: "Invalid token",
     badgeVariant: "destructive",
     tone: "error",
@@ -176,9 +223,9 @@ const statusPresentations = {
     title: "The connector rejected that token",
     description:
       "The Local connector answered with HTTP 401. It may have restarted with a fresh token. Run the connector again and open its new connect link or paste the new token below.",
-    actions: [{ kind: "disconnect", label: "Clear", variant: "outline" }],
+    actions: presentationActions(state),
   })),
-  forbidden: statusRenderer("forbidden", () => ({
+  forbidden: statusRenderer("forbidden", (state) => ({
     badgeLabel: "Origin blocked",
     badgeVariant: "destructive",
     tone: "error",
@@ -186,12 +233,9 @@ const statusPresentations = {
     title: "This web origin isn't allowed",
     description:
       "The Local connector refused requests from this page's origin (HTTP 403). Open the app from an allowed origin, then try again.",
-    actions: [
-      { kind: "retry", label: "Retry now", variant: "default" },
-      { kind: "disconnect", label: "Disconnect", variant: "outline" },
-    ],
+    actions: presentationActions(state),
   })),
-  "protocol-error": statusRenderer("protocol-error", () => ({
+  "protocol-error": statusRenderer("protocol-error", (state) => ({
     badgeLabel: "Unexpected response",
     badgeVariant: "destructive",
     tone: "error",
@@ -199,10 +243,7 @@ const statusPresentations = {
     title: "Unexpected response from the connector",
     description:
       "Something answered on this port, but the response didn't match the connector contract. Check that the connector and web app versions match, then retry.",
-    actions: [
-      { kind: "retry", label: "Retry now", variant: "default" },
-      { kind: "disconnect", label: "Disconnect", variant: "outline" },
-    ],
+    actions: presentationActions(state),
   })),
   "connection-lost": statusRenderer("connection-lost", (state) => ({
     badgeLabel: "Connection lost",
@@ -216,10 +257,7 @@ const statusPresentations = {
       descriptor: state.descriptor,
       port: state.port,
     },
-    actions: [
-      { kind: "retry", label: "Retry now", variant: "default" },
-      { kind: "disconnect", label: "Disconnect", variant: "outline" },
-    ],
+    actions: presentationActions(state),
   })),
   disconnected: statusRenderer("disconnected", (state) => {
     const notice = state.notice;
@@ -231,7 +269,7 @@ const statusPresentations = {
         glyph: "terminal",
         title: defaultDisconnectedTitle,
         description: defaultDisconnectedDescription,
-        actions: [],
+        actions: presentationActions(state),
       };
     }
     const content = disconnectedNotices[notice];
@@ -242,7 +280,7 @@ const statusPresentations = {
       glyph: "alert",
       title: content.title,
       description: content.description,
-      actions: [],
+      actions: presentationActions(state),
     };
   }),
 } satisfies StatusPresentationTable;

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { deriveConnectorLifecycle } from "#/lib/connector-lifecycle.ts";
+import type { ConnectorState } from "#/lib/connector-state.ts";
 import {
   connectorStatusGlyph,
   connectorStatusTone,
@@ -115,6 +117,44 @@ describe("presentConnectorStatus", () => {
     expect(connecting.tone).toBe("busy");
     expect(connecting.glyph).toBe("spinner");
     expect(connecting.description).toContain("localhost:48456");
+  });
+});
+
+describe("presentation and lifecycle action drift", () => {
+  it("presents exactly the action kinds derived by the lifecycle for every state shape", () => {
+    const stateShapes = [
+      { status: "initializing" },
+      { status: "connecting", port: 48456 },
+      {
+        status: "connecting",
+        port: 48456,
+        previous: { descriptor, port: 48456 },
+      },
+      { status: "connected", port: 48456, descriptor },
+      { status: "unreachable", port: 48456, reason: "unreachable" },
+      { status: "unreachable", port: 48456, reason: "timeout" },
+      { status: "invalid-token", port: 48456 },
+      { status: "forbidden", port: 48456 },
+      { status: "protocol-error", port: 48456 },
+      { status: "connection-lost", port: 48456, descriptor },
+      { status: "disconnected" },
+      { status: "disconnected", notice: "malformed-fragment" },
+      { status: "disconnected", notice: "invalid-token-fragment" },
+      { status: "disconnected", notice: "invalid-port-fragment" },
+    ] satisfies readonly ConnectorState[];
+
+    for (const state of stateShapes) {
+      const lifecycle = deriveConnectorLifecycle(state);
+      const presentation = presentConnectorStatus(state);
+      expect(
+        presentation.actions.map((action) => action.kind),
+        state.status,
+      ).toEqual(lifecycle.actions);
+      for (const action of presentation.actions) {
+        expect(action.label.length, state.status).toBeGreaterThan(0);
+        expect(["default", "outline"], state.status).toContain(action.variant);
+      }
+    }
   });
 });
 

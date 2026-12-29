@@ -30,10 +30,8 @@ import {
 } from "./presentation.ts";
 import {
   ConnectorRetryIntervalMs,
-  shouldAutoRetry,
-  shouldProbeHealth,
-  visibleHealthState,
-} from "#/lib/connector-policy.ts";
+  deriveConnectorLifecycle,
+} from "#/lib/connector-lifecycle.ts";
 
 const toneClasses: Record<StatusTone, string> = {
   ok: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
@@ -138,7 +136,8 @@ export function ConnectorStatusHeader({
   actionHandlers,
 }: ConnectorStatusHeaderProps) {
   const presentation = presentConnectorStatus(state);
-  const visibleHealth = visibleHealthState(healthState, healthPort);
+  const lifecycle = deriveConnectorLifecycle(state, { healthPort });
+  const visibleHealth = lifecycle.health.visibleState(healthState);
   const healthPresentation = presentConnectorHealth(
     visibleHealth,
     healthPort ?? defaultConnectorPort,
@@ -202,7 +201,7 @@ export function ConnectorStatusHeader({
             </div>
           )}
 
-          {shouldAutoRetry(state) && (
+          {lifecycle.retry.active && (
             <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
               <Spinner className="size-4" aria-label="Retrying" />
               <span className="font-medium">{retryAttemptLabel(attempts)}</span>
@@ -212,7 +211,7 @@ export function ConnectorStatusHeader({
             </div>
           )}
 
-          {shouldProbeHealth(state) && (
+          {lifecycle.health.probes && (
             <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/35 px-3 py-2">
               <HealthGlyph health={visibleHealth} />
               <div className="min-w-0 flex-1 text-sm">

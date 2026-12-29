@@ -24,13 +24,8 @@ import {
   ConnectorHealthIntervalMs,
   ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
-  connectorStatePort,
-  healthProbePort,
-  monitorRevalidateArg,
-  retryRevalidateArg,
-  shouldAutoRetry,
-  shouldResetRetryAttempts,
-} from "#/lib/connector-policy.ts";
+  deriveConnectorLifecycle,
+} from "#/lib/connector-lifecycle.ts";
 import {
   connectorConnectedSnapshot,
   describeConnectorFailure,
@@ -573,8 +568,11 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       const state = get(stateAtom);
       return Effect.gen(function* () {
         const progress = get.once(retryProgressAtom);
-        if (shouldAutoRetry(state)) {
-          const port = connectorStatePort(state);
+        const lifecycle = deriveConnectorLifecycle(state, {
+          retryAttemptPort: progress?.port,
+        });
+        if (lifecycle.retry.active) {
+          const port = lifecycle.port;
           if (port === undefined) {
             return;
           }
@@ -588,13 +586,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
               latest !== null && latest.port === port ? latest.attempts + 1 : 1,
             port,
           });
-          get.registry.set(revalidateAtom, retryRevalidateArg(state));
+          get.registry.set(revalidateAtom, lifecycle.retry.revalidateArg);
           return;
         }
-        if (
-          progress !== null &&
-          shouldResetRetryAttempts(progress.port, state)
-        ) {
+        if (progress !== null && lifecycle.retry.resetAttempts) {
           get.set(retryProgressAtom, null);
         }
       });
@@ -605,7 +600,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   // in-flight request aborted when the port, connector state, or mount changes.
   const healthScheduleAtom = runtime
     .atom((get) => {
-      const port = healthProbePort(get(stateAtom), get(healthPortAtom));
+      const lifecycle = deriveConnectorLifecycle(get(stateAtom), {
+        healthPort: get(healthPortAtom),
+      });
+      const port = lifecycle.health.probePort;
       if (port === undefined) {
         return Effect.void;
       }
@@ -623,7 +621,8 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   // controller's focus/visibility listeners trigger the same monitor atom.
   const monitorScheduleAtom = runtime
     .atom((get) => {
-      const snapshot = monitorRevalidateArg(get(stateAtom));
+      const snapshot = deriveConnectorLifecycle(get(stateAtom)).monitor
+        .revalidateArg;
       if (snapshot === undefined) {
         return Effect.void;
       }

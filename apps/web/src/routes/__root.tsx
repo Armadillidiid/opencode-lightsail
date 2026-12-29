@@ -10,7 +10,7 @@ import {
   connectorStateAtom,
   monitorConnectorAtom,
 } from "#/lib/connector.ts";
-import { monitorRevalidateArg } from "#/lib/connector-policy.ts";
+import { deriveConnectorLifecycle } from "#/lib/connector-lifecycle.ts";
 
 import "../styles.css";
 
@@ -23,7 +23,7 @@ function ConnectorMonitorEvents() {
   const monitorConnector = useAtomSet(monitorConnectorAtom);
 
   useEffect(() => {
-    const snapshot = monitorRevalidateArg(state);
+    const snapshot = deriveConnectorLifecycle(state).monitor.revalidateArg;
     if (snapshot === undefined) {
       return;
     }

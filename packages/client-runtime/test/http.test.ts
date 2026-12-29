@@ -24,7 +24,7 @@ import {
   ConnectorHttpCache,
   layerConnectorHttpCache,
 } from "../src/connector/http-cache.ts";
-import { ConnectorHttp, layerConnectorHttp } from "../src/connector/http.ts";
+import { ConnectorHttp } from "../src/connector/http.ts";
 
 const token = "A".repeat(43);
 const baseUrl = "http://127.0.0.1:48456";
@@ -142,7 +142,7 @@ it.effect(
       assert.include(request.url, "/connector");
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,
@@ -165,7 +165,7 @@ it.effect("omits Effect trace headers from connector requests", () => {
     assert.isNull(mock.requests[0]?.traceparent ?? null);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -194,7 +194,7 @@ it.effect("preserves a typed 401 unauthorized error without retrying", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -225,7 +225,7 @@ it.effect(
       assertTokenNotLeaked(error, token);
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(wrongToken),
           fetch: mock.fetch,
@@ -250,7 +250,7 @@ it.effect("maps a missing or empty bearer token to unauthorized", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(""),
         fetch: mock.fetch,
@@ -276,7 +276,7 @@ it.effect("preserves a typed 403 forbidden error", () => {
     assert.strictEqual(failure.reason, "origin_not_allowed");
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -297,7 +297,7 @@ it.effect("maps a transport failure to ConnectorUnreachable", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -325,7 +325,7 @@ it.effect("maps an invalid base URL to ConnectorProtocolError", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl: "http://exa mple",
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -355,7 +355,7 @@ it.live("maps a stalled request to ConnectorTimeout", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -376,7 +376,7 @@ it.live("maps a fetch that ignores AbortSignal to ConnectorTimeout", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -410,7 +410,7 @@ it.live("bounds response body decoding with the same timeout", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -431,7 +431,7 @@ it.effect("maps schema decode failures to ConnectorProtocolError", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -456,7 +456,7 @@ it.effect("maps malformed JSON responses to ConnectorProtocolError", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -485,7 +485,7 @@ it.effect("preserves a typed 400 invalid request error", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -512,7 +512,7 @@ it.effect("maps undeclared error statuses to ConnectorProtocolError", () => {
     assertTokenNotLeaked(error, token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -597,7 +597,7 @@ it.effect(
       assertTokenNotLeaked(error, token);
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,
@@ -747,7 +747,7 @@ it.effect("reads AWS identity with bearer auth", () => {
     assert.strictEqual(mock.requests[0]?.authorization, "Bearer " + token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -795,7 +795,7 @@ it.effect(
       }
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,
@@ -823,7 +823,7 @@ it.effect("fetches a deployment snapshot with an afterSeq cursor", () => {
     assert.strictEqual(request.authorization, "Bearer " + token);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -844,7 +844,7 @@ it.effect("lists deployments", () => {
     assert.strictEqual(mock.requests[0]?.method, "GET");
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -882,7 +882,7 @@ it.effect("reveals a deployment password once with bearer auth", () => {
     assert.isNull(request.body);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -923,7 +923,7 @@ it.effect(
       assert.strictEqual(failure.reason, "already_revealed");
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,
@@ -985,7 +985,7 @@ it.effect("preserves typed conflict and not-found contract errors", () => {
     assert.strictEqual(missingFailure.kind, "deployment");
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -1043,7 +1043,7 @@ it.effect("maps undeclared status failures to typed contract errors", () => {
     assert.isUndefined(revealFailure.kind);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -1088,7 +1088,7 @@ it.effect("deletes a deployment asynchronously with bearer auth", () => {
     assert.isNull(request.body);
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -1115,7 +1115,7 @@ it.effect("preserves typed deletion conflicts", () => {
     assert.strictEqual(error.kind, "active_operation");
   }).pipe(
     Effect.provide(
-      layerConnectorHttp({
+      ConnectorHttp.layer({
         baseUrl,
         token: Redacted.make(token),
         fetch: mock.fetch,
@@ -1151,7 +1151,7 @@ it.effect(
       assert.strictEqual(failure.message, "A deletion is already in progress");
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,
@@ -1190,7 +1190,7 @@ it.effect(
       assert.strictEqual(failure.message, "Operator lacks password permission");
     }).pipe(
       Effect.provide(
-        layerConnectorHttp({
+        ConnectorHttp.layer({
           baseUrl,
           token: Redacted.make(token),
           fetch: mock.fetch,

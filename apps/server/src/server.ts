@@ -26,12 +26,7 @@ import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
-import { CdkToolkitLive } from "./deployments/cdk-toolkit.ts";
-import {
-  DeploymentService,
-  DeploymentServiceLive,
-} from "./deployments/service.ts";
-import { SsmSecretsLive } from "./deployments/ssm.ts";
+import { DeploymentService } from "./deployments/service.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
 import {
   toConnectorCreateDeploymentError,
@@ -245,9 +240,7 @@ export const makeAppLayer = ({
   token,
   config,
   identity,
-  deploymentService = DeploymentServiceLive.pipe(
-    Layer.provide(Layer.mergeAll(CdkToolkitLive, SsmSecretsLive)),
-  ),
+  deploymentService = DeploymentService.layer,
   rawRequestTarget = nodeRawRequestTarget,
 }: AppLayerOptions): AppLayer =>
   makeAppLive(rawRequestTarget).pipe(

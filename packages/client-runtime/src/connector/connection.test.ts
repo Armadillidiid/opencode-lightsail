@@ -14,7 +14,7 @@ import {
   type ConnectorLocationLike,
 } from "./connection.ts";
 import { connectorBaseUrl } from "./credentials.ts";
-import { ConnectorHttp, layerConnectorHttp } from "./http.ts";
+import { ConnectorHttp } from "./http.ts";
 import {
   ConnectorStorageKey,
   layerConnectorStorage,
@@ -307,7 +307,7 @@ it.effect(
         return yield* http.describe();
       }).pipe(
         Effect.provide(
-          layerConnectorHttp({
+          ConnectorHttp.layer({
             baseUrl: connectorBaseUrl(credentials.port),
             token: credentials.token,
             fetch: fetchImpl,

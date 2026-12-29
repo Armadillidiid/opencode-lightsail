@@ -34,7 +34,15 @@ export interface SsmSecretsAdapter {
 export class SsmSecrets extends Context.Service<
   SsmSecrets,
   SsmSecretsAdapter
->()("opencode-bazook/server/SsmSecrets") {}
+>()("opencode-bazook/server/SsmSecrets") {
+  static readonly layer: Layer.Layer<SsmSecrets> = Layer.effect(
+    SsmSecrets,
+    Effect.acquireRelease(
+      Effect.sync(() => createSsmSecretsAdapter()),
+      (adapter) => adapter.dispose?.() ?? Effect.void,
+    ),
+  );
+}
 
 export interface SecretsParameterResponseLike {
   readonly Parameter?:
@@ -153,11 +161,3 @@ export const createSsmSecretsAdapter = (
     dispose,
   };
 };
-
-export const SsmSecretsLive: Layer.Layer<SsmSecrets> = Layer.effect(
-  SsmSecrets,
-  Effect.acquireRelease(
-    Effect.sync(() => createSsmSecretsAdapter()),
-    (adapter) => adapter.dispose?.() ?? Effect.void,
-  ),
-);

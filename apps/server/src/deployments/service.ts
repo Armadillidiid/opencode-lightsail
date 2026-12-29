@@ -80,6 +80,26 @@ export class DeploymentService extends Context.Service<
     service: DeploymentServiceService,
   ): Layer.Layer<DeploymentService> =>
     Layer.succeed(DeploymentService, service);
+
+  static readonly layerNoDeps: Layer.Layer<
+    DeploymentService,
+    never,
+    CdkToolkit | SsmSecrets
+  > = Layer.effect(
+    DeploymentService,
+    Effect.gen(function* () {
+      return yield* makeDeploymentService();
+    }),
+  );
+
+  static readonly layer: Layer.Layer<DeploymentService> = this.layerNoDeps.pipe(
+    Layer.provide(Layer.mergeAll(CdkToolkit.layer, SsmSecrets.layer)),
+  );
+
+  static readonly layerWithOptions = (
+    options: DeploymentServiceOptions = {},
+  ): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> =>
+    Layer.effect(DeploymentService, makeDeploymentService(options));
 }
 
 export interface DeploymentServiceOptions {
@@ -87,178 +107,167 @@ export interface DeploymentServiceOptions {
   readonly makeId?: () => string;
 }
 
-export const makeDeploymentServiceLive = (
-  options: DeploymentServiceOptions = {},
-): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> => {
+const makeDeploymentService = (options: DeploymentServiceOptions = {}) => {
   const now = options.now ?? (() => new Date().toISOString());
   const makeId = options.makeId ?? (() => crypto.randomUUID());
 
-  return Layer.effect(
-    DeploymentService,
-    Effect.gen(function* () {
-      const toolkit = yield* CdkToolkit;
-      const ssm = yield* SsmSecrets;
-      const scope = yield* Effect.scope;
-      const stateRef = yield* Ref.make<RegistryState>(initialRegistryState());
-      const updateState = (
-        update: (state: RegistryState) => RegistryState,
-      ): Effect.Effect<void> => Ref.update(stateRef, update);
+  return Effect.gen(function* () {
+    const toolkit = yield* CdkToolkit;
+    const ssm = yield* SsmSecrets;
+    const scope = yield* Effect.scope;
+    const stateRef = yield* Ref.make<RegistryState>(initialRegistryState());
+    const updateState = (
+      update: (state: RegistryState) => RegistryState,
+    ): Effect.Effect<void> => Ref.update(stateRef, update);
 
-      const runnerDeps: DeploymentRunnerDeps = {
-        toolkit,
-        ssm,
-        now,
-        updateState,
-      };
-      const deletionDeps: DeletionRunnerDeps = {
-        toolkit,
-        now,
-        updateState,
-      };
+    const runnerDeps: DeploymentRunnerDeps = {
+      toolkit,
+      ssm,
+      now,
+      updateState,
+    };
+    const deletionDeps: DeletionRunnerDeps = {
+      toolkit,
+      now,
+      updateState,
+    };
 
-      const create = Effect.fn("DeploymentService.create")(function* (
-        request: DeploymentRequest,
-        awsIdentity: AwsIdentity,
-      ) {
-        const deploymentIdentity = createDeploymentIdentity(makeId());
-        const validation = validateDeploymentRequest(
-          request,
-          awsIdentity,
-          deploymentIdentity,
+    const create = Effect.fn("DeploymentService.create")(function* (
+      request: DeploymentRequest,
+      awsIdentity: AwsIdentity,
+    ) {
+      const deploymentIdentity = createDeploymentIdentity(makeId());
+      const validation = validateDeploymentRequest(
+        request,
+        awsIdentity,
+        deploymentIdentity,
+      );
+      if (Result.isFailure(validation)) {
+        return yield* Effect.fail(
+          new DeploymentInvalidRequest({
+            message: validation.failure,
+          }),
         );
-        if (Result.isFailure(validation)) {
-          return yield* Effect.fail(
-            new DeploymentInvalidRequest({
-              message: validation.failure,
-            }),
-          );
-        }
-        const validated = validation.success;
-        const createdAt = now();
-        const queuedTimestamp = now();
+      }
+      const validated = validation.success;
+      const createdAt = now();
+      const queuedTimestamp = now();
 
-        const transition = yield* Ref.modify(
-          stateRef,
-          (state): readonly [CreateTransition, RegistryState] => {
-            const result = createDeployment(state, {
-              identity: deploymentIdentity,
-              target: {
-                region: validated.region,
-                profile: validated.profile,
-              },
-              createdAt,
-              queuedTimestamp,
-            });
-            return [result, result.state];
-          },
+      const transition = yield* Ref.modify(
+        stateRef,
+        (state): readonly [CreateTransition, RegistryState] => {
+          const result = createDeployment(state, {
+            identity: deploymentIdentity,
+            target: {
+              region: validated.region,
+              profile: validated.profile,
+            },
+            createdAt,
+            queuedTimestamp,
+          });
+          return [result, result.state];
+        },
+      );
+      if (transition.outcome === "conflict") {
+        return yield* Effect.fail(
+          new DeploymentConflict({
+            message: transition.decision.message,
+            kind: transition.decision.conflictKind,
+          }),
         );
-        if (transition.outcome === "conflict") {
+      }
+
+      yield* Effect.forkIn(
+        runDeployment(runnerDeps, deploymentIdentity, validated),
+        scope,
+      );
+      return { id: transition.record.identity.id };
+    });
+
+    const list = Effect.fn("DeploymentService.list")(function* () {
+      const state = yield* Ref.get(stateRef);
+      return listSummaries(state);
+    });
+
+    const get = Effect.fn("DeploymentService.get")(function* (
+      id: string,
+      options: DeploymentGetOptions = {},
+    ) {
+      const afterSeq = options.afterSeq;
+      const state = yield* Ref.get(stateRef);
+      const record = state.records.get(id);
+      if (record === undefined) {
+        return yield* Effect.fail(notFound(id));
+      }
+      return snapshotOf(record, afterSeq ?? 0);
+    });
+
+    const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
+      id: string,
+    ) {
+      const transition = yield* Ref.modify(stateRef, (state) =>
+        planDeletion(state, id, {
+          startedAt: now(),
+          timestamp: now(),
+        }),
+      );
+      switch (transition.outcome) {
+        case "missing":
+          return yield* Effect.fail(notFound(id));
+        case "conflict":
           return yield* Effect.fail(
             new DeploymentConflict({
               message: transition.decision.message,
               kind: transition.decision.conflictKind,
             }),
           );
+        case "started": {
+          const snapshot = snapshotOf(transition.record);
+          yield* Effect.forkIn(
+            runDeletion(
+              deletionDeps,
+              id,
+              transition.identity,
+              transition.target,
+            ),
+            scope,
+          );
+          return snapshot;
         }
+      }
+    });
 
-        yield* Effect.forkIn(
-          runDeployment(runnerDeps, deploymentIdentity, validated),
-          scope,
+    const revealPassword = Effect.fn("DeploymentService.revealPassword")(
+      function* (id: string) {
+        const transition = yield* Ref.modify(
+          stateRef,
+          (state): readonly [RevealTransition, RegistryState] => {
+            const result = revealDeploymentPassword(state, id);
+            return [result, result.state];
+          },
         );
-        return { id: transition.record.identity.id };
-      });
-
-      const list = Effect.fn("DeploymentService.list")(function* () {
-        const state = yield* Ref.get(stateRef);
-        return listSummaries(state);
-      });
-
-      const get = Effect.fn("DeploymentService.get")(function* (
-        id: string,
-        options: DeploymentGetOptions = {},
-      ) {
-        const afterSeq = options.afterSeq;
-        const state = yield* Ref.get(stateRef);
-        const record = state.records.get(id);
-        if (record === undefined) {
-          return yield* Effect.fail(notFound(id));
-        }
-        return snapshotOf(record, afterSeq ?? 0);
-      });
-
-      const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
-        id: string,
-      ) {
-        const transition = yield* Ref.modify(stateRef, (state) =>
-          planDeletion(state, id, {
-            startedAt: now(),
-            timestamp: now(),
-          }),
-        );
-        switch (transition.outcome) {
+        switch (transition.outcome.kind) {
           case "missing":
             return yield* Effect.fail(notFound(id));
-          case "conflict":
+          case "revealed":
+            return { password: transition.outcome.password };
+          case "unavailable":
             return yield* Effect.fail(
-              new DeploymentConflict({
-                message: transition.decision.message,
-                kind: transition.decision.conflictKind,
+              new RevealUnavailable({
+                message: revealUnavailableMessage(transition.outcome.reason),
+                reason: transition.outcome.reason,
               }),
             );
-          case "started": {
-            const snapshot = snapshotOf(transition.record);
-            yield* Effect.forkIn(
-              runDeletion(
-                deletionDeps,
-                id,
-                transition.identity,
-                transition.target,
-              ),
-              scope,
-            );
-            return snapshot;
-          }
         }
-      });
+      },
+    );
 
-      const revealPassword = Effect.fn("DeploymentService.revealPassword")(
-        function* (id: string) {
-          const transition = yield* Ref.modify(
-            stateRef,
-            (state): readonly [RevealTransition, RegistryState] => {
-              const result = revealDeploymentPassword(state, id);
-              return [result, result.state];
-            },
-          );
-          switch (transition.outcome.kind) {
-            case "missing":
-              return yield* Effect.fail(notFound(id));
-            case "revealed":
-              return { password: transition.outcome.password };
-            case "unavailable":
-              return yield* Effect.fail(
-                new RevealUnavailable({
-                  message: revealUnavailableMessage(transition.outcome.reason),
-                  reason: transition.outcome.reason,
-                }),
-              );
-          }
-        },
-      );
-
-      return {
-        create,
-        delete: deleteDeployment,
-        get,
-        list,
-        revealPassword,
-      };
-    }),
-  );
+    return {
+      create,
+      delete: deleteDeployment,
+      get,
+      list,
+      revealPassword,
+    };
+  });
 };
-
-export const DeploymentServiceLive: Layer.Layer<
-  DeploymentService,
-  never,
-  CdkToolkit | SsmSecrets
-> = makeDeploymentServiceLive();

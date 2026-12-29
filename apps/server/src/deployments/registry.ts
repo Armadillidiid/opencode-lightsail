@@ -5,9 +5,7 @@ import type {
   DeploymentEventLevel,
   DeploymentOutputs,
   DeploymentPhase,
-  DeploymentSnapshot,
   DeploymentStatus,
-  DeploymentSummary,
 } from "@opencode-bazook/contracts";
 import {
   MaxDeploymentEvents,
@@ -18,11 +16,16 @@ import type { DeploymentIdentity } from "./identity.ts";
 import {
   consumeRevealSlot,
   InitialRevealSlot,
-  passwordRevealOf,
   type RevealOutcome,
   type RevealResolution,
   type RevealSlot,
 } from "./password-reveal.ts";
+
+export {
+  baseRecordView,
+  listSummaries,
+  snapshotOf,
+} from "./snapshots.ts";
 
 export const FinishedRetentionLimit = 20;
 export const DeletedTombstoneRetentionLimit = 20;
@@ -168,50 +171,11 @@ export const conflictDecision = (
 export const isTerminal = (status: DeploymentStatus): boolean =>
   status === "succeeded" || status === "failed";
 
-const deletionView = (deletion: DeploymentDeletion): DeploymentDeletion => {
-  switch (deletion.state) {
-    case "failed":
-      return { ...deletion, error: { ...deletion.error } };
-    default:
-      return { ...deletion };
-  }
-};
-
 export const NoDeletion: DeploymentDeletion = {
   state: "none",
   startedAt: null,
   finishedAt: null,
 };
-
-export const baseRecordView = (record: DeploymentRecord) => ({
-  id: record.identity.id,
-  stackId: record.identity.stackId,
-  status: record.status,
-  phase: record.phase,
-  createdAt: record.createdAt,
-  startedAt: record.startedAt,
-  finishedAt: record.finishedAt,
-  lastSeq: record.lastSeq,
-  truncated: record.truncated,
-  deletion: deletionView(record.deletion),
-});
-
-export const snapshotOf = (
-  record: DeploymentRecord,
-  afterSeq = 0,
-): DeploymentSnapshot => ({
-  ...baseRecordView(record),
-  events: record.events.filter((event) => event.seq > afterSeq),
-  ...(record.outputs === undefined ? {} : { outputs: record.outputs }),
-  ...(record.error === undefined ? {} : { error: record.error }),
-  passwordReveal: passwordRevealOf(record.revealSlot),
-});
-
-export const listSummaries = (state: RegistryState): Array<DeploymentSummary> =>
-  [...state.records.values()]
-    .filter((record) => record.deletion.state !== "deleted")
-    .sort((left, right) => right.order - left.order)
-    .map(baseRecordView);
 
 export const evictOldest = (
   records: ReadonlyArray<DeploymentRecord>,

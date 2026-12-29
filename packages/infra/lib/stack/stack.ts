@@ -20,7 +20,7 @@ export type { OpenCodeBazookStackProps } from "./types.ts";
 export class OpenCodeBazookStack extends Stack {
   constructor(scope: Construct, id: string, props: OpenCodeBazookStackProps) {
     super(scope, id, props);
-    const { config, network } = props;
+    const { config, network, assetsDir } = props;
 
     const bucket = createBackupBucket(this, config);
     const instanceResources = createInstanceResources(
@@ -28,6 +28,7 @@ export class OpenCodeBazookStack extends Stack {
       config,
       network,
       bucket.bucketArn,
+      assetsDir,
     );
     const snapshotPolicy = createSnapshotPolicy(this, config);
 

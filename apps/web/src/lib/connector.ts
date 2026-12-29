@@ -22,6 +22,7 @@ import {
   describeConnectorFailure,
   describeConnectorHealthFailure,
   fragmentErrorNotice,
+  isConnectorRetryable,
   type ConnectorAuthValidationError,
   type ConnectorConnectedSnapshot,
   type ConnectorHealthState,
@@ -79,6 +80,14 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     status: "idle",
   }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:health"));
 
+  /**
+   * Pending candidate credentials that were never persisted (manual or
+   * fragment handoff) and failed with a retryable error. Kept only in memory
+   * so Retry now and the auto-retry loop can re-attempt the same token without
+   * ever exposing it through sessionStorage before verification.
+   */
+  let pendingCandidate: ConnectorCandidate | undefined;
+
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
   ): Effect.fn.Return<
@@ -109,6 +118,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const httpCache = yield* ConnectorHttpCache;
     const result = yield* Effect.result(requestDescriptor(credentials));
     if (Result.isSuccess(result)) {
+      pendingCandidate = undefined;
       if (origin === "fragment" || origin === "manual") {
         // Candidate credentials stay in memory until the connector confirms
         // them. The validation and storage schema agree, so a save failure
@@ -126,6 +136,13 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       credentials.port,
       previous,
     );
+    if (origin === "fragment" || origin === "manual") {
+      // Retain retryable candidates in memory so the retry loop can retry the
+      // same credentials. Terminal outcomes discard them.
+      pendingCandidate = isConnectorRetryable(outcome.state)
+        ? { origin, credentials }
+        : undefined;
+    }
     // A rejected candidate is discarded without touching any previously
     // verified session. A stored session or manual attempt that the connector
     // rejects with 401 is cleared; fragment 401 keeps the prior session.
@@ -177,6 +194,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     }
 
     if (candidate === undefined) {
+      pendingCandidate = undefined;
       yield* httpCache.invalidate();
       const next: ConnectorState =
         notice === undefined
@@ -299,19 +317,27 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
     const stored = yield* connection.load();
-    if (Option.isNone(stored)) {
+    const candidate: ConnectorCandidate | undefined =
+      pendingCandidate ??
+      (Option.isSome(stored)
+        ? { origin: "stored", credentials: stored.value }
+        : undefined);
+    if (candidate === undefined) {
       yield* httpCache.invalidate();
       get.set(stateAtom, { status: "disconnected" });
       return;
     }
-    const credentials = stored.value;
     const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
     get.set(stateAtom, {
       status: "connecting",
-      port: credentials.port,
+      port: candidate.credentials.port,
       ...(snapshot === undefined ? {} : { previous: snapshot }),
     });
-    const next = yield* validateCredentials(credentials, "stored", snapshot);
+    const next = yield* validateCredentials(
+      candidate.credentials,
+      candidate.origin,
+      snapshot,
+    );
     get.set(stateAtom, next);
   });
 
@@ -324,6 +350,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   ) {
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
+    pendingCandidate = undefined;
     yield* connection.clear();
     yield* httpCache.invalidate();
     get.set(stateAtom, { status: "disconnected" });

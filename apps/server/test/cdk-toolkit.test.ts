@@ -1,0 +1,543 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect } from "effect";
+import {
+  BaseCredentials,
+  StackSelectionStrategy,
+  type AssemblyBuilderProps,
+  type DeployOptions,
+  type FromAssemblyBuilderOptions,
+  type ICloudAssemblySource,
+  type IoMessage,
+  type IoRequest,
+  type SynthOptions,
+  type ToolkitOptions,
+} from "@aws-cdk/toolkit-lib";
+import { RootConstruct } from "constructs";
+import type {
+  BuildOpenCodeBazookAppInput,
+  ResolvedConfig,
+} from "@opencode-bazook/infra";
+import type {
+  DeploymentEventLevel,
+  DeploymentOutputs,
+} from "@opencode-bazook/contracts";
+import {
+  CdkToolkitError,
+  createCdkToolkitAdapter,
+  createToolkitIoHost,
+  createToolkitOptions,
+  fetchStackOutputs,
+  mapIoLevel,
+  type AwsClientConfig,
+  type CdkToolkitDeploymentInput,
+  type CloudFormationClientLike,
+  type ToolkitClient,
+} from "../src/deployments/cdk-toolkit.ts";
+
+const outputs: DeploymentOutputs = {
+  PublicIp: "203.0.113.10",
+  BucketName: "opencode-bazook-123456789012",
+  Hostname: "opencode.example.com",
+  InstanceName: "opencode-bazook",
+  OpenCodeUrl: "https://opencode.example.com",
+};
+
+const outputList: ReadonlyArray<{
+  readonly OutputKey: string;
+  readonly OutputValue: string;
+}> = [
+  { OutputKey: "PublicIp", OutputValue: outputs.PublicIp },
+  { OutputKey: "BucketName", OutputValue: outputs.BucketName },
+  { OutputKey: "Hostname", OutputValue: outputs.Hostname },
+  { OutputKey: "InstanceName", OutputValue: outputs.InstanceName },
+  { OutputKey: "OpenCodeUrl", OutputValue: outputs.OpenCodeUrl },
+];
+
+const config: ResolvedConfig = {
+  hostname: "opencode.example.com",
+  instanceName: "opencode-bazook",
+  instanceType: "t3.medium",
+  subnetId: undefined,
+  opencodeVersion: "2.6.4",
+  region: "us-east-1",
+  dns: { mode: "manual" },
+  tlsMode: "auto",
+  recordName: "opencode.example.com",
+  bucketName: "opencode-bazook-123456789012",
+  secretsParameterName: "/opencode-bazook/opencode-bazook/secrets.env",
+  backupRetentionDays: 30,
+  exposure: "caddy",
+  tailscale: undefined,
+};
+
+const required = <T>(value: T | undefined, label: string): T => {
+  if (value === undefined) {
+    throw new Error("missing " + label);
+  }
+  return value;
+};
+
+const trackedInput = (overrides: Partial<CdkToolkitDeploymentInput> = {}) => {
+  const phases: string[] = [];
+  const events: Array<{ level: DeploymentEventLevel; message: string }> = [];
+  const input: CdkToolkitDeploymentInput = {
+    stackId: "OpenCodeBazook",
+    account: "123456789012",
+    region: "us-east-1",
+    profile: "dev",
+    config,
+    context: { instanceName: "bazook" },
+    onPhase: (phase) =>
+      Effect.sync(() => {
+        phases.push(phase);
+      }),
+    onEvent: (level, message) =>
+      Effect.sync(() => {
+        events.push({ level, message });
+      }),
+    ...overrides,
+  };
+  return { input, phases, events };
+};
+
+interface FakeToolkitState {
+  deployed: number;
+  disposed: number;
+  builderProps: FromAssemblyBuilderOptions | undefined;
+  synthOptions: SynthOptions | undefined;
+  deployOptions: DeployOptions | undefined;
+  toolkitOptions: ToolkitOptions | undefined;
+  requestResponseResult: boolean | undefined;
+}
+
+const makeFakeToolkit = (
+  options: {
+    readonly onSynth?: (
+      toolkitOptions: ToolkitOptions | undefined,
+    ) => Promise<void>;
+    readonly onDeploy?: () => Promise<void>;
+  } = {},
+) => {
+  const state: FakeToolkitState = {
+    deployed: 0,
+    disposed: 0,
+    builderProps: undefined,
+    synthOptions: undefined,
+    deployOptions: undefined,
+    toolkitOptions: undefined,
+    requestResponseResult: undefined,
+  };
+  const source: ICloudAssemblySource = {
+    produce: () => Promise.reject(new Error("not used")),
+  };
+  const toolkit: ToolkitClient = {
+    fromAssemblyBuilder: async (builder, props) => {
+      state.builderProps = props;
+      const builderProps: AssemblyBuilderProps = {
+        outdir: "/fake/outdir",
+        context: { fromToolkit: "inherited" },
+        env: { CDK_DEFAULT_ACCOUNT: "123456789012" },
+      };
+      await builder(builderProps);
+      return source;
+    },
+    synth: async (_cx, synthOptions) => {
+      state.synthOptions = synthOptions;
+      if (options.onSynth !== undefined) {
+        await options.onSynth(state.toolkitOptions);
+      }
+      return {
+        produce: () => Promise.reject(new Error("not used")),
+        dispose: async () => {
+          state.disposed += 1;
+        },
+      };
+    },
+    deploy: async (_cx, deployOptions) => {
+      state.deployed += 1;
+      state.deployOptions = deployOptions;
+      if (options.onDeploy !== undefined) {
+        await options.onDeploy();
+      }
+    },
+  };
+  return { toolkit, state };
+};
+
+const createFakeBaseCredentials = (
+  calls: Array<{ readonly profile?: string } | undefined>,
+) => ({
+  awsCliCompatible: (options?: { readonly profile?: string }) => {
+    calls.push(options);
+    return BaseCredentials.none();
+  },
+});
+
+const fakeBuildApp =
+  (
+    onBuild: (input: BuildOpenCodeBazookAppInput) => void = () => {},
+  ): ((input: BuildOpenCodeBazookAppInput) => Promise<{
+    readonly app: { synth(): { readonly directory: string } };
+    readonly stack: RootConstruct;
+  }>) =>
+  async (input) => {
+    onBuild(input);
+    return {
+      app: { synth: () => ({ directory: "/fake/assembly" }) },
+      stack: new RootConstruct("FakeStack"),
+    };
+  };
+
+const fakeEc2Client = () => ({ send: async () => ({}) });
+
+const fakeCloudFormation = (
+  onCommand?: (command: {
+    readonly input: { readonly StackName?: string };
+  }) => void,
+  outputOverride: ReadonlyArray<{
+    readonly OutputKey: string;
+    readonly OutputValue: string;
+  }> = outputList,
+): CloudFormationClientLike => ({
+  send: async (command) => {
+    onCommand?.(command);
+    return { Stacks: [{ Outputs: outputOverride }] };
+  },
+});
+
+describe("CDK toolkit adapter", () => {
+  it.effect(
+    "wires profile credentials, region, context, assets, phases, events, and outputs",
+    () =>
+      Effect.gen(function* () {
+        const credentialCalls: Array<
+          { readonly profile?: string } | undefined
+        > = [];
+        const { toolkit, state } = makeFakeToolkit({
+          onSynth: async (toolkitOptions) => {
+            if (toolkitOptions?.ioHost === undefined) return;
+            const warning: IoMessage<unknown> = {
+              time: new Date("2026-01-01T00:00:00.000Z"),
+              level: "warn",
+              action: "synth",
+              message: "toolkit warning",
+              data: {},
+            };
+            await toolkitOptions.ioHost.notify(warning);
+            const request: IoRequest<unknown, boolean> = {
+              time: new Date("2026-01-01T00:00:00.000Z"),
+              level: "info",
+              action: "deploy",
+              code: "CDK_TOOLKIT_I5060",
+              message: "confirm deploy",
+              data: {},
+              defaultResponse: true,
+            };
+            state.requestResponseResult =
+              await toolkitOptions.ioHost.requestResponse(request);
+          },
+        });
+        let capturedBuild: BuildOpenCodeBazookAppInput | undefined;
+        let capturedEc2: AwsClientConfig | undefined;
+        let capturedCfnConfig: AwsClientConfig | undefined;
+        let capturedToolkitOptions: ToolkitOptions | undefined;
+        const cloudFormationCommands: Array<{
+          readonly input: { readonly StackName?: string };
+        }> = [];
+
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials(credentialCalls),
+          createToolkit: (options) => {
+            capturedToolkitOptions = options;
+            state.toolkitOptions = options;
+            return toolkit;
+          },
+          buildApp: fakeBuildApp((input) => {
+            capturedBuild = input;
+          }),
+          createEc2Client: (clientConfig) => {
+            capturedEc2 = clientConfig;
+            return fakeEc2Client();
+          },
+          createCloudFormationClient: (clientConfig) => {
+            capturedCfnConfig = clientConfig;
+            return fakeCloudFormation((command) => {
+              cloudFormationCommands.push(command);
+            });
+          },
+          resolveAssetsDir: () => "/packaged/infra/assets",
+        });
+
+        const { input, phases, events } = trackedInput();
+        const result = yield* adapter.deploy(input);
+
+        assert.deepStrictEqual(result, outputs);
+        assert.deepStrictEqual(phases, [
+          "synthesizing",
+          "deploying",
+          "finalizing",
+        ]);
+        assert.deepStrictEqual(credentialCalls, [{ profile: "dev" }]);
+        const toolkitOptions = required(
+          capturedToolkitOptions,
+          "toolkit options",
+        );
+        assert.isDefined(toolkitOptions.sdkConfig?.baseCredentials);
+        assert.strictEqual(toolkitOptions.color, false);
+        assert.strictEqual(toolkitOptions.emojis, false);
+        const builderProps = required(state.builderProps, "builder props");
+        assert.strictEqual(builderProps.clobberEnv, false);
+        assert.strictEqual(builderProps.resolveDefaultEnvironment, false);
+        assert.deepStrictEqual(state.synthOptions, {
+          stacks: {
+            strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
+            patterns: ["OpenCodeBazook"],
+          },
+          validateStacks: true,
+        });
+        assert.deepStrictEqual(state.deployOptions, {
+          stacks: {
+            strategy: StackSelectionStrategy.PATTERN_MUST_MATCH,
+            patterns: ["OpenCodeBazook"],
+          },
+          rollback: true,
+        });
+        assert.strictEqual(state.requestResponseResult, true);
+        assert.isTrue(
+          events.some(
+            (event) =>
+              event.level === "warn" && event.message === "toolkit warning",
+          ),
+        );
+        assert.isTrue(
+          events.some(
+            (event) =>
+              event.level === "info" && event.message === "confirm deploy",
+          ),
+        );
+        assert.deepStrictEqual(capturedEc2, {
+          region: "us-east-1",
+          profile: "dev",
+        });
+        assert.deepStrictEqual(capturedCfnConfig, {
+          region: "us-east-1",
+          profile: "dev",
+        });
+        assert.strictEqual(state.deployed, 1);
+        assert.strictEqual(state.disposed, 1);
+        const build = required(capturedBuild, "build input");
+        assert.deepStrictEqual(build.environment, {
+          account: "123456789012",
+          region: "us-east-1",
+        });
+        assert.deepStrictEqual(build.context, {
+          fromToolkit: "inherited",
+          instanceName: "bazook",
+        });
+        assert.strictEqual(build.assetsDir, "/packaged/infra/assets");
+        assert.strictEqual(build.stackId, "OpenCodeBazook");
+        assert.strictEqual(build.outdir, "/fake/outdir");
+        const cfnCommand = required(
+          cloudFormationCommands[0],
+          "cloudformation command",
+        );
+        assert.strictEqual(cfnCommand.input.StackName, "OpenCodeBazook");
+      }),
+  );
+
+  it.effect(
+    "uses default AWS CLI-compatible credentials for the default chain",
+    () =>
+      Effect.gen(function* () {
+        const credentialCalls: Array<
+          { readonly profile?: string } | undefined
+        > = [];
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials(credentialCalls),
+          createToolkit: () => makeFakeToolkit().toolkit,
+          buildApp: fakeBuildApp(),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => fakeCloudFormation(),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input } = trackedInput();
+        yield* adapter.deploy({
+          ...input,
+          profile: null,
+        });
+        assert.deepStrictEqual(credentialCalls, [undefined]);
+      }),
+  );
+
+  it.effect("wraps synth failures with a synth kind and the last phase", () =>
+    Effect.gen(function* () {
+      const adapter = createCdkToolkitAdapter({
+        baseCredentials: createFakeBaseCredentials([]),
+        createToolkit: () =>
+          makeFakeToolkit({
+            onSynth: async () => {
+              throw new Error("bad template");
+            },
+          }).toolkit,
+        buildApp: fakeBuildApp(),
+        createEc2Client: () => fakeEc2Client(),
+        createCloudFormationClient: () => fakeCloudFormation(),
+        resolveAssetsDir: () => "/assets",
+      });
+      const { input, phases } = trackedInput();
+      const error = yield* adapter.deploy(input).pipe(Effect.flip);
+      assert.instanceOf(error, CdkToolkitError);
+      assert.strictEqual(error.kind, "synth");
+      assert.include(error.message, "Synthesis failed: bad template");
+      assert.deepStrictEqual(phases, ["synthesizing"]);
+    }),
+  );
+
+  it.effect(
+    "wraps deploy failures, disposes the assembly, and skips outputs",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit({
+          onDeploy: async () => {
+            throw new Error("rollback trigger");
+          },
+        });
+        let cfnCalls = 0;
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => ({
+            send: async () => {
+              cfnCalls += 1;
+              return { Stacks: [{ Outputs: outputList }] };
+            },
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const error = yield* adapter.deploy(input).pipe(Effect.flip);
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "deploy");
+        assert.include(error.message, "Deployment failed: rollback trigger");
+        assert.deepStrictEqual(phases, ["synthesizing", "deploying"]);
+        assert.strictEqual(state.disposed, 1);
+        assert.strictEqual(cfnCalls, 0);
+      }),
+  );
+
+  it.effect(
+    "fails with an outputs-unavailable error when output retrieval fails",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit();
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => ({
+            send: async () => ({
+              Stacks: [
+                {
+                  Outputs: outputList.filter(
+                    (output) => output.OutputKey !== "OpenCodeUrl",
+                  ),
+                },
+              ],
+            }),
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const error = yield* adapter.deploy(input).pipe(Effect.flip);
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "outputs");
+        assert.include(error.message, "may have deployed successfully");
+        assert.include(error.message, "outputs are unavailable");
+        assert.include(error.message, "OpenCodeUrl");
+        assert.deepStrictEqual(phases, [
+          "synthesizing",
+          "deploying",
+          "finalizing",
+        ]);
+        assert.strictEqual(state.disposed, 1);
+      }),
+  );
+
+  it("maps IoHost notifications and auto-responds with default responses", async () => {
+    const events: Array<{ level: DeploymentEventLevel; message: string }> = [];
+    const ioHost = createToolkitIoHost((level, message) =>
+      Effect.sync(() => {
+        events.push({ level, message });
+      }),
+    );
+    const errorMessage: IoMessage<unknown> = {
+      time: new Date(),
+      level: "error",
+      action: "synth",
+      message: "boom",
+      data: {},
+    };
+    const debugMessage: IoMessage<unknown> = {
+      time: new Date(),
+      level: "debug",
+      action: "synth",
+      message: "debug detail",
+      data: {},
+    };
+    await ioHost.notify(errorMessage);
+    await ioHost.notify(debugMessage);
+    const confirmRequest: IoRequest<unknown, boolean> = {
+      time: new Date(),
+      level: "info",
+      action: "deploy",
+      code: "CDK_TOOLKIT_I5060",
+      message: "approve?",
+      data: {},
+      defaultResponse: true,
+    };
+    const confirmed = await ioHost.requestResponse(confirmRequest);
+    assert.strictEqual(confirmed, true);
+    assert.deepStrictEqual(events, [
+      { level: "error", message: "boom" },
+      { level: "info", message: "debug detail" },
+      { level: "info", message: "approve?" },
+    ]);
+    assert.strictEqual(mapIoLevel("warn"), "warn");
+    assert.strictEqual(mapIoLevel("result"), "info");
+    assert.strictEqual(mapIoLevel("trace"), "info");
+  });
+
+  it("builds toolkit options with explicit or default credentials", () => {
+    const calls: Array<{ readonly profile?: string } | undefined> = [];
+    const baseCredentials = createFakeBaseCredentials(calls);
+    const ioHost = createToolkitIoHost(() => Effect.void);
+    createToolkitOptions({ profile: "dev", ioHost, baseCredentials });
+    createToolkitOptions({ profile: null, ioHost, baseCredentials });
+    assert.deepStrictEqual(calls, [{ profile: "dev" }, undefined]);
+  });
+
+  it("fetches the five required outputs and rejects incomplete responses", async () => {
+    const client = fakeCloudFormation();
+    assert.deepStrictEqual(
+      await fetchStackOutputs(client, "OpenCodeBazook"),
+      outputs,
+    );
+    const incomplete = fakeCloudFormation(undefined, outputList.slice(0, 2));
+    let error: unknown;
+    try {
+      await fetchStackOutputs(incomplete, "OpenCodeBazook");
+    } catch (caught) {
+      error = caught;
+    }
+    assert.instanceOf(error, Error);
+    if (error instanceof Error) {
+      assert.include(
+        error.message,
+        "missing stack outputs: Hostname, InstanceName, OpenCodeUrl",
+      );
+    }
+  });
+});

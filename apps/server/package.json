@@ -29,13 +29,21 @@
     "test:bin:artifact": "node scripts/smoke-packed-bin.ts --artifact-only"
   },
   "dependencies": {
+    "@aws-cdk/toolkit-lib": "catalog:",
+    "@aws-sdk/client-cloudformation": "catalog:",
+    "@aws-sdk/client-ec2": "catalog:",
+    "@aws-sdk/credential-providers": "catalog:",
     "@clack/prompts": "catalog:",
     "@effect/platform-node": "catalog:",
-    "effect": "catalog:"
+    "aws-cdk-lib": "catalog:",
+    "constructs": "catalog:",
+    "effect": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@opencode-bazook/contracts": "workspace:*",
+    "@opencode-bazook/infra": "workspace:*",
     "@types/node": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"

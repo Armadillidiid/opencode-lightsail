@@ -8,6 +8,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const packagePaths = {
   "@opencode-bazook/contracts": "packages/contracts",
   "@opencode-bazook/client-runtime": "packages/client-runtime",
+  "@opencode-bazook/infra": "packages/infra",
   "@opencode-bazook/server": "apps/server",
   "@opencode-bazook/web": "apps/web",
 } as const;
@@ -15,6 +16,7 @@ const packagePaths = {
 const packageNames: ReadonlyArray<keyof typeof packagePaths> = [
   "@opencode-bazook/contracts",
   "@opencode-bazook/client-runtime",
+  "@opencode-bazook/infra",
   "@opencode-bazook/server",
   "@opencode-bazook/web",
 ];
@@ -26,7 +28,11 @@ const expectedWorkspaceDependencies: Readonly<
   "@opencode-bazook/client-runtime": [
     "dependencies:@opencode-bazook/contracts",
   ],
-  "@opencode-bazook/server": ["devDependencies:@opencode-bazook/contracts"],
+  "@opencode-bazook/infra": [],
+  "@opencode-bazook/server": [
+    "devDependencies:@opencode-bazook/contracts",
+    "devDependencies:@opencode-bazook/infra",
+  ],
   "@opencode-bazook/web": [
     "dependencies:@opencode-bazook/client-runtime",
     "dependencies:@opencode-bazook/contracts",
@@ -38,7 +44,11 @@ const allowedWorkspaceImports: Readonly<
 > = {
   "@opencode-bazook/contracts": [],
   "@opencode-bazook/client-runtime": ["@opencode-bazook/contracts"],
-  "@opencode-bazook/server": ["@opencode-bazook/contracts"],
+  "@opencode-bazook/infra": [],
+  "@opencode-bazook/server": [
+    "@opencode-bazook/contracts",
+    "@opencode-bazook/infra",
+  ],
   "@opencode-bazook/web": [
     "@opencode-bazook/client-runtime",
     "@opencode-bazook/contracts",
@@ -223,11 +233,18 @@ const findSourceBoundaryViolations = (
 ): ReadonlyArray<string> => {
   const packageRoot = resolve(repoRoot, packagePaths[packageName]);
   const sourceRoot = resolve(packageRoot, "src");
+  const sourceFiles =
+    packageName === "@opencode-bazook/infra"
+      ? [
+          ...listSourceFiles(resolve(packageRoot, "lib")),
+          ...listSourceFiles(resolve(packageRoot, "bin")),
+        ]
+      : listSourceFiles(sourceRoot);
   const allowedWorkspace = allowedWorkspaceImports[packageName];
   const strictBareImportRule = strictBareImportRules[packageName];
   const violations: string[] = [];
 
-  for (const filePath of listSourceFiles(sourceRoot)) {
+  for (const filePath of sourceFiles) {
     for (const { specifier, line } of findImports(filePath)) {
       const location =
         relative(repoRoot, filePath).replaceAll(sep, "/") + ":" + String(line);
@@ -291,7 +308,6 @@ const findSourceBoundaryViolations = (
       }
     }
   }
-
   return violations;
 };
 
@@ -340,6 +356,10 @@ describe("workspace import boundaries", () => {
 
   it("keeps web from importing apps/server", () => {
     expect(findSourceBoundaryViolations("@opencode-bazook/web")).toEqual([]);
+  });
+
+  it("keeps infra from importing other workspace packages or apps", () => {
+    expect(findSourceBoundaryViolations("@opencode-bazook/infra")).toEqual([]);
   });
 
   it("keeps server from importing apps/web or client-runtime", () => {

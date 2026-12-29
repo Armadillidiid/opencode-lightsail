@@ -188,9 +188,9 @@ There is no `kms:Decrypt` statement, no broad wildcard service action grant, no 
 
 The installed manifest includes `fetch-secrets.sh` (0750), `opencode-common.sh` (0644), `opencode-secrets.service` (0644), `update.sh` (0750), `backup-sync.sh` (0750), `opencode.service` (0644), `opencode-backup.cron` (0644), and exposure-specific files: `tailscale-setup.sh` at `/opt/opencode/bin/tailscale-setup.sh` (0750), `motd-tailscale.sh` at `/etc/update-motd.d/99-opencode-bazook` (0755), or `motd` at the same MOTD target (0755) plus `Caddyfile` at `/etc/caddy/Caddyfile` (0644). The rendered bootstrap contains only public configuration; no secret value is accepted or embedded.
 
-The rendered script is written to a fresh temporary directory by `stageBootstrapAsset` as `bootstrap.sh` (mode 0700) and published as `s3_assets.Asset`. CDK uploads it to the bootstrap asset bucket and provides `s3BucketName` and `s3ObjectKey`. The stack computes its SHA-256 and passes `{ bucket, key, sha256 }` to `renderUserDataStub`.
+The rendered script is written to a fresh temporary directory by `stageBootstrapAsset` as `bootstrap.sh` (mode 0700) and published as `s3_assets.Asset`. CDK uploads it to the bootstrap asset bucket and provides `s3BucketName` and `s3ObjectKey`. The stack computes its SHA-256 and passes `{ bucket, key, sha256 }` to `renderUserDataStub` in `packages/infra/lib/user-data/stub.ts`.
 
-`renderUserDataStub` produces the small EC2 UserData script with these steps:
+`renderUserDataStub` renders the stub template from `packages/infra/assets/user-data-stub.sh`, injects the shared CloudFormation signal fragment, and produces the small EC2 UserData script with these steps:
 
 1. Redirect stdout/stderr through `tee -a /var/log/opencode-user-data.log` and log the start time and hostname.
 2. Ensure `amazon-ssm-agent.service` is active; if missing, install via apt (falling back to snap) and enable/start it. This runs before bootstrap so SSM Session Manager is available to inspect a running bootstrap or a running Instance.

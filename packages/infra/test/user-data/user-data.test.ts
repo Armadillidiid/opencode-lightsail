@@ -4,10 +4,8 @@ import {
   MAX_USER_DATA_ENCODED_BYTES,
   MAX_USER_DATA_RAW_BYTES,
 } from "../../lib/user-data/constants.ts";
-import {
-  renderTailscaleSetupScript,
-  renderUserDataStub,
-} from "../../lib/user-data/render.ts";
+import { renderTailscaleSetupScript } from "../../lib/user-data/render.ts";
+import { renderUserDataStub } from "../../lib/user-data/stub.ts";
 import {
   assertShellSyntax,
   extractBootstrap,
@@ -469,6 +467,7 @@ describe("renderBootstrap", () => {
 
   it("passes shell syntax checks for assets and rendered bootstrap", () => {
     assertShellSyntax("bash", readAsset("bootstrap.sh"));
+    assertShellSyntax("bash", readAsset("user-data-stub.sh"));
     assertShellSyntax("bash", readAsset("cloudformation-signal.sh"));
     assertShellSyntax("bash", readAsset("fetch-secrets.sh"));
     assertShellSyntax("bash", readAsset("update.sh"));

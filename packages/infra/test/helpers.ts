@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
+import { renderBootstrap } from "../lib/user-data/render.ts";
 import {
-  renderBootstrap,
   renderUserDataStub,
   type BootstrapAssetLocation,
-} from "../lib/user-data/render.ts";
+} from "../lib/user-data/stub.ts";
 import { MAX_USER_DATA_RAW_BYTES } from "../lib/user-data/constants.ts";
 import type { UserDataValues } from "../lib/user-data/types.ts";
 

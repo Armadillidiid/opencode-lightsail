@@ -38,7 +38,8 @@ import { Asset } from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import { AMI_SSM_PARAMETER, defaultKeyPairName } from "../config/constants.ts";
 import type { ResolvedConfig } from "../config/types.ts";
-import { renderBootstrap, renderUserDataStub } from "../user-data/render.ts";
+import { renderBootstrap } from "../user-data/render.ts";
+import { renderUserDataStub } from "../user-data/stub.ts";
 import { stageBootstrapAsset } from "../user-data/staging.ts";
 import {
   BACKUP_PREFIX,
@@ -198,11 +199,15 @@ export const createInstanceResources = (
     bootstrapAsset,
   );
 
-  const userData = renderUserDataStub(userDataValues, {
-    bucket: bootstrapAsset.s3BucketName,
-    key: bootstrapAsset.s3ObjectKey,
-    sha256: bootstrapSha256,
-  });
+  const userData = renderUserDataStub(
+    userDataValues,
+    {
+      bucket: bootstrapAsset.s3BucketName,
+      key: bootstrapAsset.s3ObjectKey,
+      sha256: bootstrapSha256,
+    },
+    assetsDir,
+  );
 
   const instance = new Instance(scope, "Instance", {
     vpc,

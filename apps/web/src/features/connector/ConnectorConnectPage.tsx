@@ -32,7 +32,7 @@ export function ConnectorConnectPage() {
   const parsedPort = portInput.parsedPort;
   const healthPort = parsedPort.ok ? parsedPort.port : undefined;
   const connector = useConnector();
-  const { state, authError, healthState, attempts, setHealthPort } = connector;
+  const { state, healthState, attempts, setHealthPort } = connector;
 
   useEffect(() => {
     setHealthPort(healthPort);
@@ -47,6 +47,7 @@ export function ConnectorConnectPage() {
 
   portInput.syncActivePort(connectorStatePort(state));
 
+
   const command = buildConnectorCommand(
     packageManager,
     parsedPort.ok ? parsedPort.port : defaultConnectorPort,
@@ -54,9 +55,7 @@ export function ConnectorConnectPage() {
   const { copyOutcome, copy } = useCommandCopy(command);
   const form = useManualTokenForm({
     portInput,
-    authError,
     authenticate: connector.authenticate,
-    clearAuthError: connector.clearAuthError,
     disconnect: connector.disconnect,
   });
 

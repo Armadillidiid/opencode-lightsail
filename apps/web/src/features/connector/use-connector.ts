@@ -1,8 +1,7 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
 import {
   authenticateConnectorAtom,
-  clearConnectorAuthErrorAtom,
-  connectorAuthErrorAtom,
   connectorHealthPortAtom,
   connectorHealthStateAtom,
   connectorRetryAttemptsAtom,
@@ -21,13 +20,11 @@ import {
 export function useConnector() {
   const state = useAtomValue(connectorStateAtom);
   const healthState = useAtomValue(connectorHealthStateAtom);
-  const authError = useAtomValue(connectorAuthErrorAtom);
   const attempts = useAtomValue(connectorRetryAttemptsAtom);
   const healthPort = useAtomValue(connectorHealthPortAtom);
   const revalidateConnector = useAtomSet(revalidateConnectorAtom);
   const disconnectConnector = useAtomSet(disconnectConnectorAtom);
   const authenticateConnector = useAtomSet(authenticateConnectorAtom);
-  const clearAuthError = useAtomSet(clearConnectorAuthErrorAtom);
   const probeConnectorHealth = useAtomSet(probeConnectorHealthAtom);
   const setHealthPort = useAtomSet(connectorHealthPortAtom);
   const probePort = healthProbePort(state, healthPort);
@@ -64,17 +61,13 @@ export function useConnector() {
   return {
     state,
     healthState,
-    authError,
     attempts,
     setHealthPort,
     retry,
     check,
     probeHealth,
-    authenticate: (token: string, port: number) => {
-      authenticateConnector({ token, port });
-    },
-    clearAuthError: () => {
-      clearAuthError(undefined);
+    authenticate: (credentials: ConnectorCredentials) => {
+      authenticateConnector(credentials);
     },
     disconnect: () => {
       disconnectConnector(undefined);

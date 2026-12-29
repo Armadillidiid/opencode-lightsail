@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { Redacted, Result, Schema } from "effect";
+import { Option, Redacted, Result, Schema } from "effect";
 import {
   ConnectorCredentialsSchema,
   decodeConnectorFragment,
   encodeConnectorFragment,
   normalizeOrigin,
+  parseConnectorPortString,
+  parseConnectorTokenString,
   parseOriginList,
 } from "../src/index.ts";
 
@@ -37,6 +39,18 @@ describe("connector credential codec", () => {
         decoded.success,
       );
       expect(encoded).toEqual({ token, port });
+    }
+  });
+
+  it("parses canonical port and token strings", () => {
+    expect(Option.getOrUndefined(parseConnectorPortString("1"))).toBe(1);
+    expect(Option.getOrUndefined(parseConnectorPortString("65535"))).toBe(65535);
+    for (const invalid of ["", "0", "080", "65536", "-1", "12.5", " 80 "]) {
+      expect(Option.isNone(parseConnectorPortString(invalid))).toBe(true);
+    }
+    expect(Option.getOrUndefined(parseConnectorTokenString(token))).toBe(token);
+    for (const invalid of ["", "bad token", "bad/token"]) {
+      expect(Option.isNone(parseConnectorTokenString(invalid))).toBe(true);
     }
   });
 

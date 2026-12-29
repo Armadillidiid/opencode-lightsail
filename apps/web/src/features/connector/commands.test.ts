@@ -4,6 +4,7 @@ import {
   isPackageManagerId,
   packageManagerOptions,
   parseConnectorPortInput,
+  parseConnectorTokenInput,
 } from "./commands.ts";
 
 describe("package manager commands", () => {
@@ -78,6 +79,25 @@ describe("parseConnectorPortInput", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.message).toContain("1 and 65535");
+      }
+    }
+  });
+});
+
+describe("parseConnectorTokenInput", () => {
+  it("accepts a valid token and trims surrounding whitespace", () => {
+    expect(parseConnectorTokenInput("  " + "A".repeat(43) + "  ")).toEqual({
+      ok: true,
+      token: "A".repeat(43),
+    });
+  });
+
+  it("rejects empty and non-token input", () => {
+    for (const value of ["", "   ", "bad token value", "bad/token"]) {
+      const result = parseConnectorTokenInput(value);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.message).toBe("Connector token format is invalid");
       }
     }
   });

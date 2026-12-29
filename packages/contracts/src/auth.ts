@@ -12,6 +12,7 @@ export type ConnectorUnauthorizedReason =
 export const ConnectorForbiddenReason = Schema.Literals([
   "host_not_allowed",
   "origin_not_allowed",
+  "request_site_not_allowed",
 ]);
 export type ConnectorForbiddenReason = typeof ConnectorForbiddenReason.Type;
 

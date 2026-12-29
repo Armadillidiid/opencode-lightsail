@@ -118,6 +118,7 @@ const renderView = (progress: DeploymentProgressState): string =>
       id: "dep-1",
       progress,
       onRetry: () => {},
+      onBackToList: () => {},
       onNewDeployment: () => {},
       onRevealPassword: async () => ({ password: "revealed-secret" }),
     }),

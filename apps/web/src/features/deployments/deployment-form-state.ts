@@ -457,15 +457,3 @@ export const retreatDeploymentForm = (
   const previous = previousDeploymentStep(state.step);
   return previous === undefined ? state : { ...state, step: previous };
 };
-
-export interface DeploymentProgressTarget {
-  readonly to: "/deployments/$id";
-  readonly params: { readonly id: string };
-}
-
-export const deploymentProgressTarget = (
-  id: string,
-): DeploymentProgressTarget => ({
-  to: "/deployments/$id",
-  params: { id },
-});

@@ -2,7 +2,7 @@ import type {
   DeploymentPasswordRevealResponse,
   DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
-import { ArrowLeft, RefreshCw, Rocket } from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw, Rocket } from "lucide-react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
@@ -26,6 +26,7 @@ export interface DeploymentProgressViewProps {
   readonly id: string;
   readonly progress: DeploymentProgressState;
   readonly onRetry: () => void;
+  readonly onBackToList: () => void;
   readonly onNewDeployment: () => void;
   readonly onRevealPassword: (
     id: string,
@@ -46,6 +47,7 @@ export function DeploymentProgressView({
   id,
   progress,
   onRetry,
+  onBackToList,
   onNewDeployment,
   onRevealPassword,
 }: DeploymentProgressViewProps) {
@@ -59,15 +61,21 @@ export function DeploymentProgressView({
         title="Deployment progress"
         description="Live status and events from the Local connector."
         action={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onNewDeployment}
-          >
-            <ArrowLeft className="size-3.5" aria-hidden="true" />
-            New deployment
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onBackToList}
+            >
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+              Back to list
+            </Button>
+            <Button type="button" size="sm" onClick={onNewDeployment}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              New deployment
+            </Button>
+          </div>
         }
       />
 

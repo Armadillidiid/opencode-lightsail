@@ -171,6 +171,7 @@ describe("deployment progress view error states", () => {
           requestError: "connector unavailable",
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
       }),
@@ -192,6 +193,7 @@ describe("deployment progress view error states", () => {
           requestError: "polling failed",
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
       }),
@@ -201,5 +203,21 @@ describe("deployment progress view error states", () => {
     expect(html).toContain("polling failed");
     expect(html).toContain("Deploying stack");
     expect(html).toContain("Current phase");
+  });
+
+  it("renders back-to-list and new-deployment actions in the details header", () => {
+    const html = renderToStaticMarkup(
+      createElement(DeploymentProgressView, {
+        id: "dep-1",
+        progress: initialDeploymentProgressState,
+        onRetry: noop,
+        onBackToList: noop,
+        onNewDeployment: noop,
+        onRevealPassword: async () => ({ password: "revealed-secret" }),
+      }),
+    );
+
+    expect(html).toContain("Back to list");
+    expect(html).toContain("New deployment");
   });
 });

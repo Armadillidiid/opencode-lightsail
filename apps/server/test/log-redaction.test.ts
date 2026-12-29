@@ -3,11 +3,10 @@ import { Cause, Effect, Redacted } from "effect";
 import { TestConsole } from "effect/testing";
 import {
   redactLogAnnotations,
-  redactLogCause,
   redactLogText,
   redactLogValue,
-  RedactedLoggerLive,
-} from "../src/http/logging.ts";
+} from "../src/redaction.ts";
+import { redactLogCause, RedactedLoggerLive } from "../src/http/logging.ts";
 
 describe("Log redaction", () => {
   it("redacts credential headers, bearer schemes, fields, and URL query values from text", () => {

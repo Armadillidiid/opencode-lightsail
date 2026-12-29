@@ -9,7 +9,7 @@ import {
   loadConfig,
   type ResolvedConfig,
 } from "@opencode-bazook/infra";
-import { isSensitiveFieldName } from "../http/logging.ts";
+import { isSensitiveFieldName } from "../redaction.ts";
 
 const allowedRequestKeys = new Set<string>([
   ...CONFIG_CONTEXT_KEYS,

@@ -1,4 +1,4 @@
-import { redactLogText } from "../http/logging.ts";
+import { redactLogText } from "../redaction.ts";
 
 export const MaxDeploymentEvents = 1000;
 export const MaxDeploymentEventMessageBytes = 4096;

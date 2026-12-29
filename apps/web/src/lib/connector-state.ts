@@ -85,7 +85,8 @@ export const connectorConnectedSnapshot = (
 };
 
 /**
- * Whether the UI retry loop should keep polling a stored session. Connected,
+ * Whether the UI retry loop should keep polling the active credential
+ * candidate, whether stored, manual, or from a fragment. Connected,
  * invalid-token, forbidden, disconnected, and in-flight states stop the loop;
  * transport and protocol failures keep retrying until the connector returns or
  * a terminal auth result arrives.

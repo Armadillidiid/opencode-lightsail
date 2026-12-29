@@ -16,7 +16,8 @@ export const shouldAutoRetry = (state: ConnectorState): boolean =>
 /**
  * Preserve the last known-good descriptor when revalidating a dropped
  * connection so a failed retry stays a connection-lost notice instead of
- * downgrading to a cold "unreachable" state.
+ * downgrading to a cold "unreachable" state. Revalidation itself resolves the
+ * pending manual/fragment candidate or stored credentials.
  */
 export const retryRevalidateArg = (
   state: ConnectorState,

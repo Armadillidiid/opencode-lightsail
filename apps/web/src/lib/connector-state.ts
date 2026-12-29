@@ -14,6 +14,18 @@ export interface ConnectorConnectedSnapshot {
   readonly port: number;
 }
 
+export type ConnectorHealthState =
+  | { readonly status: "idle" }
+  | { readonly status: "checking"; readonly port: number }
+  | { readonly status: "detected"; readonly port: number }
+  | {
+      readonly status: "unreachable";
+      readonly port: number;
+      readonly reason: "unreachable" | "timeout";
+    }
+  | { readonly status: "protocol-error"; readonly port: number }
+  | { readonly status: "invalid-port"; readonly port: number };
+
 export type ConnectorState =
   | { readonly status: "initializing" }
   | {
@@ -45,6 +57,53 @@ export interface ConnectorFailureOutcome {
   readonly state: ConnectorState;
   readonly clearCredentials: boolean;
 }
+
+export const connectorConnectedSnapshot = (
+  state: ConnectorState,
+): ConnectorConnectedSnapshot | undefined => {
+  switch (state.status) {
+    case "connected":
+    case "connection-lost":
+      return { descriptor: state.descriptor, port: state.port };
+    case "connecting":
+      return state.previous;
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * Whether the UI retry loop should keep polling the active credential
+ * candidate, whether stored, manual, or from a fragment. Connected,
+ * invalid-token, forbidden, disconnected, and in-flight states stop the loop;
+ * transport and protocol failures keep retrying until the connector returns or
+ * a terminal auth result arrives.
+ */
+export const isConnectorRetryable = (state: ConnectorState): boolean =>
+  state.status === "unreachable" ||
+  state.status === "connection-lost" ||
+  state.status === "protocol-error";
+
+export const describeConnectorHealthFailure = (
+  error: ConnectorClientError,
+  port: number,
+): ConnectorHealthState => {
+  switch (error._tag) {
+    case "ConnectorUnreachable":
+      return { status: "unreachable", port, reason: "unreachable" };
+    case "ConnectorTimeout":
+      return { status: "unreachable", port, reason: "timeout" };
+    case "ConnectorUnauthorized":
+    case "ConnectorForbidden":
+    case "ConnectorInvalidRequest":
+    case "ConnectorProtocolError":
+      return { status: "protocol-error", port };
+    default: {
+      const unreachable: never = error;
+      return unreachable;
+    }
+  }
+};
 
 export const fragmentErrorNotice = (
   reason: ConnectorFragmentErrorReason,

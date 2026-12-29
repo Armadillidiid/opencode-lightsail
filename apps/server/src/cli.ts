@@ -1,9 +1,13 @@
 import type { Readable, Writable } from "node:stream";
-import { encodeConnectorFragment } from "@opencode-bazook/contracts";
+import {
+  encodeConnectorFragment,
+  parseConnectorPortInput,
+} from "@opencode-bazook/contracts";
 import {
   Cause,
   Effect,
   Layer,
+  Option,
   type PlatformError,
   Redacted,
   Result,
@@ -34,6 +38,7 @@ export interface CliOptions {
   readonly open: boolean;
   readonly help: boolean;
   readonly version: boolean;
+  readonly port: number | undefined;
 }
 
 export type ParsedCliArgs =
@@ -41,7 +46,8 @@ export type ParsedCliArgs =
   | { readonly ok: false; readonly error: string };
 
 export const cliUsage =
-  "Usage: opencode-bazook-connector [--yes] [--open] [--help] [--version]\n" +
+  "Usage: opencode-bazook-connector [--port <n>] [--yes] [--open] [--help] [--version]\n" +
+  "  --port <n>  Loopback connector port from 1 to 65535 (overrides PORT; default: 48456)\n" +
   "  --yes      Skip the interactive consent confirmation (explicit bypass only)\n" +
   "  --open     Open the bare hosted frontend origin in the default browser (never includes the token)\n" +
   "  --help     Print this usage information and exit\n" +
@@ -54,17 +60,29 @@ export const cliUsage =
   "                        none when CONNECTOR_WEB_ORIGIN is set; set empty to disable dev origins)\n" +
   "  PORT                  Loopback connector port from 1 to 65535 (default: 48456)\n";
 
+const invalidPort = (value: string): ParsedCliArgs => ({
+  ok: false,
+  error:
+    "Invalid --port value: " +
+    value +
+    " (expected an integer from 1 to 65535)\n" +
+    cliUsage,
+});
+
 /**
- * Parse CLI flags. Only --yes, --open, --help, and --version are supported;
- * unknown arguments fail clearly instead of being silently ignored.
+ * Parse CLI flags. Supports --port, --yes, --open, --help, and --version;
+ * unknown arguments and invalid port values fail clearly instead of being
+ * silently ignored.
  */
 export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
   let yes = false;
   let open = false;
   let help = false;
   let version = false;
+  let port: number | undefined;
 
-  for (const arg of argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
     if (arg === "--yes") {
       yes = true;
     } else if (arg === "--open") {
@@ -73,6 +91,27 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
       help = true;
     } else if (arg === "--version") {
       version = true;
+    } else if (arg === "--port" || arg.startsWith("--port=")) {
+      const inline = arg.startsWith("--port=");
+      const value = inline ? arg.slice("--port=".length) : argv.at(index + 1);
+      if (
+        value === undefined ||
+        (inline && value.length === 0) ||
+        (!inline && value.startsWith("--"))
+      ) {
+        return {
+          ok: false,
+          error: "Missing value for --port\n" + cliUsage,
+        };
+      }
+      if (!inline) {
+        index += 1;
+      }
+      const parsedPort = parseConnectorPortInput(value);
+      if (Result.isFailure(parsedPort)) {
+        return invalidPort(value);
+      }
+      port = parsedPort.success;
     } else {
       return {
         ok: false,
@@ -81,7 +120,7 @@ export const parseCliArgs = (argv: readonly string[]): ParsedCliArgs => {
     }
   }
 
-  return { ok: true, options: { yes, open, help, version } };
+  return { ok: true, options: { yes, open, help, version, port } };
 };
 
 /**
@@ -280,7 +319,11 @@ export const runCliProgram = Effect.fn("runCli")(function* (
     return 0;
   }
 
-  const configResult = yield* Effect.result(loadConnectorConfig(env));
+  const configEnv =
+    parsed.options.port === undefined
+      ? env
+      : { ...env, PORT: String(parsed.options.port) };
+  const configResult = yield* Effect.result(loadConnectorConfig(configEnv));
   if (Result.isFailure(configResult)) {
     yield* writeTo(
       stderr,

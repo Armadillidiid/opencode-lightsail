@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { Redacted, Result, Schema } from "effect";
+import { Option, Redacted, Result, Schema } from "effect";
 import {
   ConnectorCredentialsSchema,
   decodeConnectorFragment,
   encodeConnectorFragment,
   normalizeOrigin,
+  parseConnectorPortInput,
+  parseConnectorPortString,
+  parseConnectorTokenString,
   parseOriginList,
 } from "../src/index.ts";
 
@@ -40,6 +43,20 @@ describe("connector credential codec", () => {
     }
   });
 
+  it("parses canonical port and token strings", () => {
+    expect(Option.getOrUndefined(parseConnectorPortString("1"))).toBe(1);
+    expect(Option.getOrUndefined(parseConnectorPortString("65535"))).toBe(
+      65535,
+    );
+    for (const invalid of ["", "0", "080", "65536", "-1", "12.5", " 80 "]) {
+      expect(Option.isNone(parseConnectorPortString(invalid))).toBe(true);
+    }
+    expect(Option.getOrUndefined(parseConnectorTokenString(token))).toBe(token);
+    for (const invalid of ["", "bad token", "bad/token"]) {
+      expect(Option.isNone(parseConnectorTokenString(invalid))).toBe(true);
+    }
+  });
+
   it("normalizes and parses explicit origin lists", () => {
     expect(normalizeOrigin("https://App.Example.com/")).toBe(
       "https://app.example.com",
@@ -70,6 +87,45 @@ describe("connector credential codec", () => {
     ]) {
       const result = parseOriginList(invalid);
       expect(Result.isFailure(result)).toBe(true);
+    }
+  });
+
+  it("parses shared operator port input canonically", () => {
+    for (const [value, expected] of [
+      ["1", 1],
+      [" 65535 ", 65535],
+      ["48456", 48456],
+    ] as const) {
+      const parsed = parseConnectorPortInput(value);
+      expect(Result.isSuccess(parsed)).toBe(true);
+      if (Result.isSuccess(parsed)) {
+        expect(parsed.success).toBe(expected);
+      }
+    }
+
+    const empty = parseConnectorPortInput("  ");
+    expect(Result.isFailure(empty)).toBe(true);
+    if (Result.isFailure(empty)) {
+      expect(empty.failure.reason).toBe("empty");
+    }
+
+    for (const value of [
+      "0",
+      "00",
+      "080",
+      "048456",
+      "65536",
+      "-1",
+      "12.5",
+      "abc",
+      "12e3",
+    ]) {
+      const parsed = parseConnectorPortInput(value);
+      expect(Result.isFailure(parsed)).toBe(true);
+      if (Result.isFailure(parsed)) {
+        expect(parsed.failure.reason).toBe("invalid");
+        expect(parsed.failure.message).toContain("1 and 65535");
+      }
     }
   });
 

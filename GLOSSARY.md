@@ -96,6 +96,16 @@ The persistent directory on the Instance where repositories are cloned and agent
 
 A local TUI or web browser connecting to the OpenCode server. Clients do not own sessions. The OpenCode server does.
 
+## Connector session
+
+The active relationship in which a Client has presented credentials accepted by a Local connector and may invoke connector-backed operations. Losing or ending it returns the Client to the Connect gate.
+
+_Avoid_: login, authenticated account
+
+## Connect gate
+
+The default Client screen shown when no Connector session exists. It presents Local connector setup, manual token and port entry, connection status, and replaces itself with the application once a Connector session is established.
+
 ## Local connector
 
 The process on the operator's computer that gives the hosted frontend access to infrastructure operations. There is one Local connector per operator machine. It binds only to loopback and is reached only by the frontend, not by other local processes. It does not host OpenCode sessions.

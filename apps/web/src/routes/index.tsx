@@ -1,15 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute } from "@tanstack/react-router";
-
-import { Button } from "#/components/ui/button.tsx";
+import { AuthenticatedApp } from "#/features/app/AuthenticatedApp.tsx";
+import { ConnectGate } from "#/features/connector/ConnectGate.tsx";
+import { rootViewForConnectorState } from "#/features/connector/route-gate.ts";
+import { connectorStateAtom } from "#/lib/connector.ts";
 
 export const Route = createFileRoute("/")({ component: Home });
 
 function Home() {
-  return (
-    <main className="p-8">
-      <h1 className="text-4xl font-bold">OpenCode Bazook</h1>
-      <p className="mt-4 text-lg">Web application scaffold.</p>
-      <Button className="mt-6">Get started</Button>
-    </main>
+  const state = useAtomValue(connectorStateAtom);
+
+  return rootViewForConnectorState(state) === "app" ? (
+    <AuthenticatedApp />
+  ) : (
+    <ConnectGate />
   );
 }

@@ -10,15 +10,33 @@ Run CDK commands through the package filter: `pnpm --filter @opencode-bazook/inf
 
 ## Local connector CLI
 
-Run the Local connector on the operator's computer with `opencode-bazook-connector [--yes] [--open] [--help] [--version]`, or from the workspace with `pnpm --filter @opencode-bazook/server run dev`. It binds only to loopback `127.0.0.1`, warns about browser access to local operations, and requires confirmation unless you pass `--yes`. The listener binds before startup prints the handoff URL and manual token to stdout; `--open` opens the bare hosted frontend origin without the token. Bind failures report the error to stderr and exit non-zero without printing a handoff or opening the browser. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. Unknown arguments print usage and exit with status 2. From the repository root, `pnpm test:bin:artifact` builds, packs, and scans the artifact without network access; `pnpm test:bin` also installs the tarball and exercises the published bin.
+Run the Local connector on the operator's computer with `opencode-bazook-connector [--port <n>] [--yes] [--open] [--help] [--version]`, or from the workspace with `pnpm --filter @opencode-bazook/server run dev`. It binds only to loopback `127.0.0.1`, warns about browser access to local operations, and requires confirmation unless you pass `--yes`. `--port <n>` and `--port=<n>` select the loopback port as an integer from `1` to `65535`; precedence is the CLI flag, then `PORT`, then `48456`. The listener binds before startup prints the handoff URL `<web-origin>/connect#token=<token>&port=<port>` using the selected port and the manual token to stdout; `--open` opens the bare hosted frontend origin without the token. Bind failures report the error to stderr and exit non-zero without printing a handoff or opening the browser. `--help` prints usage and `--version` prints the package version; both exit 0 before config validation or consent. Unknown arguments and invalid or missing `--port` values print usage to stderr and exit with status 2. From the repository root, `pnpm test:bin:artifact` builds, packs, and scans the artifact without network access; `pnpm test:bin` also installs the tarball and exercises the published bin.
 
 | Variable                | Default                                                   | Purpose                                                                                                                                                                                                             |
 | ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CONNECTOR_WEB_ORIGIN`  | `http://localhost:3000`                                   | Hosted frontend origin used for the handoff URL, Origin allowlist, and CORS. Must be an exact absolute `http(s)` origin with no path, query, fragment, credentials, or wildcard.                                    |
 | `CONNECTOR_DEV_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` when unset* | Comma-separated exact local development origins allowed in addition to `CONNECTOR_WEB_ORIGIN`. Set an empty value to disable dev origins; blank entries and wildcards are rejected. Same setting feeds the web CSP. |
 | `PORT`                  | `48456`                                                   | Loopback connector port, an integer from `1` to `65535`.                                                                                                                                                            |
+| `--port <n>`            | none (uses `PORT`, then `48456`)                          | CLI loopback connector port, an integer from `1` to `65535`. Accepts `--port <n>` or `--port=<n>` and takes precedence over `PORT`.                                                                                 |
 
 \* The default dev origins apply only when `CONNECTOR_WEB_ORIGIN` is unset (local development). When `CONNECTOR_WEB_ORIGIN` is configured, only that hosted origin is allowlisted unless `CONNECTOR_DEV_ORIGINS` explicitly adds dev origins. The web app reads `CONNECTOR_DEV_ORIGINS` for its CSP `connect-src` dev origins as well. These are exact configurable origins, not arbitrary localhost ports. Invalid `CONNECTOR_WEB_ORIGIN`, `CONNECTOR_DEV_ORIGINS`, or `PORT` values fail startup with a `ConfigError` instead of falling back.
+
+### Connect gate and token handoff
+
+The hosted app renders the Connect gate at `/` when no Connector session exists and the authenticated app shell when connected. The gate shows connector status, retry attempts, a setup command with a package-manager selector and copy action, manual token and port override inputs, `/health` detection, and browser help. Package-manager commands for `@opencode-bazook/server` are:
+
+| Manager | Command                            |
+| ------- | ---------------------------------- |
+| npm     | `npx @opencode-bazook/server`      |
+| pnpm    | `pnpm dlx @opencode-bazook/server` |
+| yarn    | `yarn dlx @opencode-bazook/server` |
+| bun     | `bunx @opencode-bazook/server`     |
+| nub     | `nubx @opencode-bazook/server`     |
+| vp      | `vp dlx @opencode-bazook/server`   |
+
+A non-default port appends `--port <port>` to the shown command. The `/connect#token=<token>&port=<port>` route consumes, validates, and strips the fragment, then replaces the route with `/`. Future authenticated routes use the `RequireConnectorSession` guard and redirect to `/` without a Connector session.
+
+Manual token entry validates through the protected connector `describe` endpoint and saves credentials only after success, in memory plus per-tab `sessionStorage`; no `localStorage` or cookies are used, and the raw token is not logged or kept in state. When no usable session is known, including disconnected and rejected-token (401/403) states, the app polls unauthenticated `GET /health` about every two seconds to distinguish connector detected from not running; a token is still required. Stored or manual credentials in retryable states (unreachable, connection loss, protocol error) auto-retry about every two seconds with an attempt count and a Retry now action, stopping on connected, invalid token, forbidden, or disconnected. A single controller mounted at the app root owns initialization, retry attempts, and retry/health scheduling so navigation and multiple consumers cannot duplicate or reset retries; each poll waits for the previous request, and in-flight probes abort on port, state, or mount changes. Losing the connector while in the app returns to the Connect gate. While connected, the app quietly revalidates the session about every five seconds and on focus or tab visibility, so losing the connector while in the app enters connection-lost and returns to the Connect gate automatically. The app shell shows connector session details, Check connection, Disconnect, and a placeholder Tasks view.
 
 ## Before you deploy
 
@@ -495,75 +513,3 @@ The last command checks only the parameter type; never print the key value unnec
 - **Missing or unreadable SecureString parameter.** First-boot `apply` fails with a message naming the configured parameter (default `/opencode-bazook/<InstanceName>/tailscale-auth-key` or your override). It handles `ParameterNotFound`, access denied for `ssm:GetParameter`, KMS decrypt failures, non-SecureString parameters, and missing/empty values. The stack deployment itself does not read the secret and may already have completed. Create or update the parameter as a SecureString in the deployment region and run `sudo /opt/opencode/bin/tailscale-setup.sh apply` (or `apply --reauth`). Confirm the instance role has `ssm:GetParameter` on the exact ARN (Tailscale exposure only); recreate the stack with `exposure=tailscale` if the stack was originally Caddy.
 - **Expired, consumed, or rejected auth key.** `tailscale up` fails; store a fresh tagged preauthorized key in the SecureString and rerun `apply` (or `apply --reauth` for an already enrolled node). A single-use key is consumed on first enrollment, so plan a fresh key for any later reauth or replacement. Never log or paste the key.
 - **MagicDNS or HTTPS Certificates disabled, or certificate does not cover hostname.** Setup fails before Serve/Funnel if `.CertDomains` does not cover `tailscaleHostname`. Enable MagicDNS and HTTPS Certificates in the admin console, confirm `CertDomains` covers the hostname, and rerun `apply`.
-- **Wrong MagicDNS name, suffix, or tag.** Verification prints observed vs expected DNS name, suffix, and tags and refuses before Serve/Funnel. Delete/deauthorize the conflicting or old device in the admin console, or create a new tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth`. This commonly happens after replacing an instance while the old node still holds the hostname. Setup fails closed instead of creating a suffixed duplicate.
-- **State mismatch or malformed state.** If `/opt/opencode/tailscale-serve.state` exists but is malformed, not root-owned, or does not match configured hostname, port, access, or target, `apply` refuses and prints state and live status without mutating. Inspect both before deliberate cleanup. `remove` also requires the recorded exact handler and visibility.
-- **Port collision or handler drift.** Setup refuses without overwriting or resetting. Typical refusals are an unrelated web handler on the same `:port`, a TCP port without HTTPS, an orphan HTTPS listener without our web handler, exact-handler or target drift, missing HTTPS flag, or a live public Funnel handler when Serve is desired. The refusal prints current state and live status and suggests choosing `tailscaleHttpsPort=8443` or `10000`, or `remove`. Recover by removing an unrelated handler only if you own it, or deploy with `-c tailscaleHttpsPort=8443` or `10000` (this replaces the instance because it changes rendered bootstrap/UserData; snapshot/backup/cleanup first). Never use `serve reset`, `funnel reset`, or `--reset`.
-- **Lock contention.** `apply` or `remove` fails if another command holds `/run/opencode-tailscale.lock`, such as bootstrap's first-boot `apply`. Wait for bootstrap to complete/fail in `/var/log/opencode-bootstrap.log`, then retry. Do not delete the lock file while a command runs.
-- **Tailscale package/version or connectivity failure.** Setup configures the official Tailscale Ubuntu apt repository and requires `>=1.52.0`. Inspect `tailscale version`, apt output, `journalctl -u tailscaled.service`, and `tailscale netcheck`. Ensure outbound IPv4 egress/control/DERP access works.
-
-#### Auth-key rotation and Serve removal
-
-Auth-key rotation does not change user data or replace the instance. The SecureString is the source of truth. Create a new tagged preauthorized key and overwrite the parameter, then revisit the node:
-
-```bash
-chmod 0600 tailscale-auth-new.key
-aws ssm put-parameter \
-  --name /opencode-bazook/<InstanceName>/tailscale-auth-key \
-  --type SecureString --overwrite --value file://tailscale-auth-new.key --region <region>
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
-  'sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth; sudo /opt/opencode/bin/tailscale-setup.sh status'
-```
-
-`apply --reauth` reads the auth key directly from the SecureString and runs `tailscale up --force-reauth`. Without `--reauth`, an already Running verified node skips the auth key fetch. The script does not write/delete the parameter and never logs the key. Temporary auth key files under `/run/opencode-tailscale.*` are shredded/removed on exit. Revoke the old key and delete/deauthorize the old device in the Tailscale admin console as appropriate. The installed `/opt/opencode/bin/tailscale-setup.sh` is a normal installed asset, not a loader; it needs no bucket object refresh.
-
-Remove only the owned Serve or Funnel handler:
-
-```bash
-sudo /opt/opencode/bin/tailscale-setup.sh remove
-```
-
-`remove` verifies the recorded state matches live owned handler and visibility, runs only the mode-specific `tailscale serve --https=<port> off` or `tailscale funnel --https=<port> off`, confirms the handler is gone, and deletes only `/opt/opencode/tailscale-serve.state`. If no state file exists it reports `no owned Tailscale Serve handler recorded` and exits 0. It does not touch unrelated ports/handlers, stop/disable `tailscaled`, uninstall Tailscale, log out the node, modify Parameter Store, or touch tailnet devices. To decommission fully, run `remove` while reachable, optionally `sudo tailscale logout`, delete the device in the Tailscale admin console, revoke keys, and delete the SecureString parameter if no longer needed.
-
-### Moving between Caddy and Tailscale
-
-On EC2, changing `exposure` changes the rendered bootstrap asset and `UserData`, and changes the security group ingress. That replaces the instance; there is no in-place sync path.
-
-1. Run a final backup and snapshot. Record current settings and save any workspace changes to git.
-2. If leaving Tailscale, run `sudo /opt/opencode/bin/tailscale-setup.sh remove` and optionally `sudo tailscale logout`, then delete/deauthorize the old device in the admin console. Prepare the new Caddy hostname/DNS.
-3. If moving to Tailscale, create the tagged auth key SecureString at the resolved path for the new instance name, prepare MagicDNS/HTTPS/grants/policy, and ensure `dnsMode=manual` and `tlsMode` not `http`.
-4. Deploy the new config. Expect instance replacement, security-group port changes, new UserData/asset, and Route 53 record creation/removal as appropriate. Retrieve the private key if the key pair changed.
-5. Wait for bootstrap. Restore OpenCode database/config from S3 backups (if the bucket is retained) and Workspace from git. Update manual DNS records to the new `PublicIp` if the Elastic IP changed; in stack Route 53 mode the record updates automatically. Re-clone workspaces and verify health.
-
-### DNS and TLS modes (Caddy exposure only)
-
-These settings apply only when `exposure=caddy`, the default. Under `exposure=tailscale`, CDK rejects `dnsMode=route53` and `tlsMode=http`. No Route 53 record, Caddy service, or Let's Encrypt certificate is created. Tailscale Serve and Funnel use Tailscale-issued certificates when MagicDNS and HTTPS Certificates are enabled. `hostname`, `dnsMode`, `recordName`, and `tlsMode=auto` remain validated but are unused by Tailscale outputs/assets.
-
-In the default Caddy `tlsMode=auto`, Caddy uses the configured `hostname` as its site address. Caddy listens publicly on TCP 80 and 443, redirects HTTP to HTTPS, obtains and renews Let's Encrypt certificates with HTTP-01, and proxies WebSocket and SSE traffic to `127.0.0.1:49374`. OpenCode stays on loopback. Caddy adds no authentication layer.
-
-The security group opens inbound TCP 22, 80, and 443 for IPv4 only. Tailscale mode opens only 22. Public HTTPS also requires a DNS record for `hostname` pointing at the `PublicIp` output (the Elastic IP).
-
-With `tlsMode=http`, Caddy uses a `:80` catch-all site and proxies to `127.0.0.1:49374`. It does not request certificates and does not use `hostname`. There is no TLS. Use only for testing or trusted networks.
-
-In `manual` DNS mode, create an `A` record at any DNS provider:
-
-- Name: the configured `hostname`, for example `opencode.example.com`.
-- Type: `A`.
-- Value: the stack `PublicIp` output (Elastic IP).
-- TTL: provider default or 300 seconds.
-
-For Cloudflare, set the record to **DNS only** (grey cloud). Let's Encrypt HTTP-01 validation must reach Caddy on port 80. Caddy retries certificate issuance until DNS resolves to the Elastic IP.
-
-In `route53` mode, CDK creates one `A` record in the supplied hosted zone. The name is `recordName` (default `hostname`), and it targets `PublicIp`. CDK manages only the record, not the hosted zone. No AAAA record is created. TTL is 5 minutes.
-
-### Verify HTTPS and Caddy (Caddy exposure only)
-
-After deployment and DNS propagation:
-
-```bash
-dig +short <Hostname>
-curl -I http://<Hostname>
-curl -I https://<Hostname>
-ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
-sudo systemctl status caddy --no-pager
-sudo journalctl -u caddy -b --no-pager
-```

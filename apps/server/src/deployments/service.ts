@@ -16,7 +16,7 @@ import {
   type AwsIdentity,
   type DeploymentStatus,
 } from "@opencode-bazook/contracts";
-import { redactLogText } from "../http/logging.ts";
+import { redactLogText } from "../redaction.ts";
 import { CdkToolkit, CdkToolkitError } from "./cdk-toolkit.ts";
 import {
   MaxDeploymentEvents,

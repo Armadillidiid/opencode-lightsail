@@ -8,13 +8,7 @@ import {
   ConnectorUnauthorized,
   ConnectorUnreachable,
 } from "@opencode-bazook/client-runtime";
-import type { DeploymentRequest } from "@opencode-bazook/contracts";
-import { Result } from "effect";
-import {
-  validateDeploymentRequestForSubmit,
-  type DeploymentFieldError,
-  type DeploymentFormState,
-} from "./deployment-form-state.ts";
+import type { DeploymentFieldError } from "./deployment-form-state.ts";
 
 export type DeploymentSubmitFailureKind =
   | "conflict"
@@ -145,102 +139,4 @@ export type DeploymentSubmitState =
 
 export const initialDeploymentSubmitState: DeploymentSubmitState = {
   status: "idle",
-};
-
-export interface DeploymentCreateOutcomeResult {
-  readonly id: string;
-}
-
-export interface DeploymentSubmitterOptions {
-  readonly createDeployment: (
-    request: DeploymentRequest,
-  ) => Promise<Result.Result<DeploymentCreateOutcomeResult, unknown>>;
-  readonly onChange: (state: DeploymentSubmitState) => void;
-  readonly onCreated: (id: string) => void;
-  readonly onValidationFailure?: (
-    errors: readonly DeploymentFieldError[],
-  ) => void;
-}
-
-export interface DeploymentSubmitter {
-  readonly submit: (state: DeploymentFormState) => Promise<void>;
-  readonly reset: () => void;
-  readonly getState: () => DeploymentSubmitState;
-  readonly isSubmitting: () => boolean;
-}
-
-/**
- * Coordinates one create request per form instance. Duplicate calls while a
- * request is in flight share the active promise, failures keep the existing
- * form state untouched, and retrying submits the current state again.
- */
-export const createDeploymentSubmitter = (
-  options: DeploymentSubmitterOptions,
-): DeploymentSubmitter => {
-  let state: DeploymentSubmitState = initialDeploymentSubmitState;
-  let activeSubmit: Promise<void> | undefined;
-
-  const update = (next: DeploymentSubmitState) => {
-    state = next;
-    options.onChange(next);
-  };
-
-  const submit = (formState: DeploymentFormState): Promise<void> => {
-    if (activeSubmit !== undefined) {
-      return activeSubmit;
-    }
-    const validation = validateDeploymentRequestForSubmit(formState);
-    if (Result.isFailure(validation)) {
-      options.onValidationFailure?.(validation.failure);
-      update({
-        status: "failed",
-        failure: {
-          kind: "validation",
-          title: "Check deployment settings",
-          message: `Fix the invalid fields and retry. ${preserveStateGuidance}`,
-          fieldErrors: validation.failure,
-        },
-      });
-      return Promise.resolve();
-    }
-
-    const request = validation.success;
-    update({ status: "submitting" });
-    const run = (async () => {
-      let outcome: Result.Result<DeploymentCreateOutcomeResult, unknown>;
-      try {
-        outcome = await options.createDeployment(request);
-      } catch (error) {
-        outcome = Result.fail(error);
-      }
-      activeSubmit = undefined;
-      if (Result.isSuccess(outcome)) {
-        update(initialDeploymentSubmitState);
-        options.onCreated(outcome.success.id);
-        return;
-      }
-      update({
-        status: "failed",
-        failure: describeDeploymentFailure(outcome.failure),
-      });
-    })();
-    activeSubmit = run;
-    return run;
-  };
-
-  const reset = () => {
-    if (activeSubmit !== undefined) {
-      return;
-    }
-    if (state.status !== "idle") {
-      update(initialDeploymentSubmitState);
-    }
-  };
-
-  return {
-    submit,
-    reset,
-    getState: () => state,
-    isSubmitting: () => activeSubmit !== undefined,
-  };
 };

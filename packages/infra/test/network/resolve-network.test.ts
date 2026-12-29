@@ -977,7 +977,7 @@ describe("resolveNetwork", () => {
     });
   });
 
-  it("treats a missing gateway-subnet lookup failure as not cut off", async () => {
+  it("treats a gateway-subnet DescribeSubnets failure as not cut off", async () => {
     const client = createClient({
       subnets: [subnet()],
       routeTables: [routeTableFor(SUBNET_ID, [natRoute()])],
@@ -1004,5 +1004,31 @@ describe("resolveNetwork", () => {
       (command) => command instanceof DescribeSubnetsCommand,
     );
     expect(subnetCommands).toHaveLength(2);
+  });
+
+  it("treats missing NAT gateway or gateway-subnet rows as not cut off", async () => {
+    const scenarios: ReadonlyArray<Scenario> = [
+      { natGateways: [] },
+      {
+        natGateways: [natGateway({ SubnetId: NAT_SUBNET_ID })],
+      },
+    ];
+    for (const scenario of scenarios) {
+      const result = await resolve(
+        {
+          subnets: [subnet(withBpa("block-bidirectional"))],
+          routeTables: [routeTableFor(SUBNET_ID, [natRoute()])],
+          offerings: [offering()],
+          ...scenario,
+        },
+        { subnetId: SUBNET_ID, exposure: "tailscale" },
+      );
+      expect(result).toEqual({
+        vpcId: VPC_ID,
+        subnetId: SUBNET_ID,
+        availabilityZone: AZ,
+        egressKind: "nat",
+      });
+    }
   });
 });

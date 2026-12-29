@@ -108,6 +108,7 @@ type DeleteDecision =
       readonly outcome: "started";
       readonly identity: DeploymentIdentity;
       readonly target: DeploymentTarget;
+      readonly record: DeploymentRecord;
     };
 
 const conflictDecision = (
@@ -169,6 +170,11 @@ export class DeploymentService extends Context.Service<
 export interface DeploymentServiceOptions {
   readonly now?: () => string;
   readonly makeId?: () => string;
+  /**
+   * Test seam notified after every committed snapshot change. Production
+   * callers omit it; tests use it to await transitions without polling.
+   */
+  readonly onChange?: (snapshot: DeploymentSnapshot) => Effect.Effect<void>;
 }
 
 const isTerminal = (status: DeploymentStatus): boolean =>
@@ -338,17 +344,34 @@ export const makeDeploymentServiceLive = (
         nextOrder: 0,
       });
 
+      const notify = (record: DeploymentRecord): Effect.Effect<void> => {
+        const onChange = options.onChange;
+        return onChange === undefined
+          ? Effect.void
+          : onChange(snapshotOf(record));
+      };
+
       const updateRecord = (
         id: string,
         update: (record: DeploymentRecord) => DeploymentRecord,
       ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined) {
-            return state;
+        Effect.gen(function* () {
+          const updated = yield* Ref.modify(
+            stateRef,
+            (state): readonly [DeploymentRecord | undefined, RegistryState] => {
+              const record = state.records.get(id);
+              if (record === undefined) {
+                return [undefined, state];
+              }
+              const next = update(record);
+              return next === record
+                ? [undefined, state]
+                : [next, replaceRecord(state, next)];
+            },
+          );
+          if (updated !== undefined) {
+            yield* notify(updated);
           }
-          const next = update(record);
-          return next === record ? state : replaceRecord(state, next);
         });
 
       const updatePhase = (
@@ -383,18 +406,29 @@ export const makeDeploymentServiceLive = (
         id: string,
         update: (record: DeploymentRecord) => DeploymentRecord,
       ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined || isTerminal(record.status)) {
-            return state;
-          }
-          const nextRecord = update(record);
-          return pruneState(
-            releaseActive(replaceRecord(state, nextRecord), {
-              kind: "deployment",
-              id,
-            }),
+        Effect.gen(function* () {
+          const updated = yield* Ref.modify(
+            stateRef,
+            (state): readonly [DeploymentRecord | undefined, RegistryState] => {
+              const record = state.records.get(id);
+              if (record === undefined || isTerminal(record.status)) {
+                return [undefined, state];
+              }
+              const nextRecord = update(record);
+              return [
+                nextRecord,
+                pruneState(
+                  releaseActive(replaceRecord(state, nextRecord), {
+                    kind: "deployment",
+                    id,
+                  }),
+                ),
+              ];
+            },
           );
+          if (updated !== undefined) {
+            yield* notify(updated);
+          }
         });
 
       const finishSuccess = (
@@ -533,53 +567,70 @@ export const makeDeploymentServiceLive = (
               readonly error: DeploymentErrorPayload;
             },
       ): Effect.Effect<void> =>
-        Ref.update(stateRef, (state) => {
-          const record = state.records.get(id);
-          if (record === undefined || record.deletion.state !== "deleting") {
-            return state;
-          }
-          const finishedAt = now();
-          if (outcome.ok) {
-            const nextRecord = appendEventToRecord(
-              {
-                ...record,
-                deletion: {
-                  state: "deleted",
-                  startedAt: record.deletion.startedAt,
-                  finishedAt,
+        Effect.gen(function* () {
+          const updated = yield* Ref.modify(
+            stateRef,
+            (state): readonly [DeploymentRecord | undefined, RegistryState] => {
+              const record = state.records.get(id);
+              if (
+                record === undefined ||
+                record.deletion.state !== "deleting"
+              ) {
+                return [undefined, state];
+              }
+              const finishedAt = now();
+              if (outcome.ok) {
+                const nextRecord = appendEventToRecord(
+                  {
+                    ...record,
+                    deletion: {
+                      state: "deleted",
+                      startedAt: record.deletion.startedAt,
+                      finishedAt,
+                    },
+                  },
+                  "info",
+                  "Deletion completed",
+                  now(),
+                );
+                return [
+                  nextRecord,
+                  pruneState(
+                    releaseActive(replaceRecord(state, nextRecord), {
+                      kind: "deletion",
+                      id,
+                    }),
+                  ),
+                ];
+              }
+              const nextRecord = appendEventToRecord(
+                {
+                  ...record,
+                  deletion: {
+                    state: "failed",
+                    startedAt: record.deletion.startedAt,
+                    finishedAt,
+                    error: outcome.error,
+                  },
                 },
-              },
-              "info",
-              "Deletion completed",
-              now(),
-            );
-            return pruneState(
-              releaseActive(replaceRecord(state, nextRecord), {
-                kind: "deletion",
-                id,
-              }),
-            );
-          }
-          const nextRecord = appendEventToRecord(
-            {
-              ...record,
-              deletion: {
-                state: "failed",
-                startedAt: record.deletion.startedAt,
-                finishedAt,
-                error: outcome.error,
-              },
+                "error",
+                "Deletion failed: " + outcome.error.message,
+                now(),
+              );
+              return [
+                nextRecord,
+                pruneState(
+                  releaseActive(replaceRecord(state, nextRecord), {
+                    kind: "deletion",
+                    id,
+                  }),
+                ),
+              ];
             },
-            "error",
-            "Deletion failed: " + outcome.error.message,
-            now(),
           );
-          return pruneState(
-            releaseActive(replaceRecord(state, nextRecord), {
-              kind: "deletion",
-              id,
-            }),
-          );
+          if (updated !== undefined) {
+            yield* notify(updated);
+          }
         });
 
       const runDeletion = (
@@ -690,6 +741,7 @@ export const makeDeploymentServiceLive = (
           );
         }
 
+        yield* notify(record);
         yield* Effect.forkIn(
           runDeployment(deploymentIdentity, validated),
           scope,
@@ -783,6 +835,7 @@ export const makeDeploymentServiceLive = (
                 outcome: "started",
                 identity: record.identity,
                 target: record.target,
+                record: nextRecord,
               },
               {
                 ...replaceRecord(state, nextRecord),
@@ -802,12 +855,8 @@ export const makeDeploymentServiceLive = (
               }),
             );
           case "started": {
-            const state = yield* Ref.get(stateRef);
-            const record = state.records.get(id);
-            if (record === undefined) {
-              return yield* Effect.fail(notFound(id));
-            }
-            const snapshot = snapshotOf(record);
+            const snapshot = snapshotOf(decision.record);
+            yield* notify(decision.record);
             yield* Effect.forkIn(
               runDeletion(id, decision.identity, decision.target),
               scope,
@@ -819,44 +868,56 @@ export const makeDeploymentServiceLive = (
 
       const revealPassword = Effect.fn("DeploymentService.revealPassword")(
         function* (id: string) {
-          const outcome = yield* Ref.modify(
+          const result = yield* Ref.modify(
             stateRef,
             (
               state,
             ): readonly [
-              (
-                | ReturnType<typeof consumeRevealSlot>["outcome"]
-                | { readonly kind: "missing" }
-              ),
+              {
+                readonly outcome:
+                  | ReturnType<typeof consumeRevealSlot>["outcome"]
+                  | { readonly kind: "missing" };
+                readonly updated: DeploymentRecord | undefined;
+              },
               RegistryState,
             ] => {
               const record = state.records.get(id);
               if (record === undefined) {
-                return [{ kind: "missing" }, state];
+                return [
+                  { outcome: { kind: "missing" }, updated: undefined },
+                  state,
+                ];
               }
               const consumed = consumeRevealSlot(record.revealSlot);
               if (consumed.nextSlot === record.revealSlot) {
-                return [consumed.outcome, state];
+                return [
+                  { outcome: consumed.outcome, updated: undefined },
+                  state,
+                ];
               }
+              const nextRecord: DeploymentRecord = {
+                ...record,
+                revealSlot: consumed.nextSlot,
+              };
               return [
-                consumed.outcome,
-                replaceRecord(state, {
-                  ...record,
-                  revealSlot: consumed.nextSlot,
-                }),
+                { outcome: consumed.outcome, updated: nextRecord },
+                replaceRecord(state, nextRecord),
               ];
             },
           );
-          switch (outcome.kind) {
+          if (result.updated !== undefined) {
+            yield* notify(result.updated);
+          }
+          switch (result.outcome.kind) {
             case "missing":
               return yield* Effect.fail(notFound(id));
             case "revealed":
-              return { password: outcome.password };
+              return { password: result.outcome.password };
             case "unavailable":
               return yield* Effect.fail(
                 new RevealUnavailable({
-                  message: revealUnavailableMessage(outcome.reason),
-                  reason: outcome.reason,
+                  message: revealUnavailableMessage(result.outcome.reason),
+                  reason: result.outcome.reason,
                 }),
               );
           }

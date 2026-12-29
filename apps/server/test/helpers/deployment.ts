@@ -1,5 +1,5 @@
 import { assert } from "@effect/vitest";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, PubSub, Schema } from "effect";
 import {
   DeploymentRequest,
   type AwsIdentity,
@@ -16,6 +16,7 @@ import {
   type DeploymentServiceOptions,
   type DeploymentServiceService,
 } from "../../src/deployments/service.ts";
+import type { DeploymentNotFound } from "../../src/deployments/errors.ts";
 import {
   SsmSecrets,
   type SsmSecretsAdapter,
@@ -87,16 +88,52 @@ export const existingSecrets: SsmSecretsAdapter = {
     Effect.succeed({ status: "found", value: "OPENCODE_PASSWORD=existing" }),
 };
 
+export type WaitForSnapshot = (
+  id: string,
+  predicate: (snapshot: DeploymentSnapshot) => boolean,
+) => Effect.Effect<DeploymentSnapshot, DeploymentNotFound>;
+
+const makeWaitForSnapshot = (
+  service: DeploymentServiceService,
+  changes: PubSub.Subscription<string>,
+): WaitForSnapshot => {
+  return (id, predicate) =>
+    Effect.gen(function* () {
+      while (true) {
+        const current = yield* service.get(id);
+        if (predicate(current)) {
+          return current;
+        }
+        yield* PubSub.take(changes);
+      }
+    });
+};
+
 export const withService = <A, E>(
   adapter: TestCdkToolkitAdapter,
-  f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
+  f: (
+    service: DeploymentServiceService,
+    waitForSnapshot: WaitForSnapshot,
+  ) => Effect.Effect<A, E>,
   options: DeploymentServiceOptions = {},
   ssm: SsmSecretsAdapter = existingSecrets,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
+      const changes = yield* PubSub.unbounded<string>();
+      const subscription = yield* PubSub.subscribe(changes);
+      const existingOnChange = options.onChange;
       const context = yield* Layer.build(
-        makeDeploymentServiceLive(options).pipe(
+        makeDeploymentServiceLive({
+          ...options,
+          onChange: (snapshot) =>
+            Effect.gen(function* () {
+              if (existingOnChange !== undefined) {
+                yield* existingOnChange(snapshot);
+              }
+              yield* PubSub.publish(changes, snapshot.id);
+            }),
+        }).pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
@@ -105,25 +142,10 @@ export const withService = <A, E>(
           ),
         ),
       );
-      return yield* f(Context.get(context, DeploymentService));
+      const service = Context.get(context, DeploymentService);
+      return yield* f(service, makeWaitForSnapshot(service, subscription));
     }),
   );
-
-export const waitForSnapshot = (
-  service: DeploymentServiceService,
-  id: string,
-  predicate: (snapshot: DeploymentSnapshot) => boolean,
-) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const snapshot = yield* service.get(id);
-      if (predicate(snapshot)) {
-        return snapshot;
-      }
-      yield* Effect.sleep("10 millis");
-    }
-    return yield* Effect.die(new Error("timed out waiting for snapshot"));
-  });
 
 export const required = <T>(value: T | undefined, label: string): T => {
   if (value === undefined) {

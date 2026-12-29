@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Context, Deferred, Effect, Layer, Schema } from "effect";
+import { Context, Deferred, Effect, Layer, PubSub, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import {
   ConnectorConflict,
@@ -22,6 +22,7 @@ import {
 import {
   DeploymentService,
   makeDeploymentServiceLive,
+  type DeploymentServiceOptions,
   type DeploymentServiceService,
 } from "../src/deployments/service.ts";
 import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
@@ -41,11 +42,14 @@ const baseUrl = "http://127.0.0.1:48456";
 
 type Handler = (request: Request) => Promise<Response>;
 
+type Snapshot = Schema.Schema.Type<typeof DeploymentSnapshot>;
+
 const makeServiceLayer = (
   adapter: TestCdkToolkitAdapter,
   ssm: SsmSecretsAdapter = existingSecrets,
+  options: DeploymentServiceOptions = {},
 ) =>
-  makeDeploymentServiceLive().pipe(
+  makeDeploymentServiceLive(options).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
@@ -70,13 +74,23 @@ const withHttp = <A, E>(
   adapter: TestCdkToolkitAdapter,
   f: (
     handler: Handler,
-    service: DeploymentServiceService,
+    waitForSnapshot: (
+      id: string,
+      predicate: (snapshot: Snapshot) => boolean,
+    ) => Effect.Effect<Snapshot>,
+    waitForTerminal: (id: string) => Effect.Effect<Snapshot>,
   ) => Effect.Effect<A, E>,
   ssm: SsmSecretsAdapter = existingSecrets,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const context = yield* Layer.build(makeServiceLayer(adapter, ssm));
+      const changes = yield* PubSub.unbounded<string>();
+      const subscription = yield* PubSub.subscribe(changes);
+      const context = yield* Layer.build(
+        makeServiceLayer(adapter, ssm, {
+          onChange: (snapshot) => PubSub.publish(changes, snapshot.id),
+        }),
+      );
       const service = Context.get(context, DeploymentService);
       return yield* Effect.acquireUseRelease(
         Effect.sync(() =>
@@ -84,7 +98,19 @@ const withHttp = <A, E>(
             disableLogger: true,
           }),
         ),
-        ({ handler }) => f(handler, service),
+        ({ handler }) => {
+          const waitForSnapshot = (
+            id: string,
+            predicate: (snapshot: Snapshot) => boolean,
+          ) => waitForHttpSnapshot(handler, subscription, id, predicate);
+          const waitForTerminal = (id: string) =>
+            waitForSnapshot(
+              id,
+              (snapshot) =>
+                snapshot.status === "succeeded" || snapshot.status === "failed",
+            );
+          return f(handler, waitForSnapshot, waitForTerminal);
+        },
         ({ dispose }) => Effect.promise(dispose),
       );
     }),
@@ -141,38 +167,22 @@ const readSummaries = (
     return Schema.decodeUnknownSync(Schema.Array(DeploymentSummary))(body);
   });
 
-const waitForSnapshot = (
+const waitForHttpSnapshot = (
   handler: Handler,
+  changes: PubSub.Subscription<string>,
   id: string,
-  predicate: (
-    snapshot: Schema.Schema.Type<typeof DeploymentSnapshot>,
-  ) => boolean,
+  predicate: (snapshot: Snapshot) => boolean,
 ) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
+    while (true) {
       const response = yield* sendJson(handler, "/deployments/" + id);
       assert.strictEqual(response.status, 200);
       const snapshot = yield* readSnapshot(response);
       if (predicate(snapshot)) {
         return snapshot;
       }
-      yield* Effect.sleep("10 millis");
+      yield* PubSub.take(changes);
     }
-    return yield* Effect.die(new Error("timed out waiting for deployment"));
-  });
-
-const waitForTerminal = (handler: Handler, id: string) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const response = yield* sendJson(handler, "/deployments/" + id);
-      assert.strictEqual(response.status, 200);
-      const snapshot = yield* readSnapshot(response);
-      if (snapshot.status === "succeeded" || snapshot.status === "failed") {
-        return snapshot;
-      }
-      yield* Effect.sleep("10 millis");
-    }
-    return yield* Effect.die(new Error("timed out waiting for deployment"));
   });
 
 describe("deployment HTTP API", () => {
@@ -238,7 +248,7 @@ describe("deployment HTTP API", () => {
                 return outputs;
               }),
           },
-          (handler) =>
+          (handler, waitForSnapshot, waitForTerminal) =>
             Effect.gen(function* () {
               const createdResponse = yield* sendJson(handler, "/deployments", {
                 method: "POST",
@@ -279,7 +289,7 @@ describe("deployment HTTP API", () => {
               assert.include(["queued", "running"], runningBody.status);
 
               yield* Deferred.succeed(gate, undefined);
-              const final = yield* waitForTerminal(handler, created.id);
+              const final = yield* waitForTerminal(created.id);
               assert.strictEqual(final.status, "succeeded");
               assert.strictEqual(final.phase, "finalizing");
               assert.deepStrictEqual(final.outputs, outputs);
@@ -318,7 +328,7 @@ describe("deployment HTTP API", () => {
               return outputs;
             }),
         },
-        (handler) =>
+        (handler, waitForSnapshot, waitForTerminal) =>
           Effect.gen(function* () {
             const bodies: ReadonlyArray<unknown> = [
               { secretAccessKey: "secret" },
@@ -353,7 +363,7 @@ describe("deployment HTTP API", () => {
             const validBody = yield* readJson(valid);
             const created =
               Schema.decodeUnknownSync(DeploymentCreated)(validBody);
-            const final = yield* waitForTerminal(handler, created.id);
+            const final = yield* waitForTerminal(created.id);
             assert.strictEqual(final.status, "succeeded");
           }),
       ),
@@ -374,7 +384,7 @@ describe("deployment HTTP API", () => {
             );
           }),
       },
-      (handler) =>
+      (handler, waitForSnapshot, waitForTerminal) =>
         Effect.gen(function* () {
           const response = yield* sendJson(handler, "/deployments", {
             method: "POST",
@@ -383,7 +393,7 @@ describe("deployment HTTP API", () => {
           assert.strictEqual(response.status, 202);
           const body = yield* readJson(response);
           const created = Schema.decodeUnknownSync(DeploymentCreated)(body);
-          const final = yield* waitForTerminal(handler, created.id);
+          const final = yield* waitForTerminal(created.id);
           assert.strictEqual(final.status, "failed");
           assert.strictEqual(final.phase, "deploying");
           assert.deepStrictEqual(final.error, {
@@ -409,7 +419,7 @@ describe("deployment HTTP API", () => {
                 return outputs;
               }),
           },
-          (handler) =>
+          (handler, waitForSnapshot, waitForTerminal) =>
             Effect.gen(function* () {
               const response = yield* sendJson(handler, "/deployments", {
                 method: "POST",
@@ -422,7 +432,7 @@ describe("deployment HTTP API", () => {
               assert.strictEqual(response.status, 202);
               const body = yield* readJson(response);
               const created = Schema.decodeUnknownSync(DeploymentCreated)(body);
-              const final = yield* waitForTerminal(handler, created.id);
+              const final = yield* waitForTerminal(created.id);
               assert.strictEqual(final.status, "succeeded");
             }),
         );
@@ -473,7 +483,7 @@ describe("deployment HTTP API", () => {
                 return outputs;
               }),
           },
-          (handler) =>
+          (handler, waitForSnapshot, waitForTerminal) =>
             Effect.gen(function* () {
               const createdResponse = yield* sendJson(handler, "/deployments", {
                 method: "POST",
@@ -484,13 +494,10 @@ describe("deployment HTTP API", () => {
                 yield* readJson(createdResponse),
               );
 
-              const running = yield* waitForSnapshot(
-                handler,
-                created.id,
-                (snapshot) =>
-                  snapshot.events.some(
-                    (event) => event.message === "first event",
-                  ),
+              const running = yield* waitForSnapshot(created.id, (snapshot) =>
+                snapshot.events.some(
+                  (event) => event.message === "first event",
+                ),
               );
               const firstEvent = running.events.find(
                 (event) => event.message === "first event",
@@ -518,10 +525,8 @@ describe("deployment HTTP API", () => {
               assert.strictEqual(cursorSnapshot.truncated, running.truncated);
 
               yield* Deferred.succeed(gate, undefined);
-              const final = yield* waitForTerminal(handler, created.id);
+              const final = yield* waitForTerminal(created.id);
               assert.strictEqual(final.status, "succeeded");
-
-              yield* Effect.sleep("20 millis");
               const afterCursor = yield* sendJson(
                 handler,
                 "/deployments/" +
@@ -605,7 +610,7 @@ describe("deployment HTTP API", () => {
               return outputs;
             }),
         },
-        (handler) =>
+        (handler, waitForSnapshot, waitForTerminal) =>
           Effect.gen(function* () {
             const ids: Array<string> = [];
             for (let index = 0; index < 2; index += 1) {
@@ -618,7 +623,7 @@ describe("deployment HTTP API", () => {
                 yield* readJson(response),
               );
               ids.push(created.id);
-              yield* waitForTerminal(handler, created.id);
+              yield* waitForTerminal(created.id);
             }
 
             const response = yield* sendJson(handler, "/deployments");
@@ -663,7 +668,7 @@ describe("deployment HTTP API", () => {
               return outputs;
             }),
         },
-        (handler) =>
+        (handler, waitForSnapshot, waitForTerminal) =>
           Effect.gen(function* () {
             const unauth = yield* sendJson(
               handler,
@@ -680,7 +685,7 @@ describe("deployment HTTP API", () => {
             const created = Schema.decodeUnknownSync(DeploymentCreated)(
               yield* readJson(createdResponse),
             );
-            const final = yield* waitForTerminal(handler, created.id);
+            const final = yield* waitForTerminal(created.id);
             assert.strictEqual(final.status, "succeeded");
             assert.deepStrictEqual(final.passwordReveal, { available: true });
             assert.notInclude(JSON.stringify(final), secret);
@@ -747,7 +752,7 @@ describe("deployment HTTP API", () => {
             return outputs;
           }),
       },
-      (handler) =>
+      (handler, waitForSnapshot, waitForTerminal) =>
         Effect.gen(function* () {
           const createdResponse = yield* sendJson(handler, "/deployments", {
             method: "POST",
@@ -756,7 +761,7 @@ describe("deployment HTTP API", () => {
           const created = Schema.decodeUnknownSync(DeploymentCreated)(
             yield* readJson(createdResponse),
           );
-          const final = yield* waitForTerminal(handler, created.id);
+          const final = yield* waitForTerminal(created.id);
           assert.deepStrictEqual(final.passwordReveal, {
             available: false,
             reason: "existing_parameter",
@@ -788,7 +793,7 @@ describe("deployment HTTP API", () => {
             return outputs;
           }),
       },
-      (handler) =>
+      (handler, waitForSnapshot, waitForTerminal) =>
         Effect.gen(function* () {
           const response = yield* sendJson(handler, "/deployments", {
             method: "POST",
@@ -798,7 +803,7 @@ describe("deployment HTTP API", () => {
           const created = Schema.decodeUnknownSync(DeploymentCreated)(
             yield* readJson(response),
           );
-          const final = yield* waitForTerminal(handler, created.id);
+          const final = yield* waitForTerminal(created.id);
           const serialized = JSON.stringify(final.events);
           assert.notInclude(serialized, "http-secret-token");
           assert.include(serialized, "REDACTED");
@@ -828,7 +833,7 @@ describe("deployment HTTP API", () => {
               }),
             delete: () => Deferred.await(deleteGate),
           },
-          (handler) =>
+          (handler, waitForSnapshot, waitForTerminal) =>
             Effect.gen(function* () {
               const createdResponse = yield* sendJson(handler, "/deployments", {
                 method: "POST",
@@ -838,7 +843,7 @@ describe("deployment HTTP API", () => {
               const created = Schema.decodeUnknownSync(DeploymentCreated)(
                 yield* readJson(createdResponse),
               );
-              const final = yield* waitForTerminal(handler, created.id);
+              const final = yield* waitForTerminal(created.id);
               assert.strictEqual(final.status, "succeeded");
               assert.strictEqual(final.deletion.state, "none");
 
@@ -872,7 +877,6 @@ describe("deployment HTTP API", () => {
 
               yield* Deferred.succeed(deleteGate, undefined);
               const deleted = yield* waitForSnapshot(
-                handler,
                 created.id,
                 (snapshot) => snapshot.deletion.state === "deleted",
               );
@@ -906,7 +910,7 @@ describe("deployment HTTP API", () => {
                 return outputs;
               }),
           },
-          (handler) =>
+          (handler, waitForSnapshot, waitForTerminal) =>
             Effect.gen(function* () {
               const createdResponse = yield* sendJson(handler, "/deployments", {
                 method: "POST",
@@ -916,7 +920,6 @@ describe("deployment HTTP API", () => {
                 yield* readJson(createdResponse),
               );
               yield* waitForSnapshot(
-                handler,
                 created.id,
                 (snapshot) => snapshot.status === "running",
               );
@@ -943,7 +946,7 @@ describe("deployment HTTP API", () => {
               assert.strictEqual(missing.kind, "deployment");
 
               yield* Deferred.succeed(deployGate, undefined);
-              yield* waitForTerminal(handler, created.id);
+              yield* waitForTerminal(created.id);
             }),
         );
       }),

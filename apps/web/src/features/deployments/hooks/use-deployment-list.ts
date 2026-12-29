@@ -7,10 +7,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listDeploymentsAtom } from "#/lib/connector.ts";
 import {
   DeploymentListPollIntervalMs,
+  browserDeploymentListTimers,
   deploymentListStateFromResult,
   hasDeletingDeployment,
   mergeDeletionOverrides,
   pruneDeletionOverrides,
+  type DeploymentListTimers,
 } from "../deployment-list.ts";
 
 export type DeploymentListAtom = typeof listDeploymentsAtom;
@@ -19,6 +21,7 @@ export type DeletionSnapshotInput = Pick<DeploymentSnapshot, "id" | "deletion">;
 
 export interface UseDeploymentListOptions {
   readonly pollIntervalMs?: number;
+  readonly timers?: DeploymentListTimers;
 }
 
 export function useDeploymentList(
@@ -70,18 +73,16 @@ export function useDeploymentList(
   const deleting =
     deployments !== undefined && hasDeletingDeployment(deployments);
   const pollIntervalMs = options.pollIntervalMs ?? DeploymentListPollIntervalMs;
+  const timers = options.timers ?? browserDeploymentListTimers;
 
   useEffect(() => {
     if (!deleting) {
       return;
     }
-    const handle = setInterval(() => {
+    return timers.setInterval(() => {
       refresh();
     }, pollIntervalMs);
-    return () => {
-      clearInterval(handle);
-    };
-  }, [deleting, pollIntervalMs, refresh]);
+  }, [deleting, pollIntervalMs, refresh, timers]);
 
   return {
     state,

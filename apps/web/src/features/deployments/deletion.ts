@@ -6,6 +6,8 @@ import type {
   DeploymentDeletion,
   DeploymentDeletionState,
   DeploymentSnapshot,
+  DeploymentStatus,
+  DeploymentSummary,
 } from "@opencode-bazook/contracts";
 import { describeDeploymentError } from "./deployment-submit.ts";
 
@@ -51,9 +53,19 @@ export const deletionStateMessage = (deletion: DeploymentDeletion): string => {
   }
 };
 
+const canDeleteDeploymentState = (
+  status: DeploymentStatus,
+  deletion: DeploymentDeletion,
+): boolean =>
+  (status === "succeeded" || status === "failed") &&
+  (deletion.state === "none" || deletion.state === "failed");
+
 export const canDeleteDeployment = (snapshot: DeploymentSnapshot): boolean =>
-  (snapshot.status === "succeeded" || snapshot.status === "failed") &&
-  (snapshot.deletion.state === "none" || snapshot.deletion.state === "failed");
+  canDeleteDeploymentState(snapshot.status, snapshot.deletion);
+
+export const canDeleteDeploymentSummary = (
+  summary: DeploymentSummary,
+): boolean => canDeleteDeploymentState(summary.status, summary.deletion);
 
 export const describeDeletionError = (error: unknown): string => {
   if (error instanceof ConnectorConflict) {

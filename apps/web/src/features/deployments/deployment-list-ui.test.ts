@@ -113,5 +113,63 @@ describe("deployment list view", () => {
     expect(html).toContain(`href="/deployments/${newer.id}"`);
     expect(html).toContain(`href="/deployments/${older.id}"`);
     expect(html.indexOf(newer.id)).toBeLessThan(html.indexOf(older.id));
+    expect(html).toContain(
+      'aria-label="Actions for deployment ' + newer.id + '"',
+    );
+    expect(html).toContain(
+      'aria-label="Actions for deployment ' + older.id + '"',
+    );
+  });
+
+  it("renders a live Deleting state and spinner while deletion is in progress", () => {
+    const deleting = summary(
+      "33333333-3333-3333-3333-333333333333",
+      "2026-03-01T00:00:00.000Z",
+      {
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "deleting",
+          startedAt: "2026-03-01T00:01:00.000Z",
+          finishedAt: null,
+        },
+      },
+    );
+
+    const html = renderList({
+      deployments: [deleting],
+      loading: false,
+      requestError: undefined,
+    });
+
+    expect(html).toContain("Deleting");
+    expect(html).toContain('aria-label="Deleting deployment"');
+    expect(html).toContain(deleting.id);
+  });
+
+  it("renders the deletion failure message on the row so deletion can be retried", () => {
+    const failedDeletion = summary(
+      "44444444-4444-4444-4444-444444444444",
+      "2026-04-01T00:00:00.000Z",
+      {
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "failed",
+          startedAt: "2026-04-01T00:01:00.000Z",
+          finishedAt: "2026-04-01T00:02:00.000Z",
+          error: { message: "Stack deletion failed: denied", kind: "delete" },
+        },
+      },
+    );
+
+    const html = renderList({
+      deployments: [failedDeletion],
+      loading: false,
+      requestError: undefined,
+    });
+
+    expect(html).toContain("Deletion failed");
+    expect(html).toContain("Stack deletion failed: denied");
   });
 });

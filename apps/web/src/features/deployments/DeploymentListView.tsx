@@ -1,6 +1,14 @@
 import type { DeploymentSummary } from "@opencode-bazook/contracts";
-import { ChevronRight, Plus, RefreshCw, Rocket } from "lucide-react";
+import {
+  ChevronRight,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Trash2,
+} from "lucide-react";
 import type { MouseEvent } from "react";
+import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
@@ -9,9 +17,17 @@ import {
   CardDescription,
   CardTitle,
 } from "#/components/ui/card.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu.tsx";
+import { Spinner } from "#/components/ui/spinner.tsx";
 import { DeploymentPageHeader } from "./components/DeploymentPageHeader.tsx";
 import { LoadingState } from "./components/LoadingState.tsx";
 import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
+import { canDeleteDeploymentSummary } from "./deletion.ts";
 import {
   sortDeploymentSummaries,
   type DeploymentListState,
@@ -27,6 +43,7 @@ export interface DeploymentListViewProps {
   readonly onRetry: () => void;
   readonly onCreate: () => void;
   readonly onOpenDeployment: (id: string) => void;
+  readonly onDelete?: (id: string) => void;
 }
 
 const statusVariant: Record<
@@ -64,6 +81,7 @@ export function DeploymentListView({
   onRetry,
   onCreate,
   onOpenDeployment,
+  onDelete,
 }: DeploymentListViewProps) {
   const deployments =
     state.deployments === undefined
@@ -118,69 +136,131 @@ export function DeploymentListView({
 
       {populated ? (
         <ul className="flex flex-col gap-3">
-          {deployments.map((deployment) => (
-            <li key={deployment.id}>
-              <a
-                href={deploymentDetailsPath(deployment.id)}
-                aria-label={`View deployment ${deployment.id}`}
-                onClick={(event) => {
-                  if (!shouldHandleNavigation(event)) {
-                    return;
-                  }
-                  event.preventDefault();
-                  onOpenDeployment(deployment.id);
-                }}
-                className="block rounded-xl bg-card p-4 text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10 transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant={statusVariant[deployment.status]}>
-                        {deploymentStatusLabel(deployment.status)}
-                      </Badge>
-                      <span className="font-medium">
-                        {deploymentPhaseLabel(deployment.phase)}
-                      </span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        ({deployment.phase})
-                      </span>
-                    </div>
-                    <div className="space-y-1">
-                      <p>
-                        <span className="text-muted-foreground">Stack </span>
-                        <span className="font-mono break-all">
-                          {deployment.stackId}
-                        </span>
-                      </p>
-                      <p>
-                        <span className="text-muted-foreground">
-                          Deployment{" "}
-                        </span>
-                        <span className="font-mono break-all">
-                          {deployment.id}
-                        </span>
-                      </p>
-                    </div>
+          {deployments.map((deployment) => {
+            const deletable = canDeleteDeploymentSummary(deployment);
+            const deletion = deployment.deletion;
+            return (
+              <li key={deployment.id}>
+                <div className="rounded-xl bg-card p-4 text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring/50">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <a
+                      href={deploymentDetailsPath(deployment.id)}
+                      aria-label={`View deployment ${deployment.id}`}
+                      onClick={(event) => {
+                        if (!shouldHandleNavigation(event)) {
+                          return;
+                        }
+                        event.preventDefault();
+                        onOpenDeployment(deployment.id);
+                      }}
+                      className="block min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={statusVariant[deployment.status]}>
+                              {deploymentStatusLabel(deployment.status)}
+                            </Badge>
+                            <span className="font-medium">
+                              {deploymentPhaseLabel(deployment.phase)}
+                            </span>
+                            <span className="font-mono text-xs text-muted-foreground">
+                              ({deployment.phase})
+                            </span>
+                            {deletion.state === "deleting" && (
+                              <Badge variant="secondary" className="gap-1">
+                                <Spinner
+                                  className="size-3"
+                                  aria-label="Deleting deployment"
+                                />
+                                Deleting
+                              </Badge>
+                            )}
+                            {deletion.state === "failed" && (
+                              <Badge variant="destructive">
+                                Deletion failed
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="space-y-1">
+                            <p>
+                              <span className="text-muted-foreground">
+                                Stack{" "}
+                              </span>
+                              <span className="font-mono break-all">
+                                {deployment.stackId}
+                              </span>
+                            </p>
+                            <p>
+                              <span className="text-muted-foreground">
+                                Deployment{" "}
+                              </span>
+                              <span className="font-mono break-all">
+                                {deployment.id}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-start gap-2 sm:items-end">
+                          <p className="text-xs text-muted-foreground">
+                            Created{" "}
+                            <time
+                              dateTime={deployment.createdAt}
+                              className="font-mono"
+                            >
+                              {deployment.createdAt}
+                            </time>
+                          </p>
+                          <span className="inline-flex items-center gap-1 text-xs font-medium">
+                            View details
+                            <ChevronRight
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </div>
+                      </div>
+                    </a>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Actions for deployment ${deployment.id}`}
+                          >
+                            <MoreHorizontal aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          variant="destructive"
+                          disabled={!deletable}
+                          onClick={() => {
+                            onDelete?.(deployment.id);
+                          }}
+                        >
+                          <Trash2 aria-hidden="true" />
+                          Delete
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
-                  <div className="flex flex-col items-start gap-2 sm:items-end">
-                    <p className="text-xs text-muted-foreground">
-                      Created{" "}
-                      <time
-                        dateTime={deployment.createdAt}
-                        className="font-mono"
-                      >
-                        {deployment.createdAt}
-                      </time>
-                    </p>
-                    <span className="inline-flex items-center gap-1 text-xs font-medium">
-                      View details
-                      <ChevronRight className="size-3.5" aria-hidden="true" />
-                    </span>
-                  </div>
+                  {deletion.state === "failed" && (
+                    <Alert variant="destructive" className="mt-3">
+                      <AlertTitle>Deletion failed</AlertTitle>
+                      <AlertDescription>
+                        {deletion.error?.message ??
+                          "CloudFormation stack deletion failed. Retry deletion."}
+                      </AlertDescription>
+                    </Alert>
+                  )}
                 </div>
-              </a>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>

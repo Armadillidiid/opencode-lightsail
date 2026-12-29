@@ -1,18 +1,8 @@
 import { createHash } from "node:crypto";
-import { App } from "aws-cdk-lib";
 import { KeyPair } from "aws-cdk-lib/aws-ec2";
 import { Template } from "aws-cdk-lib/assertions";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
-import { loadConfig } from "../../lib/config/load-config.ts";
 import { publicPortsFor } from "../../lib/stack/constants.ts";
-import { resolveStackNetwork } from "../../lib/stack/network.ts";
-import type {
-  Ec2ClientLike,
-  Ec2Command,
-  Ec2Response,
-} from "../../lib/stack/network.ts";
-import { OpenCodeBazookStack } from "../../lib/stack/stack.ts";
 import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
 import {
@@ -21,165 +11,26 @@ import {
   USER_DATA_ENCODED_BUDGET_BYTES,
   userDataSizes,
 } from "../helpers.ts";
-
-type JsonObject = Record<string, unknown>;
-
-const TEST_ACCOUNT = "123456789012";
-const TEST_REGION = "eu-west-2";
-const AMI_ID = "ami-0123456789abcdef0";
-const AMI_CONTEXT_KEY = `ssm:account=${TEST_ACCOUNT}:parameterName=${AMI_SSM_PARAMETER}:region=${TEST_REGION}`;
-const TEST_NETWORK: ResolvedNetwork = {
-  vpcId: "vpc-0123456789abcdef0",
-  subnetId: "subnet-0123456789abcdef0",
-  availabilityZone: "eu-west-2a",
-  egressKind: "igw",
-};
-const TEST_NAT_NETWORK: ResolvedNetwork = {
-  vpcId: "vpc-0aaaaaaaaaaaaaaaa",
-  subnetId: "subnet-0aaaaaaaaaaaaaaaa",
-  availabilityZone: "eu-west-2b",
-  egressKind: "nat",
-};
-
-const isJsonObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const asObject = (value: unknown, label: string): JsonObject => {
-  if (!isJsonObject(value))
-    throw new Error(`Expected ${label} to be an object`);
-  return value;
-};
-
-const asArray = (value: unknown, label: string): unknown[] => {
-  if (!Array.isArray(value))
-    throw new Error(`Expected ${label} to be an array`);
-  return value;
-};
-
-const findResources = (
-  template: Template,
-  type: string,
-): Array<{ logicalId: string; resource: JsonObject }> =>
-  Object.entries(
-    asObject(template.findResources(type), `resources ${type}`),
-  ).map(([logicalId, value]) => ({
-    logicalId,
-    resource: asObject(value, `${type} ${logicalId}`),
-  }));
-
-const firstResource = (
-  template: Template,
-  type: string,
-): { logicalId: string; resource: JsonObject } => {
-  const entry = findResources(template, type).at(0);
-  if (!entry) throw new Error(`Expected a ${type} resource`);
-  return entry;
-};
-
-const propertiesOf = (entry: {
-  logicalId: string;
-  resource: JsonObject;
-}): JsonObject =>
-  asObject(entry.resource.Properties, `${entry.logicalId} Properties`);
-
-const outputs = (template: Template): JsonObject =>
-  asObject(template.findOutputs("*"), "outputs");
-
-const createAppStack = (
-  context: Record<string, unknown> = {},
-  network: ResolvedNetwork = TEST_NETWORK,
-  id = "Test",
-) => {
-  const app = new App({
-    context: { ...context, [AMI_CONTEXT_KEY]: AMI_ID },
-  });
-  const config = loadConfig((key) => app.node.tryGetContext(key), {
-    CDK_DEFAULT_ACCOUNT: TEST_ACCOUNT,
-    CDK_DEFAULT_REGION: TEST_REGION,
-  });
-  const stack = new OpenCodeBazookStack(app, id, {
-    config,
-    network,
-    env: { account: TEST_ACCOUNT, region: TEST_REGION },
-  });
-  return { app, config, stack };
-};
-
-const templateFor = (
-  context: Record<string, unknown> = {},
-  id = "Test",
-): Template =>
-  Template.fromStack(createAppStack(context, TEST_NETWORK, id).stack);
-
-const stubFor = (template: Template): string => {
-  const instance = firstResource(template, "AWS::EC2::Instance");
-  const userData = asObject(
-    propertiesOf(instance).UserData,
-    "instance UserData",
-  );
-  const content = userData["Fn::Base64"];
-  if (typeof content !== "string") {
-    throw new Error("Expected Fn::Base64 string for instance UserData");
-  }
-  return content;
-};
-
-const findTag = (tags: unknown, key: string): string | undefined => {
-  for (const tag of asArray(tags, "tags")) {
-    const object = asObject(tag, "tag");
-    if (object.Key === key && typeof object.Value === "string") {
-      return object.Value;
-    }
-  }
-  return undefined;
-};
-
-const instanceRoleAndPolicy = (template: Template) => {
-  const roles = findResources(template, "AWS::IAM::Role");
-  const instanceRole = roles.find(({ resource }) => {
-    const properties = propertiesOf({ logicalId: "", resource });
-    const assume = asObject(
-      properties.AssumeRolePolicyDocument,
-      "assume policy",
-    );
-    const statements = asArray(assume.Statement, "assume statements");
-    return statements.some((statement) => {
-      const object = asObject(statement, "assume statement");
-      const principal = asObject(object.Principal, "principal");
-      return principal.Service === "ec2.amazonaws.com";
-    });
-  });
-  if (!instanceRole) throw new Error("Expected an EC2 instance role");
-  const policies = findResources(template, "AWS::IAM::Policy");
-  const policy = policies.find(({ resource }) => {
-    const properties = propertiesOf({ logicalId: "", resource });
-    return asArray(properties.Roles, "policy roles").some(
-      (role) => isJsonObject(role) && role.Ref === instanceRole.logicalId,
-    );
-  });
-  if (!policy) throw new Error("Expected an inline instance role policy");
-  const policyDocument = asObject(
-    propertiesOf(policy).PolicyDocument,
-    "instance policy document",
-  );
-  return {
-    role: instanceRole,
-    roleProperties: propertiesOf(instanceRole),
-    policy,
-    statements: asArray(
-      policyDocument.Statement,
-      "instance policy statements",
-    ).map((statement, index) =>
-      asObject(statement, `instance policy statement ${index}`),
-    ),
-  };
-};
-
-const statementBySid = (statements: JsonObject[], sid: string): JsonObject => {
-  const match = statements.find((statement) => statement.Sid === sid);
-  if (!match) throw new Error(`Expected policy statement ${sid}`);
-  return match;
-};
+import {
+  TEST_ACCOUNT,
+  TEST_REGION,
+  AMI_ID,
+  TEST_NETWORK,
+  TEST_NAT_NETWORK,
+  isJsonObject,
+  asObject,
+  asArray,
+  findResources,
+  firstResource,
+  propertiesOf,
+  outputs,
+  createAppStack,
+  templateFor,
+  stubFor,
+  findTag,
+  instanceRoleAndPolicy,
+  statementBySid,
+} from "./stack-fixtures.ts";
 
 describe("OpenCodeBazookStack", () => {
   let template: Template;
@@ -1030,149 +881,5 @@ describe("OpenCodeBazookStack Tailscale NAT placement", () => {
     ]);
     expect(JSON.stringify(properties)).not.toContain("::/0");
     expect(JSON.stringify(properties)).not.toContain("Ipv6");
-  });
-});
-
-describe("resolveStackNetwork wiring", () => {
-  it("delegates region, subnetId, instanceType, and exposure to the network resolver", async () => {
-    const calls: string[] = [];
-    const client: Ec2ClientLike = {
-      async send(command: Ec2Command): Promise<Ec2Response> {
-        calls.push(command.constructor.name);
-        switch (command.constructor.name) {
-          case "DescribeSubnetsCommand":
-            return {
-              Subnets: [
-                {
-                  SubnetId: "subnet-0123456789abcdef0",
-                  VpcId: "vpc-0123456789abcdef0",
-                  AvailabilityZone: "eu-west-2a",
-                  State: "available",
-                },
-              ],
-            };
-          case "DescribeRouteTablesCommand":
-            return {
-              RouteTables: [
-                {
-                  VpcId: "vpc-0123456789abcdef0",
-                  Routes: [
-                    {
-                      DestinationCidrBlock: "0.0.0.0/0",
-                      GatewayId: "igw-0123456789abcdef0",
-                      State: "active",
-                    },
-                  ],
-                  Associations: [
-                    {
-                      SubnetId: "subnet-0123456789abcdef0",
-                      Main: false,
-                    },
-                  ],
-                },
-              ],
-            };
-          case "DescribeInstanceTypeOfferingsCommand":
-            return {
-              InstanceTypeOfferings: [
-                { InstanceType: "t3.medium", Location: "eu-west-2a" },
-              ],
-            };
-          default:
-            throw new Error(
-              `Unexpected EC2 command: ${command.constructor.name}`,
-            );
-        }
-      },
-    };
-    const network = await resolveStackNetwork(
-      {
-        region: TEST_REGION,
-        subnetId: "subnet-0123456789abcdef0",
-        instanceType: "t3.medium",
-        exposure: "caddy",
-      },
-      { client },
-    );
-    expect(network).toEqual(TEST_NETWORK);
-    expect(calls).toContain("DescribeInstanceTypeOfferingsCommand");
-    expect(calls).not.toContain("DescribeNatGatewaysCommand");
-    expect(calls).not.toContain("DescribeVpcBlockPublicAccessOptionsCommand");
-    expect(calls).not.toContain(
-      "DescribeVpcBlockPublicAccessExclusionsCommand",
-    );
-  });
-
-  it("forwards exposure and returns NAT egress for Tailscale", async () => {
-    const calls: string[] = [];
-    const client: Ec2ClientLike = {
-      async send(command: Ec2Command): Promise<Ec2Response> {
-        calls.push(command.constructor.name);
-        switch (command.constructor.name) {
-          case "DescribeSubnetsCommand":
-            return {
-              Subnets: [
-                {
-                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
-                  AvailabilityZone: "eu-west-2b",
-                  State: "available",
-                },
-              ],
-            };
-          case "DescribeRouteTablesCommand":
-            return {
-              RouteTables: [
-                {
-                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
-                  Routes: [
-                    {
-                      DestinationCidrBlock: "0.0.0.0/0",
-                      NatGatewayId: "nat-0123456789abcdef0",
-                      State: "active",
-                    },
-                  ],
-                  Associations: [
-                    {
-                      SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                      Main: false,
-                    },
-                  ],
-                },
-              ],
-            };
-          case "DescribeNatGatewaysCommand":
-            return {
-              NatGateways: [
-                {
-                  NatGatewayId: "nat-0123456789abcdef0",
-                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                },
-              ],
-            };
-          case "DescribeInstanceTypeOfferingsCommand":
-            return {
-              InstanceTypeOfferings: [
-                { InstanceType: "t3.medium", Location: "eu-west-2b" },
-              ],
-            };
-          default:
-            throw new Error(
-              `Unexpected EC2 command: ${command.constructor.name}`,
-            );
-        }
-      },
-    };
-    const network = await resolveStackNetwork(
-      {
-        region: TEST_REGION,
-        subnetId: "subnet-0aaaaaaaaaaaaaaaa",
-        instanceType: "t3.medium",
-        exposure: "tailscale",
-      },
-      { client },
-    );
-    expect(network).toEqual(TEST_NAT_NETWORK);
-    expect(calls).toContain("DescribeNatGatewaysCommand");
   });
 });

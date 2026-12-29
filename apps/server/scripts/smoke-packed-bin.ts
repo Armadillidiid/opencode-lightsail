@@ -180,7 +180,19 @@ const verifyHandoff = async (
     assert.ok(token !== null && token.length > 0);
     assert.equal(fragment.get("port"), String(port));
     assert.equal(lines[1], "Manual token: " + token);
-    assert.ok(stderr.includes("WARNING"));
+    assert.ok(
+      stderr.includes(
+        "This allows " +
+          hostedWebOrigin +
+          " to access your AWS CLI and any authenticated contexts.",
+      ),
+      "non-interactive stderr must show the plain consent warning",
+    );
+    assert.ok(!stderr.includes("WARNING"));
+    assert.ok(!stderr.includes("Click to connect"));
+    assert.ok(!stderr.includes("Listening on:"));
+    assert.ok(!stderr.includes("Waiting for connection..."));
+    assert.ok(!stderr.includes("\u001b["));
     assert.ok(!stderr.includes(token), "token must not leak to stderr");
 
     // The listener is bound before the handoff is printed.

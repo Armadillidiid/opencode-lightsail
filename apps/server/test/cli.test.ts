@@ -195,14 +195,14 @@ describe("CLI argument parsing", () => {
 });
 
 describe("Consent prompt", () => {
-  it("warns about access with this process's credentials", () => {
+  it("warns about access with one plain sentence", () => {
     const warning = consentWarning("https://app.example.com");
-    assert.include(warning, "WARNING");
-    assert.include(warning, "hosted frontend");
-    assert.include(warning, "https://app.example.com");
-    assert.include(warning, "credentials");
-    assert.include(warning, "permissions");
-    assert.include(warning, "--yes");
+    assert.strictEqual(
+      warning,
+      "This allows https://app.example.com to access your AWS CLI and any authenticated contexts.",
+    );
+    assert.notInclude(warning, "WARNING");
+    assert.notInclude(warning, "--yes");
   });
 
   it("accepts only explicit yes answers", () => {
@@ -310,8 +310,10 @@ describe("runCli", () => {
     assert.strictEqual(confirmCalls, 1);
     assert.strictEqual(harness.started.length, 1);
     assert.strictEqual(harness.tokenCalls(), 1);
-    assert.include(harness.stderr.text(), "WARNING");
-    assert.include(harness.stderr.text(), "credentials");
+    assert.strictEqual(
+      harness.stderr.text(),
+      consentWarning("https://app.example.com") + "\n",
+    );
     const lines = harness.stdout.text().trim().split("\n");
     assert.strictEqual(lines.length, 2);
     assert.strictEqual(lines[1], "Manual token: " + testToken);
@@ -358,6 +360,100 @@ describe("runCli", () => {
 
     assert.strictEqual(await running, 0);
     assert.include(harness.stdout.text(), "#token=" + testToken);
+  });
+
+  it("renders the interactive handoff on stderr only after server readiness", async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release = () => {};
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const harness = makeDeps(
+      {
+        interactive: true,
+        startServer: () =>
+          Effect.promise(async () => {
+            markStarted();
+            await ready;
+          }),
+      },
+      { ttyStderr: true },
+    );
+
+    const running = runCli(["--yes"], harness.deps);
+    await started;
+    const before = harness.stderr.text();
+    assert.include(before, "Starting the Local connector");
+    assert.notInclude(before, "Click to connect");
+    assert.notInclude(before, "Listening on:");
+    assert.notInclude(before, "Waiting for connection...");
+    assert.notInclude(before, testToken);
+    assert.strictEqual(harness.stdout.text(), "");
+    release();
+
+    assert.strictEqual(await running, 0);
+    const after = harness.stderr.text();
+    assert.include(after, "Click to connect");
+    assert.include(after, "Or paste token manually: " + testToken);
+    assert.include(after, "Listening on:");
+    assert.include(after, "http://127.0.0.1:51000/");
+    assert.include(after, "Waiting for connection...");
+    assert.strictEqual(harness.stdout.text(), "");
+  });
+
+  it("does not render the interactive handoff or status when startup fails", async () => {
+    const harness = makeDeps(
+      {
+        interactive: true,
+        startServer: () => Effect.fail(new Error("address already in use")),
+      },
+      { ttyStderr: true },
+    );
+
+    const exitCode = await runCli(["--yes", "--open"], harness.deps);
+
+    assert.strictEqual(exitCode, 1);
+    const stderr = harness.stderr.text();
+    assert.strictEqual(harness.stdout.text(), "");
+    assert.deepStrictEqual(harness.opened, []);
+    assert.include(stderr, "Starting the Local connector");
+    assert.include(
+      stderr,
+      "Failed to start Local connector: address already in use",
+    );
+    assert.notInclude(stderr, "Click to connect");
+    assert.notInclude(stderr, "Listening on:");
+    assert.notInclude(stderr, "Waiting for connection...");
+    assert.notInclude(stderr, testToken);
+  });
+
+  it("passes NO_COLOR through to interactive consent and handoff styling", async () => {
+    const harness = makeDeps(
+      {
+        interactive: true,
+        env: {
+          PORT: "51000",
+          CONNECTOR_WEB_ORIGIN: "https://app.example.com",
+          NO_COLOR: "1",
+        },
+      },
+      { ttyStderr: true },
+    );
+
+    const exitCode = await runCli(["--yes"], harness.deps);
+
+    assert.strictEqual(exitCode, 0);
+    const stderr = harness.stderr.text();
+    assert.include(stderr, consentWarning("https://app.example.com"));
+    assert.include(stderr, "Click to connect");
+    assert.include(stderr, "Or paste token manually: " + testToken);
+    assert.notInclude(stderr, "\u001b[38;5;214m");
+    assert.notInclude(stderr, "\u001b[4;36m");
+    assert.notInclude(stderr, "\u001b[2;90m");
+    assert.strictEqual(harness.stdout.text(), "");
   });
 
   it("fails without handoff or browser open when server startup fails", async () => {
@@ -433,17 +529,20 @@ describe("runCli", () => {
   it("renders clack intro/warning and accepts interactive clack confirm", async () => {
     let seenInitialValue: boolean | undefined;
     let seenOutput: Writable | undefined;
-    const harness = makeDeps({
-      interactive: true,
-      confirm: (options) =>
-        Effect.promise(() =>
-          promptClackConfirm(options, async (prompt) => {
-            seenInitialValue = prompt.initialValue;
-            seenOutput = prompt.output;
-            return true;
-          }),
-        ),
-    });
+    const harness = makeDeps(
+      {
+        interactive: true,
+        confirm: (options) =>
+          Effect.promise(() =>
+            promptClackConfirm(options, async (prompt) => {
+              seenInitialValue = prompt.initialValue;
+              seenOutput = prompt.output;
+              return true;
+            }),
+          ),
+      },
+      { ttyStderr: true },
+    );
 
     const exitCode = await runCli([], harness.deps);
 
@@ -452,14 +551,18 @@ describe("runCli", () => {
     assert.strictEqual(seenOutput, harness.stderr.stream);
     assert.strictEqual(harness.started.length, 1);
     assert.strictEqual(harness.tokenCalls(), 1);
-    assert.include(harness.stderr.text(), clackIntroTitle);
-    assert.include(harness.stderr.text(), "WARNING");
-    assert.include(harness.stderr.text(), "Starting the Local connector");
-    assert.notInclude(harness.stderr.text(), testToken);
-    const lines = harness.stdout.text().trim().split("\n");
-    assert.strictEqual(lines.length, 2);
-    assert.strictEqual(lines[0].startsWith("Connect URL: "), true);
-    assert.strictEqual(lines[1], "Manual token: " + testToken);
+    const stderr = harness.stderr.text();
+    assert.include(stderr, clackIntroTitle);
+    assert.include(stderr, consentWarning("https://app.example.com"));
+    assert.include(stderr, "Starting the Local connector");
+    assert.include(stderr, "Click to connect");
+    assert.include(stderr, "Open: ");
+    assert.include(stderr, "#token=" + testToken + "&port=51000");
+    assert.include(stderr, "Or paste token manually: " + testToken);
+    assert.include(stderr, "Listening on:");
+    assert.include(stderr, "http://127.0.0.1:51000/");
+    assert.include(stderr, "Waiting for connection...");
+    assert.strictEqual(harness.stdout.text(), "");
   });
 
   it("declines interactive clack confirm without token, listener, or stdout", async () => {
@@ -489,20 +592,27 @@ describe("runCli", () => {
   });
 
   it("--yes skips the interactive clack prompt but still warns on stderr", async () => {
-    const harness = makeDeps({
-      interactive: true,
-      confirm: () =>
-        Effect.die(new Error("confirm must not be called with --yes")),
-    });
+    const harness = makeDeps(
+      {
+        interactive: true,
+        confirm: () =>
+          Effect.die(new Error("confirm must not be called with --yes")),
+      },
+      { ttyStderr: true },
+    );
 
     const exitCode = await runCli(["--yes"], harness.deps);
 
     assert.strictEqual(exitCode, 0);
     assert.strictEqual(harness.started.length, 1);
-    assert.include(harness.stderr.text(), clackIntroTitle);
-    assert.include(harness.stderr.text(), "WARNING");
-    assert.notInclude(harness.stderr.text(), testToken);
-    assert.include(harness.stdout.text(), "#token=" + testToken);
+    const stderr = harness.stderr.text();
+    assert.include(stderr, clackIntroTitle);
+    assert.include(stderr, consentWarning("https://app.example.com"));
+    assert.include(stderr, "Click to connect");
+    assert.include(stderr, "Or paste token manually: " + testToken);
+    assert.include(stderr, "Listening on:");
+    assert.include(stderr, "http://127.0.0.1:51000/");
+    assert.strictEqual(harness.stdout.text(), "");
   });
 
   it("accepts an explicit yes line from non-TTY piped stdin", async () => {
@@ -519,9 +629,15 @@ describe("runCli", () => {
     assert.strictEqual(exitCode, 0);
     assert.strictEqual(harness.started.length, 1);
     assert.strictEqual(harness.tokenCalls(), 1);
-    assert.include(harness.stderr.text(), "WARNING");
-    assert.notInclude(harness.stderr.text(), clackIntroTitle);
-    assert.notInclude(harness.stderr.text(), testToken);
+    const stderr = harness.stderr.text();
+    assert.include(stderr, consentWarning("https://app.example.com"));
+    assert.notInclude(stderr, "WARNING");
+    assert.notInclude(stderr, clackIntroTitle);
+    assert.notInclude(stderr, "Click to connect");
+    assert.notInclude(stderr, "Listening on:");
+    assert.notInclude(stderr, "Waiting for connection...");
+    assert.notInclude(stderr, "\u001b[");
+    assert.notInclude(stderr, testToken);
     const lines = harness.stdout.text().trim().split("\n");
     assert.strictEqual(lines.length, 2);
     assert.strictEqual(lines[1], "Manual token: " + testToken);

@@ -28,7 +28,7 @@ import {
 
 const escape = "\u001b";
 const orangeAnsi = (text: string): string =>
-  escape + "[38;5;208m" + text + escape + "[0m";
+  escape + "[38;5;214m" + text + escape + "[0m";
 const dimAnsi = (text: string): string =>
   escape + "[2m" + text + escape + "[0m";
 const boldUnderlineCyanAnsi = (text: string): string =>
@@ -115,7 +115,7 @@ describe("terminal styling", () => {
 
   it("emits exact ANSI codes for each custom style", () => {
     const tty = createTtyOutput().stream;
-    assert.strictEqual(styleOrange("warn", tty, {}), "[38;5;208mwarn[0m");
+    assert.strictEqual(styleOrange("warn", tty, {}), "[38;5;214mwarn[0m");
     assert.strictEqual(styleDim("token", tty, {}), "[2mtoken[0m");
     assert.strictEqual(
       styleBoldUnderlineCyan("url", tty, {}),
@@ -284,7 +284,7 @@ describe("clack consent intro", () => {
     showClackConsentIntro(output.stream, origin, { NO_COLOR: "1" });
     const text = output.text();
     assert.include(text, consentWarning(origin));
-    assert.notInclude(text, escape + "[38;5;208m");
+    assert.notInclude(text, escape + "[38;5;214m");
   });
 });
 
@@ -411,7 +411,7 @@ describe("clack auth status helpers", () => {
       plainOutput.text(),
       "Not logged in to AWS. Starting CLI login...",
     );
-    assert.notInclude(plainOutput.text(), escape + "[38;5;208m");
+    assert.notInclude(plainOutput.text(), escape + "[38;5;214m");
   });
 
   it("renders the authenticated info line with the ARN", () => {
@@ -443,7 +443,7 @@ describe("clack connect handoff", () => {
     const text = output.text();
     assert.include(text, "Click to connect");
     assert.notInclude(text, orangeAnsi("Click to connect"));
-    assert.notInclude(text, escape + "[38;5;208m");
+    assert.notInclude(text, escape + "[38;5;214m");
     assert.include(text, "Open: " + boldUnderlineCyanAnsi(handoffUrl));
     assert.include(text, dimAnsi("Or paste token manually: " + token));
 
@@ -475,7 +475,7 @@ describe("clack connect handoff", () => {
     assert.include(text, "Click to connect");
     assert.include(text, "Open: " + handoffUrl);
     assert.include(text, "Or paste token manually: " + token);
-    assert.notInclude(text, escape + "[38;5;208m");
+    assert.notInclude(text, escape + "[38;5;214m");
     assert.notInclude(text, escape + "[1;4;36m");
     assert.notInclude(text, escape + "[2m");
     const lines = text.split("\n");

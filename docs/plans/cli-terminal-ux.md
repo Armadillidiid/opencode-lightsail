@@ -61,7 +61,7 @@ No new glossary terms are needed.
 
 ### Color and styling
 
-- Use a small ANSI 256-color orange helper (`38;5;208`) in the terminal boundary; no new dependency.
+- Use a small ANSI 256-color orange helper (`38;5;214`) in the terminal boundary; no new dependency.
 - Apply custom styles only on interactive TTYs and when `NO_COLOR` is unset; otherwise emit plain text.
 - Use bold + underline + cyan (`1;4;36`) for the connect URL and dim (`2`) for the manual-token row.
 - Use green (`32`) for the `➜ Listening on:` prefix and cyan (`36`) for the listener URL.

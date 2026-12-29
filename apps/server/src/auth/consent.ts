@@ -100,7 +100,7 @@ export const styleOrange = (
   text: string,
   output: Writable,
   env: NodeJS.ProcessEnv = process.env,
-): string => ansiStyle("38;5;208", text, output, env);
+): string => ansiStyle("38;5;214", text, output, env);
 
 export const styleDim = (
   text: string,

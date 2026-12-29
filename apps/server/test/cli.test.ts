@@ -450,7 +450,7 @@ describe("runCli", () => {
     assert.include(stderr, consentWarning("https://app.example.com"));
     assert.include(stderr, "Click to connect");
     assert.include(stderr, "Or paste token manually: " + testToken);
-    assert.notInclude(stderr, "\u001b[38;5;208m");
+    assert.notInclude(stderr, "\u001b[38;5;214m");
     assert.notInclude(stderr, "\u001b[4;36m");
     assert.notInclude(stderr, "\u001b[2;90m");
     assert.strictEqual(harness.stdout.text(), "");

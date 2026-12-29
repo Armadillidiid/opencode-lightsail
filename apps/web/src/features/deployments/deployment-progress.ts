@@ -5,7 +5,7 @@ import type {
   DeploymentSnapshot,
   DeploymentStatus,
 } from "@opencode-bazook/contracts";
-import { describeDeploymentError } from "./deployment-form.ts";
+import { describeDeploymentError } from "./deployment-submit.ts";
 
 export const DeploymentPollIntervalMs = 1000;
 
@@ -36,7 +36,7 @@ export const mergeDeploymentSnapshot = (
   const lastSeq = Math.max(
     previous?.lastSeq ?? 0,
     incoming.lastSeq,
-    ...events.map((event) => event.seq),
+    events.at(-1)?.seq ?? 0,
   );
   const outputs = incoming.outputs ?? previous?.outputs;
   const error = incoming.error ?? previous?.error;
@@ -103,27 +103,31 @@ export interface DeploymentOutputEntry {
   readonly href?: string;
 }
 
+const deploymentOutputFields = [
+  { key: "OpenCodeUrl", label: "OpenCode URL", link: true },
+  { key: "PublicIp", label: "Public IP", link: false },
+  { key: "Hostname", label: "Hostname", link: false },
+  { key: "InstanceName", label: "Instance name", link: false },
+  { key: "BucketName", label: "Bucket name", link: false },
+] as const satisfies ReadonlyArray<{
+  readonly key: keyof DeploymentOutputs;
+  readonly label: string;
+  readonly link: boolean;
+}>;
+
 export const deploymentOutputEntries = (
   outputs: DeploymentOutputs,
-): ReadonlyArray<DeploymentOutputEntry> => {
-  const openCodeHref = safeDeploymentUrl(outputs.OpenCodeUrl);
-  return [
-    {
-      key: "OpenCodeUrl",
-      label: "OpenCode URL",
-      value: outputs.OpenCodeUrl,
-      ...(openCodeHref === undefined ? {} : { href: openCodeHref }),
-    },
-    { key: "PublicIp", label: "Public IP", value: outputs.PublicIp },
-    { key: "Hostname", label: "Hostname", value: outputs.Hostname },
-    {
-      key: "InstanceName",
-      label: "Instance name",
-      value: outputs.InstanceName,
-    },
-    { key: "BucketName", label: "Bucket name", value: outputs.BucketName },
-  ];
-};
+): ReadonlyArray<DeploymentOutputEntry> =>
+  deploymentOutputFields.map(({ key, label, link }) => {
+    const value = outputs[key];
+    const href = link ? safeDeploymentUrl(value) : undefined;
+    return {
+      key,
+      label,
+      value,
+      ...(href === undefined ? {} : { href }),
+    };
+  });
 
 export interface DeploymentProgressState {
   readonly snapshot: DeploymentSnapshot | undefined;
@@ -187,21 +191,20 @@ export const createDeploymentPolling = (
   const timers = options.timers ?? browserDeploymentPollingTimers;
   const intervalMs = options.intervalMs ?? DeploymentPollIntervalMs;
   const describeError = options.describeError ?? describeDeploymentError;
-  let stopped = false;
-  let started = false;
+  let phase: "idle" | "active" | "stopped" = "idle";
   let cancelScheduled: (() => void) | undefined;
   let cursor = 0;
   let snapshot: DeploymentSnapshot | undefined;
-  const isStopped = (): boolean => stopped;
+  const isActive = (): boolean => phase === "active";
 
   const publish = (state: DeploymentProgressState) => {
-    if (!isStopped()) {
+    if (phase !== "stopped") {
       options.onUpdate(state);
     }
   };
 
   const schedule = () => {
-    if (isStopped()) {
+    if (!isActive()) {
       return;
     }
     cancelScheduled = timers.setTimeout(() => {
@@ -211,7 +214,7 @@ export const createDeploymentPolling = (
   };
 
   const poll = async (): Promise<void> => {
-    if (isStopped()) {
+    if (!isActive()) {
       return;
     }
     let incoming: DeploymentSnapshot;
@@ -221,7 +224,7 @@ export const createDeploymentPolling = (
         afterSeq: cursor,
       });
     } catch (error) {
-      if (isStopped()) {
+      if (!isActive()) {
         return;
       }
       publish({
@@ -232,7 +235,7 @@ export const createDeploymentPolling = (
       });
       return;
     }
-    if (isStopped()) {
+    if (!isActive()) {
       return;
     }
     snapshot = mergeDeploymentSnapshot(snapshot, incoming);
@@ -250,15 +253,15 @@ export const createDeploymentPolling = (
   };
 
   const start = () => {
-    if (started || stopped) {
+    if (phase !== "idle") {
       return;
     }
-    started = true;
+    phase = "active";
     void poll();
   };
 
   const stop = () => {
-    stopped = true;
+    phase = "stopped";
     if (cancelScheduled !== undefined) {
       cancelScheduled();
       cancelScheduled = undefined;

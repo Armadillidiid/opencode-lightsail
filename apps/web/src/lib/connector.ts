@@ -121,6 +121,18 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     (get) => get(retryProgressAtom)?.attempts ?? 0,
   ).pipe(Atom.keepAlive, Atom.withLabel("web:connector:retry-attempts"));
 
+  const connectorHttpFor = Effect.fn("connectorHttpFor")(function* (
+    credentials: ConnectorCredentials,
+  ) {
+    const httpCache = yield* ConnectorHttpCache;
+    return yield* httpCache.get({
+      baseUrl: connectorBaseUrl(credentials.port),
+      token: credentials.token,
+      timeout: options.timeout,
+      fetch: options.fetch,
+    });
+  });
+
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
   ): Effect.fn.Return<
@@ -128,13 +140,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     ConnectorClientError,
     ConnectorHttpCache
   > {
-    const httpCache = yield* ConnectorHttpCache;
-    const http = yield* httpCache.get({
-      baseUrl: connectorBaseUrl(credentials.port),
-      token: credentials.token,
-      timeout: options.timeout,
-      fetch: options.fetch,
-    });
+    const http = yield* connectorHttpFor(credentials);
     return yield* http.describe();
   });
 
@@ -149,13 +155,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
         }),
       );
     }
-    const httpCache = yield* ConnectorHttpCache;
-    return yield* httpCache.get({
-      baseUrl: connectorBaseUrl(stored.value.port),
-      token: stored.value.token,
-      timeout: options.timeout,
-      fetch: options.fetch,
-    });
+    return yield* connectorHttpFor(stored.value);
   });
 
   const awsIdentityAtom = runtime
@@ -523,10 +523,6 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     const operation = beginExplicitOperation();
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
-    if (!isCurrentOperation(operation)) {
-      finishExplicitOperation(operation);
-      return;
-    }
     pendingCandidate = undefined;
     yield* connection.clear();
     yield* httpCache.invalidate();

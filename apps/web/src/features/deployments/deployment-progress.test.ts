@@ -135,6 +135,24 @@ describe("deployment event and snapshot merging", () => {
     expect(merged[1]).toBe(original);
   });
 
+  it("keeps the highest cursor across previous, incoming, and event sequences", () => {
+    const previous = snapshot({
+      lastSeq: 5,
+      events: [event(5, "fifth")],
+    });
+    const incoming = snapshot({
+      lastSeq: 2,
+      events: [event(3, "third-before-cursor"), event(4, "fourth")],
+    });
+    expect(mergeDeploymentSnapshot(previous, incoming).lastSeq).toBe(5);
+
+    const ahead = snapshot({
+      lastSeq: 6,
+      events: [event(9, "future-event")],
+    });
+    expect(mergeDeploymentSnapshot(previous, ahead).lastSeq).toBe(9);
+  });
+
   it("merges incremental snapshots without losing events or terminal data", () => {
     const first = snapshot({
       lastSeq: 1,

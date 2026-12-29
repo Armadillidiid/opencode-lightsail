@@ -108,6 +108,12 @@ describe("deployment form request building", () => {
     expect(
       expectFailure(validateDeploymentStep(invalidSize, "size")),
     ).toContain("instanceType");
+    const sizeFieldErrors = expectFailure(
+      validateDeploymentStepFields(invalidSize, "size"),
+    );
+    expect(fieldErrorFor(sizeFieldErrors, "instanceType")).toContain(
+      "instanceType",
+    );
 
     const invalidRegion: DeploymentFormState = {
       ...initialDeploymentFormState,

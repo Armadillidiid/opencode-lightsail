@@ -1,24 +1,11 @@
-import { connectorBaseUrl } from "@opencode-bazook/client-runtime";
-import {
-  CheckCircle2,
-  ListTodo,
-  RefreshCw,
-  Server,
-  Terminal,
-  Unplug,
-} from "lucide-react";
+import { RefreshCw, Terminal, Unplug } from "lucide-react";
+import type { ReactNode } from "react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "#/components/ui/card.tsx";
 import { useConnector } from "#/features/connector/use-connector.ts";
+import { DeploymentForm } from "#/features/deployments/DeploymentForm.tsx";
 
-export function AuthenticatedApp() {
+export function AuthenticatedShell({ children }: { children: ReactNode }) {
   const { state, check, disconnect } = useConnector();
 
   if (state.status !== "connected") {
@@ -84,82 +71,16 @@ export function AuthenticatedApp() {
       </header>
 
       <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-5 py-8 sm:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-              Authenticated app
-            </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
-              Tasks
-            </h1>
-            <p className="mt-1.5 max-w-xl text-sm text-muted-foreground">
-              Connected to your Local connector. Sessions and tasks managed by
-              OpenCode will live here.
-            </p>
-          </div>
-        </div>
-
-        <Card size="sm" className="bg-card/85">
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <span className="flex size-7 items-center justify-center rounded-md bg-muted">
-                <Server className="size-3.5" aria-hidden="true" />
-              </span>
-              <div>
-                <CardTitle>Connector session</CardTitle>
-                <CardDescription>
-                  Active connection from this tab to your Local connector.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border bg-muted/25 px-3 py-2">
-                <dt className="text-xs text-muted-foreground">Connector</dt>
-                <dd className="mt-0.5 font-medium">{descriptor.name}</dd>
-              </div>
-              <div className="rounded-lg border bg-muted/25 px-3 py-2">
-                <dt className="text-xs text-muted-foreground">Version</dt>
-                <dd className="mt-0.5 font-medium">{descriptor.version}</dd>
-              </div>
-              <div className="rounded-lg border bg-muted/25 px-3 py-2">
-                <dt className="text-xs text-muted-foreground">Port</dt>
-                <dd className="mt-0.5 font-mono text-[13px]">{port}</dd>
-              </div>
-              <div className="rounded-lg border bg-muted/25 px-3 py-2">
-                <dt className="text-xs text-muted-foreground">Endpoint</dt>
-                <dd className="mt-0.5 truncate font-mono text-[13px]">
-                  {connectorBaseUrl(port)}
-                </dd>
-              </div>
-            </dl>
-          </CardContent>
-        </Card>
-
-        <Card className="flex flex-1 flex-col border-dashed bg-card/60 shadow-none">
-          <CardContent className="flex min-h-72 flex-1 flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-            <div className="flex size-12 items-center justify-center rounded-2xl border bg-muted/60">
-              <ListTodo className="size-5" aria-hidden="true" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <CheckCircle2
-                className="size-3.5 text-emerald-600 dark:text-emerald-400"
-                aria-hidden="true"
-              />
-              <span className="text-xs font-medium text-muted-foreground">
-                Connector session active
-              </span>
-            </div>
-            <h2 className="text-lg font-medium">No tasks yet</h2>
-            <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
-              This authenticated application is ready. Task creation, OpenCode
-              sessions, and connector-backed actions will appear here in
-              upcoming slices.
-            </p>
-          </CardContent>
-        </Card>
+        {children}
       </main>
     </div>
+  );
+}
+
+export function AuthenticatedApp() {
+  return (
+    <AuthenticatedShell>
+      <DeploymentForm />
+    </AuthenticatedShell>
   );
 }

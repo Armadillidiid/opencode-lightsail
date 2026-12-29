@@ -96,6 +96,8 @@ export const describeConnectorHealthFailure = (
     case "ConnectorUnauthorized":
     case "ConnectorForbidden":
     case "ConnectorInvalidRequest":
+    case "ConnectorNotFound":
+    case "ConnectorConflict":
     case "ConnectorProtocolError":
       return { status: "protocol-error", port };
     default: {
@@ -144,6 +146,8 @@ export const describeConnectorFailure = (
     case "ConnectorUnreachable":
     case "ConnectorTimeout":
     case "ConnectorInvalidRequest":
+    case "ConnectorNotFound":
+    case "ConnectorConflict":
     case "ConnectorProtocolError": {
       if (previous !== undefined) {
         return {
@@ -167,6 +171,8 @@ export const describeConnectorFailure = (
             clearCredentials: false,
           };
         case "ConnectorInvalidRequest":
+        case "ConnectorNotFound":
+        case "ConnectorConflict":
         case "ConnectorProtocolError":
           return {
             state: { status: "protocol-error", port },

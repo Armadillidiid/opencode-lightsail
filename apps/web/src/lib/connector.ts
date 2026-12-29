@@ -2,6 +2,7 @@ import {
   ConnectorConnection,
   ConnectorHealth,
   ConnectorHttpCache,
+  ConnectorUnauthorized,
   browserSessionStorage,
   connectorBaseUrl,
   isValidConnectorPort,
@@ -13,7 +14,10 @@ import {
   type ConnectorCredentials,
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
-import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+import type {
+  ConnectorDescriptor,
+  DeploymentRequest,
+} from "@opencode-bazook/contracts";
 import { Duration, Effect, Layer, Option, Result } from "effect";
 import { Atom } from "effect/reactivity";
 import {
@@ -40,6 +44,11 @@ import {
 } from "#/lib/connector-state.ts";
 
 export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
+
+export interface GetDeploymentArg {
+  readonly id: string;
+  readonly afterSeq?: number;
+}
 
 type CredentialOrigin = "fragment" | "stored" | "manual";
 
@@ -128,6 +137,58 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     });
     return yield* http.describe();
   });
+
+  const activeConnectorHttp = Effect.fn("activeConnectorHttp")(function* () {
+    const connection = yield* ConnectorConnection;
+    const stored = yield* connection.load();
+    if (Option.isNone(stored)) {
+      return yield* Effect.fail(
+        new ConnectorUnauthorized({
+          message: "No Connector session is available",
+          reason: "missing_credential",
+        }),
+      );
+    }
+    const httpCache = yield* ConnectorHttpCache;
+    return yield* httpCache.get({
+      baseUrl: connectorBaseUrl(stored.value.port),
+      token: stored.value.token,
+      timeout: options.timeout,
+      fetch: options.fetch,
+    });
+  });
+
+  const awsIdentityAtom = runtime
+    .atom(
+      Effect.fn("awsIdentityAtom")(function* () {
+        const http = yield* activeConnectorHttp();
+        return yield* http.awsIdentity();
+      }),
+    )
+    .pipe(Atom.withLabel("web:deployment:identity"));
+
+  const createDeploymentAtom = runtime.fn<DeploymentRequest>()(
+    Effect.fn("createDeploymentAtom")(function* (
+      request: DeploymentRequest,
+      _get: Atom.FnContext,
+    ) {
+      const http = yield* activeConnectorHttp();
+      return yield* http.createDeployment(request);
+    }),
+  );
+
+  const getDeploymentAtom = runtime.fn<GetDeploymentArg>()(
+    Effect.fn("getDeploymentAtom")(function* (
+      args: GetDeploymentArg,
+      _get: Atom.FnContext,
+    ) {
+      const http = yield* activeConnectorHttp();
+      return yield* http.getDeployment(
+        args.id,
+        args.afterSeq === undefined ? undefined : { afterSeq: args.afterSeq },
+      );
+    }),
+  );
 
   let latestOperation = 0;
   let activeExplicitOperation: number | undefined;
@@ -566,6 +627,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     healthStateAtom,
     healthPortAtom,
     retryAttemptsAtom,
+    awsIdentityAtom,
+    createDeploymentAtom,
+    getDeploymentAtom,
     initializeAtom,
     authenticateAtom,
     probeHealthAtom,
@@ -583,6 +647,9 @@ export const connectorStateAtom = defaultAtoms.stateAtom;
 export const connectorHealthStateAtom = defaultAtoms.healthStateAtom;
 export const connectorHealthPortAtom = defaultAtoms.healthPortAtom;
 export const connectorRetryAttemptsAtom = defaultAtoms.retryAttemptsAtom;
+export const connectorAwsIdentityAtom = defaultAtoms.awsIdentityAtom;
+export const createDeploymentAtom = defaultAtoms.createDeploymentAtom;
+export const getDeploymentAtom = defaultAtoms.getDeploymentAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;
 export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
 export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;

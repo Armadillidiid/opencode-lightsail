@@ -11,6 +11,7 @@ import {
   NAT_SUBNET_ID,
   REGION,
   SUBNET_ID,
+  type Scenario,
   VPC_ID,
   createClient,
   natGateway,

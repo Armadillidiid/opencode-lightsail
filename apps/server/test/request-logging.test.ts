@@ -3,6 +3,7 @@ import { Effect, Layer, Logger, References } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../src/http/security.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
 import { ApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const TestToken = "request-logging-test-token";
 const TestIdentity = {
@@ -61,7 +63,12 @@ const makeAppLayer = (loggerLayer: Layer.Layer<never>) =>
     UrlRedactionLive,
     loggerLayer,
   ).pipe(
-    HttpRouter.provideRequest(AwsIdentity.layerOf(TestIdentity)),
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        AwsIdentity.layerOf(TestIdentity),
+        DeploymentService.layerOf(UnusedDeploymentService),
+      ),
+    ),
     Layer.provide(ConnectorToken.layerOf(TestToken)),
     Layer.provide(HttpServer.layerServices),
   );

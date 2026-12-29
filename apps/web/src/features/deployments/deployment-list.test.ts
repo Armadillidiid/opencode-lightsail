@@ -18,6 +18,11 @@ const summary = (id: string, createdAt: string): DeploymentSummary => ({
   finishedAt: null,
   lastSeq: 0,
   truncated: false,
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
 });
 
 describe("deployment list ordering", () => {

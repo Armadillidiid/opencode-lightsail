@@ -21,6 +21,11 @@ const summary = (
   finishedAt: null,
   lastSeq: 0,
   truncated: false,
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
   ...overrides,
 });
 

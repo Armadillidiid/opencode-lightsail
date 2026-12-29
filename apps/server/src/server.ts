@@ -101,6 +101,19 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           return yield* deployments.list();
         },
       ),
+      deleteDeployment: Effect.fn("ConnectorHandlers.deleteDeployment")(
+        function* ({
+          params,
+        }): Effect.fn.Return<
+          DeploymentSnapshot,
+          ConnectorNotFound | ConnectorConflict,
+          ConnectorPrincipal | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.delete(params.id);
+        },
+      ),
       getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
         params,
         query,

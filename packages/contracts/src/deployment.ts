@@ -157,6 +157,7 @@ export const DeploymentErrorKind = Schema.Literals([
   "synth",
   "deploy",
   "outputs",
+  "delete",
 ]).annotate({ identifier: "Connector.DeploymentErrorKind" });
 export type DeploymentErrorKind = typeof DeploymentErrorKind.Type;
 
@@ -166,6 +167,24 @@ export const DeploymentError = Schema.Struct({
 }).annotate({ identifier: "Connector.DeploymentError" });
 export interface DeploymentError extends Schema.Schema.Type<
   typeof DeploymentError
+> {}
+
+export const DeploymentDeletionState = Schema.Literals([
+  "none",
+  "deleting",
+  "deleted",
+  "failed",
+]).annotate({ identifier: "Connector.DeploymentDeletionState" });
+export type DeploymentDeletionState = typeof DeploymentDeletionState.Type;
+
+export const DeploymentDeletion = Schema.Struct({
+  state: DeploymentDeletionState,
+  startedAt: Schema.NullOr(Schema.String),
+  finishedAt: Schema.NullOr(Schema.String),
+  error: Schema.optional(DeploymentError),
+}).annotate({ identifier: "Connector.DeploymentDeletion" });
+export interface DeploymentDeletion extends Schema.Schema.Type<
+  typeof DeploymentDeletion
 > {}
 
 export const DeploymentOutputs = Schema.Struct({
@@ -233,6 +252,7 @@ export const DeploymentSnapshot = Schema.Struct({
   outputs: Schema.optional(DeploymentOutputs),
   error: Schema.optional(DeploymentError),
   passwordReveal: DeploymentPasswordReveal,
+  deletion: DeploymentDeletion,
 }).annotate({ identifier: "Connector.DeploymentSnapshot" });
 export interface DeploymentSnapshot extends Schema.Schema.Type<
   typeof DeploymentSnapshot
@@ -260,6 +280,7 @@ export const DeploymentSummary = Schema.Struct({
   finishedAt: Schema.NullOr(Schema.String),
   lastSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   truncated: Schema.Boolean,
+  deletion: DeploymentDeletion,
 }).annotate({ identifier: "Connector.DeploymentSummary" });
 export interface DeploymentSummary extends Schema.Schema.Type<
   typeof DeploymentSummary

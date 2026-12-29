@@ -199,6 +199,16 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     }),
   );
 
+  const deleteDeploymentAtom = runtime.fn<GetDeploymentArg>()(
+    Effect.fn("deleteDeploymentAtom")(function* (
+      args: GetDeploymentArg,
+      _get: Atom.FnContext,
+    ) {
+      const http = yield* activeConnectorHttp();
+      return yield* http.deleteDeployment(args.id);
+    }),
+  );
+
   const revealDeploymentPasswordAtom = runtime.fn<GetDeploymentArg>()(
     Effect.fn("revealDeploymentPasswordAtom")(function* (
       args: GetDeploymentArg,
@@ -646,6 +656,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     listDeploymentsAtom,
     createDeploymentAtom,
     getDeploymentAtom,
+    deleteDeploymentAtom,
     revealDeploymentPasswordAtom,
     initializeAtom,
     authenticateAtom,
@@ -668,6 +679,7 @@ export const connectorAwsIdentityAtom = defaultAtoms.awsIdentityAtom;
 export const listDeploymentsAtom = defaultAtoms.listDeploymentsAtom;
 export const createDeploymentAtom = defaultAtoms.createDeploymentAtom;
 export const getDeploymentAtom = defaultAtoms.getDeploymentAtom;
+export const deleteDeploymentAtom = defaultAtoms.deleteDeploymentAtom;
 export const revealDeploymentPasswordAtom =
   defaultAtoms.revealDeploymentPasswordAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;

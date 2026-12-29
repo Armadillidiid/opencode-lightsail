@@ -2,7 +2,7 @@ import type {
   DeploymentPasswordRevealResponse,
   DeploymentSnapshot,
 } from "@opencode-bazook/contracts";
-import { ArrowLeft, Plus, RefreshCw, Rocket } from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw, Rocket, Trash2 } from "lucide-react";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
@@ -17,8 +17,9 @@ import { DeploymentPageHeader } from "./components/DeploymentPageHeader.tsx";
 import { DeploymentProgressDetails } from "./components/DeploymentProgressDetails.tsx";
 import { LoadingState } from "./components/LoadingState.tsx";
 import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
+import { canDeleteDeployment, deletionStateLabel } from "./deletion.ts";
 import {
-  isTerminalDeploymentStatus,
+  isDeploymentPollingComplete,
   type DeploymentProgressState,
 } from "./deployment-progress.ts";
 
@@ -31,6 +32,7 @@ export interface DeploymentProgressViewProps {
   readonly onRevealPassword: (
     id: string,
   ) => Promise<DeploymentPasswordRevealResponse>;
+  readonly onDelete?: () => void;
 }
 
 const statusVariant: Record<
@@ -50,10 +52,12 @@ export function DeploymentProgressView({
   onBackToList,
   onNewDeployment,
   onRevealPassword,
+  onDelete,
 }: DeploymentProgressViewProps) {
   const { snapshot, loading, polling, requestError } = progress;
-  const terminal =
-    snapshot !== undefined && isTerminalDeploymentStatus(snapshot.status);
+  const complete =
+    snapshot !== undefined && isDeploymentPollingComplete(snapshot);
+  const deletable = snapshot !== undefined && canDeleteDeployment(snapshot);
 
   return (
     <div className="flex flex-col gap-5">
@@ -71,6 +75,17 @@ export function DeploymentProgressView({
               <ArrowLeft className="size-3.5" aria-hidden="true" />
               Back to list
             </Button>
+            {deletable && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={onDelete}
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                Delete deployment
+              </Button>
+            )}
             <Button type="button" size="sm" onClick={onNewDeployment}>
               <Plus className="size-3.5" aria-hidden="true" />
               New deployment
@@ -95,7 +110,7 @@ export function DeploymentProgressView({
             </div>
             {snapshot !== undefined && (
               <div className="flex items-center gap-2">
-                {!terminal && polling && (
+                {!complete && polling && (
                   <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <Spinner
                       className="size-3"
@@ -103,6 +118,17 @@ export function DeploymentProgressView({
                     />
                     Polling
                   </span>
+                )}
+                {snapshot.deletion.state !== "none" && (
+                  <Badge
+                    variant={
+                      snapshot.deletion.state === "failed"
+                        ? "destructive"
+                        : "secondary"
+                    }
+                  >
+                    {deletionStateLabel(snapshot.deletion.state)}
+                  </Badge>
                 )}
                 <Badge variant={statusVariant[snapshot.status]}>
                   {snapshot.status}

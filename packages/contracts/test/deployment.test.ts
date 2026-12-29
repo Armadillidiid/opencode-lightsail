@@ -5,6 +5,8 @@ import {
   ConnectorConflict,
   ConnectorNotFound,
   ConnectorPasswordRevealUnavailable,
+  DeploymentDeletion,
+  DeploymentDeletionState,
   DeploymentOutputs,
   DeploymentPasswordReveal,
   DeploymentPasswordRevealResponse,
@@ -143,6 +145,11 @@ describe("deployment contracts", () => {
         ],
         outputs,
         passwordReveal: { available: true },
+        deletion: {
+          state: "none",
+          startedAt: null,
+          finishedAt: null,
+        },
       }),
     ).toMatchObject({
       status: "succeeded",
@@ -163,6 +170,11 @@ describe("deployment contracts", () => {
         events: [],
         error: { message: "deploy failed", kind: "deploy" },
         passwordReveal: { available: false, reason: "not_succeeded" },
+        deletion: {
+          state: "none",
+          startedAt: null,
+          finishedAt: null,
+        },
       }),
     ).toMatchObject({
       status: "failed",
@@ -287,8 +299,73 @@ describe("deployment contracts", () => {
       finishedAt: null,
       lastSeq: 1,
       truncated: false,
+      deletion: {
+        state: "none",
+        startedAt: null,
+        finishedAt: null,
+      },
     });
     expect(summary).not.toHaveProperty("events");
     expect(summary).not.toHaveProperty("outputs");
+  });
+  it("models separate deletion lifecycle state with timestamps and sanitized error", () => {
+    expect(DeploymentDeletionState.literals).toEqual([
+      "none",
+      "deleting",
+      "deleted",
+      "failed",
+    ]);
+    expect(
+      Schema.decodeUnknownSync(DeploymentDeletion)({
+        state: "none",
+        startedAt: null,
+        finishedAt: null,
+      }),
+    ).toEqual({
+      state: "none",
+      startedAt: null,
+      finishedAt: null,
+    });
+    const deleting = Schema.decodeUnknownSync(DeploymentDeletion)({
+      state: "deleting",
+      startedAt: "2026-01-01T00:00:03.000Z",
+      finishedAt: null,
+    });
+    expect(deleting.state).toBe("deleting");
+    const failed = Schema.decodeUnknownSync(DeploymentDeletion)({
+      state: "failed",
+      startedAt: "2026-01-01T00:00:03.000Z",
+      finishedAt: "2026-01-01T00:00:04.000Z",
+      error: { message: "Stack deletion failed: denied", kind: "delete" },
+    });
+    expect(failed).toMatchObject({
+      state: "failed",
+      error: { message: "Stack deletion failed: denied", kind: "delete" },
+    });
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentDeletion)({
+        state: "pending",
+        startedAt: null,
+        finishedAt: null,
+      }),
+    ).toThrow();
+  });
+
+  it("declares DELETE /deployments/:id returning 202 and typed conflicts", () => {
+    const endpoint = Api.groups.connector.endpoints.deleteDeployment;
+    expect(endpoint.path).toBe("/deployments/:id");
+    expect(endpoint.method).toBe("DELETE");
+    expect(
+      [...endpoint.error].map((schema) => schema.ast.annotations?.identifier),
+    ).toEqual([
+      "ConnectorUnauthorized",
+      "ConnectorForbidden",
+      "ConnectorNotFound",
+      "ConnectorConflict",
+    ]);
+    const [success] = [...endpoint.success];
+    expect(success.ast.annotations?.identifier).toBe(
+      "Connector.DeploymentSnapshot",
+    );
   });
 });

@@ -101,6 +101,18 @@ export const ConnectorApiGroup = HttpApiGroup.make("connector")
     }),
   )
   .add(
+    HttpApiEndpoint.delete("deleteDeployment", "/deployments/:id", {
+      params: { id: Schema.String },
+      success: DeploymentSnapshot.pipe(HttpApiSchema.status(202)),
+      error: [
+        ConnectorUnauthorized,
+        ConnectorForbidden,
+        ConnectorNotFound,
+        ConnectorConflict,
+      ],
+    }),
+  )
+  .add(
     HttpApiEndpoint.post(
       "revealDeploymentPassword",
       "/deployments/:id/password/reveal",

@@ -20,6 +20,10 @@ import {
   type SynthOptions,
   type ToolkitOptions,
 } from "@aws-cdk/toolkit-lib";
+import {
+  DeleteStackCommand,
+  DescribeStacksCommand,
+} from "@aws-sdk/client-cloudformation";
 import { App } from "aws-cdk-lib";
 import { CloudAssembly } from "aws-cdk-lib/cx-api";
 import type {
@@ -766,6 +770,146 @@ describe("CDK toolkit adapter", () => {
         ]);
         assert.strictEqual(state.disposed, 1);
       }),
+  );
+
+  it.effect(
+    "deletes the deployment stack with target region and profile and waits until it is gone",
+    () => {
+      const configs: AwsClientConfig[] = [];
+      const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+      const adapter = createCdkToolkitAdapter({
+        createCloudFormationClient: (clientConfig) => {
+          configs.push(clientConfig);
+          return {
+            send: async (command) => {
+              commands.push(command);
+              if (command instanceof DeleteStackCommand) {
+                return {};
+              }
+              return { Stacks: [] };
+            },
+          };
+        },
+        deletePollIntervalMs: 0,
+      });
+      return Effect.gen(function* () {
+        yield* adapter.delete({
+          identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
+          account: "123456789012",
+          region: "us-west-2",
+          profile: "ops",
+        });
+        assert.deepStrictEqual(configs, [
+          { region: "us-west-2", profile: "ops" },
+        ]);
+        const deleteCommand = commands[0];
+        assert.instanceOf(deleteCommand, DeleteStackCommand);
+        if (!(deleteCommand instanceof DeleteStackCommand)) {
+          throw new Error("expected DeleteStackCommand");
+        }
+        assert.strictEqual(deleteCommand.input.StackName, TEST_STACK_ID);
+        const describeCommand = commands[1];
+        assert.instanceOf(describeCommand, DescribeStacksCommand);
+        if (!(describeCommand instanceof DescribeStacksCommand)) {
+          throw new Error("expected DescribeStacksCommand");
+        }
+        assert.strictEqual(describeCommand.input.StackName, TEST_STACK_ID);
+        assert.strictEqual(commands.length, 2);
+      });
+    },
+  );
+
+  it.effect("treats a missing stack as successful deletion", () => {
+    const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+    const adapter = createCdkToolkitAdapter({
+      createCloudFormationClient: () => ({
+        send: async (command) => {
+          commands.push(command);
+          if (command instanceof DeleteStackCommand) {
+            const error = new Error(
+              "Stack with id " + TEST_STACK_ID + " does not exist",
+            );
+            error.name = "ValidationError";
+            throw error;
+          }
+          return { Stacks: [] };
+        },
+      }),
+    });
+    return Effect.gen(function* () {
+      yield* adapter.delete({
+        identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
+        account: "123456789012",
+        region: "us-east-1",
+        profile: null,
+      });
+      assert.strictEqual(commands.length, 1);
+      assert.instanceOf(commands[0], DeleteStackCommand);
+    });
+  });
+
+  it.effect("treats a missing stack during deletion polling as success", () => {
+    const commands: Array<DeleteStackCommand | DescribeStacksCommand> = [];
+    let describeCalls = 0;
+    const adapter = createCdkToolkitAdapter({
+      createCloudFormationClient: () => ({
+        send: async (command) => {
+          commands.push(command);
+          if (command instanceof DeleteStackCommand) {
+            return {};
+          }
+          describeCalls += 1;
+          if (describeCalls === 1) {
+            return { Stacks: [{ StackStatus: "DELETE_IN_PROGRESS" }] };
+          }
+          const error = new Error(
+            "Stack with id " + TEST_STACK_ID + " does not exist",
+          );
+          error.name = "ValidationError";
+          throw error;
+        },
+      }),
+      deletePollIntervalMs: 0,
+    });
+    return Effect.gen(function* () {
+      yield* adapter.delete({
+        identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
+        account: "123456789012",
+        region: "us-east-1",
+        profile: null,
+      });
+      assert.strictEqual(commands.length, 3);
+      assert.strictEqual(describeCalls, 2);
+    });
+  });
+
+  it.effect(
+    "reports CloudFormation deletion failures with typed delete kind",
+    () => {
+      const adapter = createCdkToolkitAdapter({
+        createCloudFormationClient: () => ({
+          send: async (command) => {
+            if (command instanceof DeleteStackCommand) {
+              return {};
+            }
+            return { Stacks: [{ StackStatus: "DELETE_FAILED" }] };
+          },
+        }),
+      });
+      return Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          adapter.delete({
+            identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
+            account: "123456789012",
+            region: "us-east-1",
+            profile: null,
+          }),
+        );
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "delete");
+        assert.include(error.message, "DELETE_FAILED");
+      });
+    },
   );
 
   it("maps IoHost notifications and auto-responds with default responses", async () => {

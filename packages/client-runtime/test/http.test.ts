@@ -673,6 +673,11 @@ const queuedSnapshot: DeploymentSnapshot = {
   truncated: false,
   events: [],
   passwordReveal: { available: false, reason: "not_succeeded" },
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
 };
 
 const queuedSummary: DeploymentSummary = {
@@ -685,6 +690,11 @@ const queuedSummary: DeploymentSummary = {
   finishedAt: null,
   lastSeq: 0,
   truncated: false,
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
 };
 
 it.effect("reads AWS identity with bearer auth", () => {
@@ -949,6 +959,78 @@ it.effect("maps undeclared status failures to typed contract errors", () => {
 
     const missing = yield* Effect.flip(service.getDeployment("missing"));
     assert.instanceOf(missing, ConnectorNotFound);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("deletes a deployment asynchronously with bearer auth", () => {
+  const deletingSnapshot: DeploymentSnapshot = {
+    id: queuedSnapshot.id,
+    stackId: queuedSnapshot.stackId,
+    status: "succeeded",
+    phase: "finalizing",
+    createdAt: queuedSnapshot.createdAt,
+    startedAt: queuedSnapshot.startedAt,
+    finishedAt: queuedSnapshot.finishedAt,
+    lastSeq: queuedSnapshot.lastSeq,
+    truncated: queuedSnapshot.truncated,
+    events: queuedSnapshot.events,
+    passwordReveal: queuedSnapshot.passwordReveal,
+    deletion: {
+      state: "deleting",
+      startedAt: "2026-01-01T00:00:03.000Z",
+      finishedAt: null,
+    },
+  };
+  const mock = makeFetch(() => jsonResponse(deletingSnapshot, 202));
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const snapshot = yield* service.deleteDeployment("dep-1");
+
+    assert.deepStrictEqual(snapshot, deletingSnapshot);
+    assert.strictEqual(mock.requests.length, 1);
+    const request = mock.requests.at(0);
+    if (request === undefined) {
+      throw new Error("Expected a recorded request");
+    }
+    assert.strictEqual(request.method, "DELETE");
+    assert.include(request.url, "/deployments/dep-1");
+    assert.strictEqual(request.authorization, "Bearer " + token);
+    assert.isNull(request.body);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl,
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
+it.effect("preserves typed deletion conflicts", () => {
+  const mock = makeFetch(() =>
+    jsonResponse(
+      {
+        _tag: "ConnectorConflict",
+        message: "A deployment is already queued or running",
+        kind: "active_deployment",
+      },
+      409,
+    ),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.deleteDeployment("dep-1"));
+    assert.instanceOf(error, ConnectorConflict);
+    assert.strictEqual(error.kind, "active_deployment");
   }).pipe(
     Effect.provide(
       layerConnectorHttp({

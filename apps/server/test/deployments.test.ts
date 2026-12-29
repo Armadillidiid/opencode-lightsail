@@ -17,7 +17,6 @@ import { AwsIdentity as AwsIdentityService } from "../src/aws/identity.ts";
 import {
   CdkToolkit,
   CdkToolkitError,
-  type CdkToolkitAdapter,
   type CdkToolkitDeploymentInput,
 } from "../src/deployments/cdk-toolkit.ts";
 import {
@@ -28,11 +27,13 @@ import {
 import { SsmSecrets, type SsmSecretsAdapter } from "../src/deployments/ssm.ts";
 import { ApiLive } from "../src/server.ts";
 import {
+  completeCdkToolkitAdapter,
   existingSecrets,
   identity,
   outputs,
   testSecretsParameterName,
   testStackId,
+  type TestCdkToolkitAdapter,
 } from "./helpers/deployment.ts";
 
 const testToken = "test-connector-token";
@@ -41,13 +42,13 @@ const baseUrl = "http://127.0.0.1:48456";
 type Handler = (request: Request) => Promise<Response>;
 
 const makeServiceLayer = (
-  adapter: CdkToolkitAdapter,
+  adapter: TestCdkToolkitAdapter,
   ssm: SsmSecretsAdapter = existingSecrets,
 ) =>
   makeDeploymentServiceLive().pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.succeed(CdkToolkit, adapter),
+        Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
         Layer.succeed(SsmSecrets, ssm),
       ),
     ),
@@ -66,7 +67,7 @@ const makeRawLayer = (service: DeploymentServiceService) =>
   );
 
 const withHttp = <A, E>(
-  adapter: CdkToolkitAdapter,
+  adapter: TestCdkToolkitAdapter,
   f: (
     handler: Handler,
     service: DeploymentServiceService,
@@ -201,6 +202,16 @@ describe("deployment HTTP API", () => {
             token: null,
           });
           assert.strictEqual(unauthList.status, 401);
+
+          const unauthDelete = yield* sendJson(
+            handler,
+            "/deployments/missing",
+            {
+              method: "DELETE",
+              token: null,
+            },
+          );
+          assert.strictEqual(unauthDelete.status, 401);
 
           const health = yield* sendJson(handler, "/health", { token: null });
           assert.strictEqual(health.status, 200);
@@ -801,5 +812,140 @@ describe("deployment HTTP API", () => {
           );
         }),
     ),
+  );
+
+  it.live(
+    "deletes a terminal deployment asynchronously over HTTP and exposes deletion state",
+    () =>
+      Effect.gen(function* () {
+        const deleteGate = yield* Deferred.make<void>();
+        yield* withHttp(
+          {
+            deploy: () =>
+              Effect.gen(function* () {
+                yield* Effect.void;
+                return outputs;
+              }),
+            delete: () => Deferred.await(deleteGate),
+          },
+          (handler) =>
+            Effect.gen(function* () {
+              const createdResponse = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {},
+              });
+              assert.strictEqual(createdResponse.status, 202);
+              const created = Schema.decodeUnknownSync(DeploymentCreated)(
+                yield* readJson(createdResponse),
+              );
+              const final = yield* waitForTerminal(handler, created.id);
+              assert.strictEqual(final.status, "succeeded");
+              assert.strictEqual(final.deletion.state, "none");
+
+              const acceptedResponse = yield* sendJson(
+                handler,
+                "/deployments/" + created.id,
+                { method: "DELETE" },
+              );
+              assert.strictEqual(acceptedResponse.status, 202);
+              const accepted = yield* readSnapshot(acceptedResponse);
+              assert.strictEqual(accepted.id, created.id);
+              assert.strictEqual(accepted.status, "succeeded");
+              assert.strictEqual(accepted.deletion.state, "deleting");
+              assert.isString(accepted.deletion.startedAt);
+              assert.isNull(accepted.deletion.finishedAt);
+              assert.include(
+                accepted.events.map((event) => event.message),
+                "Deletion started",
+              );
+
+              const conflictResponse = yield* sendJson(
+                handler,
+                "/deployments",
+                { method: "POST", body: {} },
+              );
+              assert.strictEqual(conflictResponse.status, 409);
+              const conflict = Schema.decodeUnknownSync(ConnectorConflict)(
+                yield* readJson(conflictResponse),
+              );
+              assert.strictEqual(conflict.kind, "active_deletion");
+
+              yield* Deferred.succeed(deleteGate, undefined);
+              const deleted = yield* waitForSnapshot(
+                handler,
+                created.id,
+                (snapshot) => snapshot.deletion.state === "deleted",
+              );
+              assert.isString(deleted.deletion.finishedAt);
+              assert.include(
+                deleted.events.map((event) => event.message),
+                "Deletion completed",
+              );
+
+              const listResponse = yield* sendJson(handler, "/deployments");
+              assert.strictEqual(listResponse.status, 200);
+              const summaries = yield* readSummaries(listResponse);
+              assert.ok(
+                summaries.every((summary) => summary.id !== created.id),
+              );
+            }),
+        );
+      }),
+  );
+
+  it.live(
+    "rejects deletion of an active deployment and reports missing deployments",
+    () =>
+      Effect.gen(function* () {
+        const deployGate = yield* Deferred.make<void>();
+        yield* withHttp(
+          {
+            deploy: () =>
+              Effect.gen(function* () {
+                yield* Deferred.await(deployGate);
+                return outputs;
+              }),
+          },
+          (handler) =>
+            Effect.gen(function* () {
+              const createdResponse = yield* sendJson(handler, "/deployments", {
+                method: "POST",
+                body: {},
+              });
+              const created = Schema.decodeUnknownSync(DeploymentCreated)(
+                yield* readJson(createdResponse),
+              );
+              yield* waitForSnapshot(
+                handler,
+                created.id,
+                (snapshot) => snapshot.status === "running",
+              );
+              const conflictResponse = yield* sendJson(
+                handler,
+                "/deployments/" + created.id,
+                { method: "DELETE" },
+              );
+              assert.strictEqual(conflictResponse.status, 409);
+              const conflict = Schema.decodeUnknownSync(ConnectorConflict)(
+                yield* readJson(conflictResponse),
+              );
+              assert.strictEqual(conflict.kind, "active_deployment");
+
+              const missingResponse = yield* sendJson(
+                handler,
+                "/deployments/unknown-id",
+                { method: "DELETE" },
+              );
+              assert.strictEqual(missingResponse.status, 404);
+              const missing = Schema.decodeUnknownSync(ConnectorNotFound)(
+                yield* readJson(missingResponse),
+              );
+              assert.strictEqual(missing.kind, "deployment");
+
+              yield* Deferred.succeed(deployGate, undefined);
+              yield* waitForTerminal(handler, created.id);
+            }),
+        );
+      }),
   );
 });

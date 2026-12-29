@@ -4,6 +4,7 @@ import type {
 } from "@opencode-bazook/contracts";
 import { RefreshCw } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
+import { deletionStateMessage, deletionStateTitle } from "../deletion.ts";
 import { mergeDeploymentEvents } from "../deployment-progress.ts";
 import { DeploymentEventsSection } from "./DeploymentEventsSection.tsx";
 import { DeploymentOutputsSection } from "./DeploymentOutputsSection.tsx";
@@ -42,6 +43,32 @@ export function DeploymentProgressDetails({
         snapshot={snapshot}
         eventCount={events.length}
       />
+
+      {snapshot.deletion.state !== "none" && (
+        <Alert
+          variant={
+            snapshot.deletion.state === "failed" ? "destructive" : undefined
+          }
+        >
+          <AlertTitle>{deletionStateTitle(snapshot.deletion.state)}</AlertTitle>
+          <AlertDescription className="space-y-1">
+            <p>{deletionStateMessage(snapshot.deletion)}</p>
+            {snapshot.deletion.error !== undefined && (
+              <p>{snapshot.deletion.error.message}</p>
+            )}
+            {snapshot.deletion.startedAt !== null && (
+              <p className="font-mono text-xs">
+                Deletion started: {snapshot.deletion.startedAt}
+              </p>
+            )}
+            {snapshot.deletion.finishedAt !== null && (
+              <p className="font-mono text-xs">
+                Deletion finished: {snapshot.deletion.finishedAt}
+              </p>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
 
       {snapshot.status === "failed" && (
         <Alert variant="destructive">

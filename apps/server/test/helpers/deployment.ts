@@ -24,6 +24,8 @@ import {
 export const UnusedDeploymentService: DeploymentServiceService = {
   create: () =>
     Effect.die(new Error("DeploymentService.create is not used in this test")),
+  delete: () =>
+    Effect.die(new Error("DeploymentService.delete is not used in this test")),
   get: () =>
     Effect.die(new Error("DeploymentService.get is not used in this test")),
   list: () => Effect.succeed([]),
@@ -32,6 +34,18 @@ export const UnusedDeploymentService: DeploymentServiceService = {
       new Error("DeploymentService.revealPassword is not used in this test"),
     ),
 };
+
+export type TestCdkToolkitAdapter = Pick<CdkToolkitAdapter, "deploy"> &
+  Partial<Pick<CdkToolkitAdapter, "delete">>;
+
+export const completeCdkToolkitAdapter = (
+  adapter: TestCdkToolkitAdapter,
+): CdkToolkitAdapter => ({
+  deploy: adapter.deploy,
+  delete:
+    adapter.delete ??
+    (() => Effect.die(new Error("CdkToolkit.delete is not used in this test"))),
+});
 
 export const TEST_DEPLOYMENT_ID = "123e4567-e89b-12d3-a456-426614174000";
 export const testStackId = (deploymentId: string): string =>
@@ -74,7 +88,7 @@ export const existingSecrets: SsmSecretsAdapter = {
 };
 
 export const withService = <A, E>(
-  adapter: CdkToolkitAdapter,
+  adapter: TestCdkToolkitAdapter,
   f: (service: DeploymentServiceService) => Effect.Effect<A, E>,
   options: DeploymentServiceOptions = {},
   ssm: SsmSecretsAdapter = existingSecrets,
@@ -85,7 +99,7 @@ export const withService = <A, E>(
         makeDeploymentServiceLive(options).pipe(
           Layer.provide(
             Layer.mergeAll(
-              Layer.succeed(CdkToolkit, adapter),
+              Layer.succeed(CdkToolkit, completeCdkToolkitAdapter(adapter)),
               Layer.succeed(SsmSecrets, ssm),
             ),
           ),

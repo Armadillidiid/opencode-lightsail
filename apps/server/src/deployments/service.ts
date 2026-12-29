@@ -7,6 +7,7 @@ import {
   DeploymentErrorKind,
   type AwsIdentity,
   type DeploymentCreated,
+  type DeploymentDeletion,
   type DeploymentError as DeploymentErrorPayload,
   type DeploymentEvent,
   type DeploymentEventLevel,
@@ -46,8 +47,19 @@ import {
 
 const FinishedRetentionLimit = 20;
 
+interface DeploymentTarget {
+  readonly account: string;
+  readonly region: string;
+  readonly profile: string | null;
+}
+
 interface DeploymentRecord {
   readonly identity: DeploymentIdentity;
+  /**
+   * Internal AWS target for this Deployment. Never copied into snapshots,
+   * summaries, events, logs, or persisted storage.
+   */
+  readonly target: DeploymentTarget;
   status: DeploymentStatus;
   phase: DeploymentPhase;
   readonly createdAt: string;
@@ -59,6 +71,7 @@ interface DeploymentRecord {
   order: number;
   outputs?: DeploymentOutputs;
   error?: DeploymentErrorPayload;
+  deletion: DeploymentDeletion;
   /**
    * In-memory only. Never copied verbatim into snapshots, summaries, events,
    * logs, or persisted storage. Snapshots derive only its non-secret shape.
@@ -69,6 +82,7 @@ interface DeploymentRecord {
 interface RegistryState {
   readonly records: ReadonlyMap<string, DeploymentRecord>;
   activeId: string | null;
+  activeDeletionId: string | null;
   readonly nextOrder: number;
 }
 
@@ -89,6 +103,9 @@ export interface DeploymentServiceService {
     id: string,
     options?: DeploymentGetOptions,
   ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound>;
+  readonly delete: (
+    id: string,
+  ) => Effect.Effect<DeploymentSnapshot, ConnectorNotFound | ConnectorConflict>;
   readonly revealPassword: (
     id: string,
   ) => Effect.Effect<
@@ -115,6 +132,19 @@ export interface DeploymentServiceOptions {
 const isTerminal = (status: DeploymentStatus): boolean =>
   status === "succeeded" || status === "failed";
 
+const deletionView = (deletion: DeploymentDeletion): DeploymentDeletion => ({
+  state: deletion.state,
+  startedAt: deletion.startedAt,
+  finishedAt: deletion.finishedAt,
+  ...(deletion.error === undefined ? {} : { error: { ...deletion.error } }),
+});
+
+const NoDeletion: DeploymentDeletion = {
+  state: "none",
+  startedAt: null,
+  finishedAt: null,
+};
+
 const baseRecordView = (record: DeploymentRecord) => ({
   id: record.identity.id,
   stackId: record.identity.stackId,
@@ -125,6 +155,7 @@ const baseRecordView = (record: DeploymentRecord) => ({
   finishedAt: record.finishedAt,
   lastSeq: record.lastSeq,
   truncated: record.truncated,
+  deletion: deletionView(record.deletion),
 });
 
 const snapshotOf = (
@@ -141,10 +172,14 @@ const snapshotOf = (
 const pruneFinished = (
   records: ReadonlyMap<string, DeploymentRecord>,
   activeId: string | null,
+  activeDeletionId: string | null = null,
 ): ReadonlyMap<string, DeploymentRecord> => {
   const finished = [...records.values()]
     .filter(
-      (record) => isTerminal(record.status) && record.identity.id !== activeId,
+      (record) =>
+        isTerminal(record.status) &&
+        record.identity.id !== activeId &&
+        record.identity.id !== activeDeletionId,
     )
     .sort((left, right) => left.order - right.order);
   if (finished.length <= FinishedRetentionLimit) {
@@ -170,6 +205,16 @@ const describeFailure = (
   return { message: String(error) };
 };
 
+const describeDeletionFailure = (
+  error: unknown,
+): { readonly message: string; readonly kind?: DeploymentErrorKind } => {
+  const failure = describeFailure(error);
+  const message = sanitizeDeploymentEventMessage(failure.message);
+  return failure.kind === undefined
+    ? { message }
+    : { message, kind: failure.kind };
+};
+
 export const makeDeploymentServiceLive = (
   options: DeploymentServiceOptions = {},
 ): Layer.Layer<DeploymentService, never, CdkToolkit | SsmSecrets> => {
@@ -185,6 +230,7 @@ export const makeDeploymentServiceLive = (
       const stateRef = yield* Ref.make<RegistryState>({
         records: new Map(),
         activeId: null,
+        activeDeletionId: null,
         nextOrder: 0,
       });
 
@@ -256,7 +302,11 @@ export const makeDeploymentServiceLive = (
           return {
             ...state,
             activeId,
-            records: pruneFinished(state.records, activeId),
+            records: pruneFinished(
+              state.records,
+              activeId,
+              state.activeDeletionId,
+            ),
           };
         });
 
@@ -361,6 +411,87 @@ export const makeDeploymentServiceLive = (
         });
       };
 
+      const finishDeletion = (
+        id: string,
+        outcome:
+          | { readonly ok: true }
+          | {
+              readonly ok: false;
+              readonly error: DeploymentErrorPayload;
+            },
+      ): Effect.Effect<void> =>
+        Ref.update(stateRef, (state) => {
+          const record = state.records.get(id);
+          if (record === undefined) {
+            return state;
+          }
+          const startedAt = record.deletion.startedAt;
+          if (outcome.ok) {
+            record.deletion = {
+              state: "deleted",
+              startedAt,
+              finishedAt: now(),
+            };
+            appendEvent(record, "info", "Deletion completed");
+          } else {
+            record.deletion = {
+              state: "failed",
+              startedAt,
+              finishedAt: now(),
+              error: outcome.error,
+            };
+            appendEvent(
+              record,
+              "error",
+              "Deletion failed: " + outcome.error.message,
+            );
+          }
+          const activeDeletionId =
+            state.activeDeletionId === id ? null : state.activeDeletionId;
+          return {
+            ...state,
+            activeDeletionId,
+            records: pruneFinished(
+              state.records,
+              state.activeId,
+              activeDeletionId,
+            ),
+          };
+        });
+
+      const runDeletion = (
+        id: string,
+        deploymentIdentity: DeploymentIdentity,
+        target: DeploymentTarget,
+      ): Effect.Effect<void> => {
+        const exit = Effect.exit(
+          toolkit.delete({
+            identity: deploymentIdentity,
+            account: target.account,
+            region: target.region,
+            profile: target.profile,
+          }),
+        );
+        return exit.pipe(
+          Effect.flatMap((result) => {
+            if (Exit.isSuccess(result)) {
+              return finishDeletion(id, { ok: true });
+            }
+            if (Cause.hasInterruptsOnly(result.cause)) {
+              return Effect.void;
+            }
+            const failure = describeDeletionFailure(Cause.squash(result.cause));
+            return finishDeletion(id, {
+              ok: false,
+              error:
+                failure.kind === undefined
+                  ? { message: failure.message }
+                  : { message: failure.message, kind: failure.kind },
+            });
+          }),
+        );
+      };
+
       const create = Effect.fn("DeploymentService.create")(function* (
         request: DeploymentRequest,
         awsIdentity: AwsIdentity,
@@ -383,6 +514,11 @@ export const makeDeploymentServiceLive = (
         const createdAt = now();
         const record: DeploymentRecord = {
           identity: deploymentIdentity,
+          target: {
+            account: validated.account,
+            region: validated.region,
+            profile: validated.profile,
+          },
           status: "queued",
           phase: "queued",
           createdAt,
@@ -392,34 +528,54 @@ export const makeDeploymentServiceLive = (
           lastSeq: 0,
           truncated: false,
           order: 0,
+          deletion: NoDeletion,
           revealSlot: InitialRevealSlot,
         };
         appendEvent(record, "info", "Deployment queued");
 
-        const inserted = yield* Ref.modify(stateRef, (state) => {
-          if (state.activeId !== null) {
-            return [false, state] as const;
-          }
-          const order = state.nextOrder;
-          record.order = order;
-          const records = new Map(state.records);
-          records.set(deploymentIdentity.id, record);
-          return [
-            true,
-            {
-              records,
-              activeId: deploymentIdentity.id,
-              nextOrder: order + 1,
-            },
-          ] as const;
-        });
-        if (!inserted) {
-          return yield* Effect.fail(
-            new ConnectorConflict({
-              message: "A deployment is already queued or running",
-              kind: "active_deployment",
-            }),
-          );
+        const conflict = yield* Ref.modify(
+          stateRef,
+          (
+            state,
+          ): readonly [
+            { readonly message: string; readonly kind: string } | undefined,
+            RegistryState,
+          ] => {
+            if (state.activeId !== null) {
+              return [
+                {
+                  message: "A deployment is already queued or running",
+                  kind: "active_deployment",
+                },
+                state,
+              ];
+            }
+            if (state.activeDeletionId !== null) {
+              return [
+                {
+                  message: "A deployment is being deleted",
+                  kind: "active_deletion",
+                },
+                state,
+              ];
+            }
+            const order = state.nextOrder;
+            record.order = order;
+            const records = new Map(state.records);
+            records.set(deploymentIdentity.id, record);
+            return [
+              undefined,
+              {
+                records,
+                activeId: deploymentIdentity.id,
+                activeDeletionId: null,
+                nextOrder: order + 1,
+              },
+            ];
+          },
+        );
+        if (conflict !== undefined) {
+          return yield* Effect.fail(new ConnectorConflict(conflict));
         }
 
         yield* Effect.forkIn(
@@ -432,6 +588,7 @@ export const makeDeploymentServiceLive = (
       const list = Effect.fn("DeploymentService.list")(function* () {
         const state = yield* Ref.get(stateRef);
         return [...state.records.values()]
+          .filter((record) => record.deletion.state !== "deleted")
           .sort((left, right) => right.order - left.order)
           .map(baseRecordView);
       });
@@ -452,6 +609,119 @@ export const makeDeploymentServiceLive = (
           );
         }
         return snapshotOf(record, afterSeq ?? 0);
+      });
+
+      const deleteDeployment = Effect.fn("DeploymentService.delete")(function* (
+        id: string,
+      ) {
+        const decision = yield* Ref.modify(
+          stateRef,
+          (
+            state,
+          ): readonly [
+            (
+              | { readonly kind: "missing" }
+              | {
+                  readonly kind: "conflict";
+                  readonly message: string;
+                  readonly conflictKind: string;
+                }
+              | {
+                  readonly kind: "started";
+                  readonly identity: DeploymentIdentity;
+                  readonly target: DeploymentTarget;
+                  readonly snapshot: DeploymentSnapshot;
+                }
+            ),
+            RegistryState,
+          ] => {
+            const record = state.records.get(id);
+            if (record === undefined) {
+              return [{ kind: "missing" }, state];
+            }
+            if (!isTerminal(record.status)) {
+              return [
+                {
+                  kind: "conflict",
+                  message:
+                    "Only succeeded or failed deployments can be deleted",
+                  conflictKind: "active_deployment",
+                },
+                state,
+              ];
+            }
+            if (record.deletion.state === "deleting") {
+              return [
+                {
+                  kind: "conflict",
+                  message: "Deletion is already in progress",
+                  conflictKind: "deletion_in_progress",
+                },
+                state,
+              ];
+            }
+            if (record.deletion.state === "deleted") {
+              return [
+                {
+                  kind: "conflict",
+                  message: "Deployment was already deleted",
+                  conflictKind: "already_deleted",
+                },
+                state,
+              ];
+            }
+            if (state.activeId !== null || state.activeDeletionId !== null) {
+              return [
+                {
+                  kind: "conflict",
+                  message: "Another deployment or deletion is active",
+                  conflictKind: "active_operation",
+                },
+                state,
+              ];
+            }
+            record.deletion = {
+              state: "deleting",
+              startedAt: now(),
+              finishedAt: null,
+            };
+            appendEvent(record, "info", "Deletion started");
+            return [
+              {
+                kind: "started",
+                identity: record.identity,
+                target: record.target,
+                snapshot: snapshotOf(record),
+              },
+              {
+                ...state,
+                activeDeletionId: id,
+              },
+            ];
+          },
+        );
+        switch (decision.kind) {
+          case "missing":
+            return yield* Effect.fail(
+              new ConnectorNotFound({
+                message: 'Deployment "' + id + '" was not found',
+                kind: "deployment",
+              }),
+            );
+          case "conflict":
+            return yield* Effect.fail(
+              new ConnectorConflict({
+                message: decision.message,
+                kind: decision.conflictKind,
+              }),
+            );
+          case "started":
+            yield* Effect.forkIn(
+              runDeletion(id, decision.identity, decision.target),
+              scope,
+            );
+            return decision.snapshot;
+        }
       });
 
       const revealPassword = Effect.fn("DeploymentService.revealPassword")(
@@ -497,7 +767,7 @@ export const makeDeploymentServiceLive = (
         },
       );
 
-      return { create, get, list, revealPassword };
+      return { create, delete: deleteDeployment, get, list, revealPassword };
     }),
   );
 };

@@ -62,6 +62,11 @@ const succeededSnapshot = (
   ],
   outputs,
   passwordReveal,
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
 });
 
 describe("password reveal state transitions", () => {

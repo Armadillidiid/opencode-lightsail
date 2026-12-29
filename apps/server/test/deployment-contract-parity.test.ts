@@ -4,6 +4,7 @@ import { DeploymentRequest } from "@opencode-bazook/contracts";
 import { configSchema, loadConfig } from "@opencode-bazook/infra";
 
 const environment = { CDK_DEFAULT_ACCOUNT: "123456789012" };
+const deploymentId = "123e4567-e89b-12d3-a456-426614174000";
 
 const decodeRequest = (input: unknown): DeploymentRequest =>
   Schema.decodeUnknownSync(DeploymentRequest)(input);
@@ -18,13 +19,24 @@ const contractAccepts = (input: unknown): boolean => {
 };
 
 const infraAccepts = (context: Record<string, unknown>): boolean =>
-  configSchema.safeParse({ ...context, environment }).success;
+  configSchema.safeParse({
+    deploymentId,
+    ...context,
+    environment,
+  }).success;
 
 const loadDecoded = (decoded: DeploymentRequest) =>
-  loadConfig((key) => Reflect.get(decoded, key), environment);
+  loadConfig(
+    (key) =>
+      key === "deploymentId" ? deploymentId : Reflect.get(decoded, key),
+    environment,
+  );
 
 const loadContext = (context: Record<string, unknown>) =>
-  loadConfig((key) => context[key], environment);
+  loadConfig(
+    (key) => (key === "deploymentId" ? deploymentId : context[key]),
+    environment,
+  );
 
 const fieldCases: ReadonlyArray<{
   readonly field: string;
@@ -71,7 +83,7 @@ const fieldCases: ReadonlyArray<{
   { field: "tailscaleHttpsPort", value: "443.0", accepted: false },
   {
     field: "tailscaleAuthKeyParameterName",
-    value: "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+    value: "/opencode-bazook/" + deploymentId + "/tailscale-auth-key",
     accepted: true,
   },
   {
@@ -181,7 +193,7 @@ describe("DeploymentRequest / infra config parity", () => {
       access: "funnel",
       httpsPort: 8443,
       authKeyParameterName:
-        "/opencode-bazook/opencode-bazook/tailscale-auth-key",
+        "/opencode-bazook/" + deploymentId + "/tailscale-auth-key",
     });
   });
 });

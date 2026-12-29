@@ -254,7 +254,14 @@ describe("deployment HTTP API", () => {
               assert.strictEqual(running.status, 200);
               const runningBody = yield* readSnapshot(running);
               assert.strictEqual(runningBody.id, created.id);
-              assert.strictEqual(runningBody.stackId, "OpenCodeBazook");
+              assert.match(
+                created.id,
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+              );
+              assert.strictEqual(
+                runningBody.stackId,
+                "OpenCodeBazook-" + created.id,
+              );
               assert.include(["queued", "running"], runningBody.status);
 
               yield* Deferred.succeed(gate, undefined);
@@ -304,6 +311,7 @@ describe("deployment HTTP API", () => {
               { tailscaleAuthKey: "tskey-secret" },
               { OPENCODE_PASSWORD: "password" },
               { stackId: "OtherStack" },
+              { stackId: "OpenCodeBazook" },
               { exposure: "invalid" },
               { backupRetentionDays: 0 },
               { dnsMode: "route53" },
@@ -407,12 +415,23 @@ describe("deployment HTTP API", () => {
         if (captured === undefined) {
           throw new Error("missing captured deployment input");
         }
+        const deploymentId = captured.config.deploymentId;
+        assert.match(
+          deploymentId,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        );
+        assert.strictEqual(captured.stackId, "OpenCodeBazook-" + deploymentId);
         assert.strictEqual(captured.account, "123456789012");
         assert.strictEqual(captured.profile, "dev");
         assert.strictEqual(captured.region, "us-east-1");
         assert.strictEqual(captured.config.instanceName, "bazook");
         assert.strictEqual(captured.config.region, "us-east-1");
+        assert.strictEqual(
+          captured.config.secretsParameterName,
+          "/opencode-bazook/" + deploymentId + "/secrets.env",
+        );
         assert.deepStrictEqual(captured.context, {
+          deploymentId,
           instanceName: "bazook",
           hostname: "oc.example.com",
         });
@@ -593,6 +612,10 @@ describe("deployment HTTP API", () => {
             );
             for (const summary of summaries) {
               assert.strictEqual(summary.status, "succeeded");
+              assert.strictEqual(
+                summary.stackId,
+                "OpenCodeBazook-" + summary.id,
+              );
               assert.isUndefined(Reflect.get(summary, "events"));
               assert.isUndefined(Reflect.get(summary, "outputs"));
               assert.isUndefined(Reflect.get(summary, "error"));

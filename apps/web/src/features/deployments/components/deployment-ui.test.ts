@@ -14,8 +14,8 @@ const noop = () => {};
 const snapshot = (
   overrides: Partial<DeploymentSnapshot> = {},
 ): DeploymentSnapshot => ({
-  id: "dep-1",
-  stackId: "OpenCodeBazook",
+  id: "123e4567-e89b-12d3-a456-426614174000",
+  stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
   status: "running",
   phase: "deploying",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -132,7 +132,10 @@ describe("deployment step components", () => {
     expect(html).toContain("Caddy HTTP");
     expect(html).toContain("Account default");
     expect(html).toContain("Region omitted from the deployment request");
-    expect(html).toContain("/opencode-bazook/opencode-bazook/secrets.env");
+    expect(html).toContain("Each deployment creates its own stack");
+    expect(html).toContain("OpenCodeBazook-&lt;deploymentId&gt;");
+    expect(html).toContain("/opencode-bazook/&lt;deploymentId&gt;/secrets.env");
+    expect(html).not.toContain("/opencode-bazook/opencode-bazook/secrets.env");
     expect(html).toContain("Account identity unavailable");
   });
 

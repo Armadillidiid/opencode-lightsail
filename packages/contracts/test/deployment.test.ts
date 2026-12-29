@@ -17,10 +17,11 @@ import {
 } from "../src/index.ts";
 
 describe("deployment contracts", () => {
-  it("decodes an empty request with the default stackId", () => {
-    expect(Schema.decodeUnknownSync(DeploymentRequest)({})).toEqual({
-      stackId: "OpenCodeBazook",
-    });
+  it("decodes an empty request without a stackId field", () => {
+    expect(Schema.decodeUnknownSync(DeploymentRequest)({})).toEqual({});
+    expect(Schema.decodeUnknownSync(DeploymentRequest)({})).not.toHaveProperty(
+      "stackId",
+    );
   });
 
   it("decodes all optional request fields and rejects invalid values", () => {
@@ -42,7 +43,6 @@ describe("deployment contracts", () => {
       tailscaleAuthKeyParameterName: "/opencode-bazook/box/auth",
       subnetId: "subnet-0123456789abcdef0",
       region: "eu-west-2",
-      stackId: "OpenCodeBazook",
     };
     expect(Schema.decodeUnknownSync(DeploymentRequest)(request)).toEqual(
       request,
@@ -53,9 +53,6 @@ describe("deployment contracts", () => {
     ).toThrow();
     expect(() =>
       Schema.decodeUnknownSync(DeploymentRequest)({ backupRetentionDays: 0 }),
-    ).toThrow();
-    expect(() =>
-      Schema.decodeUnknownSync(DeploymentRequest)({ stackId: "OtherStack" }),
     ).toThrow();
     expect(() =>
       Schema.decodeUnknownSync(DeploymentRequest)({ region: "not-a-region" }),
@@ -71,7 +68,6 @@ describe("deployment contracts", () => {
     ).toEqual({
       backupRetentionDays: 30,
       tailscaleHttpsPort: 443,
-      stackId: "OpenCodeBazook",
     });
     expect(
       Schema.decodeUnknownSync(DeploymentRequest)({
@@ -81,7 +77,6 @@ describe("deployment contracts", () => {
     ).toEqual({
       backupRetentionDays: 30,
       tailscaleHttpsPort: 8443,
-      stackId: "OpenCodeBazook",
     });
     for (const invalid of [
       { backupRetentionDays: "0" },
@@ -102,6 +97,11 @@ describe("deployment contracts", () => {
       Schema.decodeUnknownSync(DeploymentRequest, {
         onExcessProperty: "error",
       })({ secretAccessKey: "nope" }),
+    ).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(DeploymentRequest, {
+        onExcessProperty: "error",
+      })({ stackId: "OpenCodeBazook" }),
     ).toThrow();
   });
 
@@ -125,7 +125,7 @@ describe("deployment contracts", () => {
     expect(
       Schema.decodeUnknownSync(DeploymentSnapshot)({
         id: "123e4567-e89b-12d3-a456-426614174000",
-        stackId: "OpenCodeBazook",
+        stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
         status: "succeeded",
         phase: "finalizing",
         createdAt: "2026-01-01T00:00:00.000Z",
@@ -152,7 +152,7 @@ describe("deployment contracts", () => {
     expect(
       Schema.decodeUnknownSync(DeploymentSnapshot)({
         id: "123e4567-e89b-12d3-a456-426614174000",
-        stackId: "OpenCodeBazook",
+        stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
         status: "failed",
         phase: "deploying",
         createdAt: "2026-01-01T00:00:00.000Z",
@@ -279,7 +279,7 @@ describe("deployment contracts", () => {
   it("models deployment summaries without events or outputs", () => {
     const summary = Schema.decodeUnknownSync(DeploymentSummary)({
       id: "123e4567-e89b-12d3-a456-426614174000",
-      stackId: "OpenCodeBazook",
+      stackId: "OpenCodeBazook-123e4567-e89b-12d3-a456-426614174000",
       status: "queued",
       phase: "queued",
       createdAt: "2026-01-01T00:00:00.000Z",

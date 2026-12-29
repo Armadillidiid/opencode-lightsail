@@ -69,7 +69,7 @@ describe("Deployment password reveal", () => {
             );
             assert.strictEqual(
               calls[0]?.name,
-              "/opencode-bazook/opencode-bazook/secrets.env",
+              "/opencode-bazook/" + created.id + "/secrets.env",
             );
             const serialized = JSON.stringify(succeeded);
             assert.notInclude(serialized, secret);
@@ -432,6 +432,7 @@ describe("Deployment password reveal", () => {
               (snapshot) => snapshot.status === "failed",
             );
             assert.strictEqual(failed.status, "failed");
+            assert.strictEqual(failed.stackId, "OpenCodeBazook-" + first.id);
 
             const second = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
@@ -440,6 +441,11 @@ describe("Deployment password reveal", () => {
               (snapshot) => snapshot.status === "succeeded",
             );
             assert.deepStrictEqual(succeeded.outputs, outputs);
+            assert.strictEqual(
+              succeeded.stackId,
+              "OpenCodeBazook-" + second.id,
+            );
+            assert.notStrictEqual(failed.stackId, succeeded.stackId);
           }),
       );
     },

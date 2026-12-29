@@ -15,7 +15,7 @@ Recorded in [ADR 0006](../adr/0006-one-stack-per-deployment.md). [GLOSSARY.md](.
   - Tailscale auth key parameter `/opencode-bazook/<deploymentId>/tailscale-auth-key`;
   - EC2 key pair `opencode-bazook-<deploymentId>-key`;
   - stack `OpenCodeBazook-<deploymentId>`.
-  `instanceName` remains a display name/tag and may repeat across Deployments. Explicit request overrides remain operator responsibility.
+    `instanceName` remains a display name/tag and may repeat across Deployments. Explicit request overrides remain operator responsibility.
 - **Snapshot policy scoping.** Resource tags add `deployment=<deploymentId>` alongside `project=opencode-bazook` and `managed-by=cdk`; the DLM target tags include `deployment=<deploymentId>` so policies snapshots only their own Deployment's volume.
 - **Operator-owned access uniqueness.** Hostnames, Route 53 record names, and Tailscale hostnames must be unique per Deployment. No cross-stack uniqueness validation and no DNS retain behavior in this slice.
 - **Boundaries kept.** One active Deployment per connector remains. Records stay in memory with no restart discovery/persistence. A failed create/rollback stack remains for diagnostics and manual cleanup but no longer blocks the next Deployment. Existing manually deployed `OpenCodeBazook` stacks are left untouched. Client changes are copy/label only; no deployment history/list UI.

@@ -359,7 +359,8 @@ export const makeDeploymentServiceLive = (
         request: DeploymentRequest,
         identity: AwsIdentity,
       ) {
-        const validation = validateDeploymentRequest(request, identity);
+        const id = makeId();
+        const validation = validateDeploymentRequest(request, identity, id);
         if (Result.isFailure(validation)) {
           return yield* Effect.fail(
             new ConnectorInvalidRequest({
@@ -369,7 +370,6 @@ export const makeDeploymentServiceLive = (
           );
         }
         const validated = validation.success;
-        const id = makeId();
         const createdAt = now();
         const record: DeploymentRecord = {
           id,

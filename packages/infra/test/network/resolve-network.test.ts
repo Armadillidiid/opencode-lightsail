@@ -1,7 +1,5 @@
 import {
-  DescribeInstanceTypeOfferingsCommand,
   DescribeNatGatewaysCommand,
-  DescribeRouteTablesCommand,
   DescribeSubnetsCommand,
   DescribeVpcsCommand,
   type InstanceTypeOffering,
@@ -13,12 +11,11 @@ import {
 } from "@aws-sdk/client-ec2";
 import { describe, expect, it } from "vitest";
 import type { ExposureMode } from "../../lib/config/types.ts";
+import { resolveNetwork } from "../../lib/network/resolve-network.ts";
 import {
-  resolveNetwork,
-  type Ec2ClientLike,
-  type Ec2Command,
-  type Ec2Response,
-} from "../../lib/network/resolve-network.ts";
+  createFakeEc2Client as createClient,
+  type Ec2Scenario as Scenario,
+} from "../helpers/ec2-fake.ts";
 
 const REGION = "eu-west-2";
 const INSTANCE_TYPE = "t3.medium";
@@ -32,97 +29,6 @@ const IGW_ID = "igw-0123456789abcdef0";
 const NAT_GATEWAY_ID = "nat-0123456789abcdef0";
 
 type BlockPublicAccessMode = "off" | "block-bidirectional" | "block-ingress";
-
-interface Scenario {
-  readonly vpcs?: readonly Vpc[];
-  readonly subnets?: readonly Subnet[];
-  readonly routeTables?: readonly RouteTable[];
-  readonly offerings?: readonly InstanceTypeOffering[];
-  readonly natGateways?: readonly NatGateway[];
-  readonly natGatewayError?: boolean;
-  readonly subnetLookupErrorIds?: readonly string[];
-}
-
-interface FakeClient extends Ec2ClientLike {
-  readonly commands: Ec2Command[];
-}
-
-const createClient = (scenario: Scenario): FakeClient => {
-  const commands: Ec2Command[] = [];
-  return {
-    commands,
-    async send(command: Ec2Command): Promise<Ec2Response> {
-      commands.push(command);
-      if (command instanceof DescribeVpcsCommand) {
-        return { Vpcs: scenario.vpcs ?? [] };
-      }
-      if (command instanceof DescribeSubnetsCommand) {
-        const subnets = scenario.subnets ?? [];
-        if (command.input.SubnetIds !== undefined) {
-          const ids = command.input.SubnetIds;
-          const failedId = (scenario.subnetLookupErrorIds ?? []).find((id) =>
-            ids.includes(id),
-          );
-          if (failedId !== undefined) {
-            throw new Error(`Subnet lookup denied for "${failedId}"`);
-          }
-          return {
-            Subnets: subnets.filter(
-              (subnet) =>
-                subnet.SubnetId !== undefined && ids.includes(subnet.SubnetId),
-            ),
-          };
-        }
-        const vpcFilter = (command.input.Filters ?? []).find(
-          (filter) => filter.Name === "vpc-id",
-        );
-        if (vpcFilter?.Values !== undefined && vpcFilter.Values.length > 0) {
-          const values = vpcFilter.Values;
-          return {
-            Subnets: subnets.filter(
-              (subnet) =>
-                subnet.VpcId !== undefined && values.includes(subnet.VpcId),
-            ),
-          };
-        }
-        return { Subnets: subnets };
-      }
-      if (command instanceof DescribeRouteTablesCommand) {
-        const routeTables = scenario.routeTables ?? [];
-        const vpcFilter = (command.input.Filters ?? []).find(
-          (filter) => filter.Name === "vpc-id",
-        );
-        if (vpcFilter?.Values !== undefined && vpcFilter.Values.length > 0) {
-          const values = vpcFilter.Values;
-          return {
-            RouteTables: routeTables.filter(
-              (table) =>
-                table.VpcId !== undefined && values.includes(table.VpcId),
-            ),
-          };
-        }
-        return { RouteTables: routeTables };
-      }
-      if (command instanceof DescribeInstanceTypeOfferingsCommand) {
-        return { InstanceTypeOfferings: scenario.offerings ?? [] };
-      }
-      if (command instanceof DescribeNatGatewaysCommand) {
-        if (scenario.natGatewayError === true) {
-          throw new Error("UnauthorizedOperation: ec2:DescribeNatGateways");
-        }
-        const ids = command.input.NatGatewayIds ?? [];
-        return {
-          NatGateways: (scenario.natGateways ?? []).filter(
-            (gateway) =>
-              gateway.NatGatewayId !== undefined &&
-              ids.includes(gateway.NatGatewayId),
-          ),
-        };
-      }
-      throw new Error("Unexpected EC2 command in fake client");
-    },
-  };
-};
 
 const vpc = (overrides: Partial<Vpc> = {}): Vpc => ({
   VpcId: VPC_ID,

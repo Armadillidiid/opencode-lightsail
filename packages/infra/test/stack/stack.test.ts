@@ -7,11 +7,6 @@ import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
 import { publicPortsFor } from "../../lib/stack/constants.ts";
 import { resolveStackNetwork } from "../../lib/stack/network.ts";
-import type {
-  Ec2ClientLike,
-  Ec2Command,
-  Ec2Response,
-} from "../../lib/stack/network.ts";
 import { OpenCodeBazookStack } from "../../lib/stack/stack.ts";
 import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
@@ -21,6 +16,7 @@ import {
   USER_DATA_ENCODED_BUDGET_BYTES,
   userDataSizes,
 } from "../helpers.ts";
+import { createNetworkFakeClient } from "../helpers/ec2-fake.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -1035,56 +1031,7 @@ describe("OpenCodeBazookStack Tailscale NAT placement", () => {
 
 describe("resolveStackNetwork wiring", () => {
   it("delegates region, subnetId, instanceType, and exposure to the network resolver", async () => {
-    const calls: string[] = [];
-    const client: Ec2ClientLike = {
-      async send(command: Ec2Command): Promise<Ec2Response> {
-        calls.push(command.constructor.name);
-        switch (command.constructor.name) {
-          case "DescribeSubnetsCommand":
-            return {
-              Subnets: [
-                {
-                  SubnetId: "subnet-0123456789abcdef0",
-                  VpcId: "vpc-0123456789abcdef0",
-                  AvailabilityZone: "eu-west-2a",
-                  State: "available",
-                },
-              ],
-            };
-          case "DescribeRouteTablesCommand":
-            return {
-              RouteTables: [
-                {
-                  VpcId: "vpc-0123456789abcdef0",
-                  Routes: [
-                    {
-                      DestinationCidrBlock: "0.0.0.0/0",
-                      GatewayId: "igw-0123456789abcdef0",
-                      State: "active",
-                    },
-                  ],
-                  Associations: [
-                    {
-                      SubnetId: "subnet-0123456789abcdef0",
-                      Main: false,
-                    },
-                  ],
-                },
-              ],
-            };
-          case "DescribeInstanceTypeOfferingsCommand":
-            return {
-              InstanceTypeOfferings: [
-                { InstanceType: "t3.medium", Location: "eu-west-2a" },
-              ],
-            };
-          default:
-            throw new Error(
-              `Unexpected EC2 command: ${command.constructor.name}`,
-            );
-        }
-      },
-    };
+    const client = createNetworkFakeClient();
     const network = await resolveStackNetwork(
       {
         region: TEST_REGION,
@@ -1094,6 +1041,7 @@ describe("resolveStackNetwork wiring", () => {
       },
       { client },
     );
+    const calls = client.commands.map((command) => command.constructor.name);
     expect(network).toEqual(TEST_NETWORK);
     expect(calls).toContain("DescribeInstanceTypeOfferingsCommand");
     expect(calls).not.toContain("DescribeNatGatewaysCommand");
@@ -1104,65 +1052,12 @@ describe("resolveStackNetwork wiring", () => {
   });
 
   it("forwards exposure and returns NAT egress for Tailscale", async () => {
-    const calls: string[] = [];
-    const client: Ec2ClientLike = {
-      async send(command: Ec2Command): Promise<Ec2Response> {
-        calls.push(command.constructor.name);
-        switch (command.constructor.name) {
-          case "DescribeSubnetsCommand":
-            return {
-              Subnets: [
-                {
-                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
-                  AvailabilityZone: "eu-west-2b",
-                  State: "available",
-                },
-              ],
-            };
-          case "DescribeRouteTablesCommand":
-            return {
-              RouteTables: [
-                {
-                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
-                  Routes: [
-                    {
-                      DestinationCidrBlock: "0.0.0.0/0",
-                      NatGatewayId: "nat-0123456789abcdef0",
-                      State: "active",
-                    },
-                  ],
-                  Associations: [
-                    {
-                      SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                      Main: false,
-                    },
-                  ],
-                },
-              ],
-            };
-          case "DescribeNatGatewaysCommand":
-            return {
-              NatGateways: [
-                {
-                  NatGatewayId: "nat-0123456789abcdef0",
-                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
-                },
-              ],
-            };
-          case "DescribeInstanceTypeOfferingsCommand":
-            return {
-              InstanceTypeOfferings: [
-                { InstanceType: "t3.medium", Location: "eu-west-2b" },
-              ],
-            };
-          default:
-            throw new Error(
-              `Unexpected EC2 command: ${command.constructor.name}`,
-            );
-        }
-      },
-    };
+    const client = createNetworkFakeClient({
+      egressKind: "nat",
+      vpcId: "vpc-0aaaaaaaaaaaaaaaa",
+      subnetId: "subnet-0aaaaaaaaaaaaaaaa",
+      availabilityZone: "eu-west-2b",
+    });
     const network = await resolveStackNetwork(
       {
         region: TEST_REGION,
@@ -1172,6 +1067,7 @@ describe("resolveStackNetwork wiring", () => {
       },
       { client },
     );
+    const calls = client.commands.map((command) => command.constructor.name);
     expect(network).toEqual(TEST_NAT_NETWORK);
     expect(calls).toContain("DescribeNatGatewaysCommand");
   });

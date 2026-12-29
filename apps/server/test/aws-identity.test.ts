@@ -5,8 +5,10 @@ import { HttpApiMiddleware, HttpApiTest } from "effect/http-api";
 import { Api, ConnectorAuth } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { schemaErrorLayer } from "../src/http/errors.ts";
 import { ApiLive, ConnectorApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const testToken = "test-connector-token";
 const identity = {
@@ -17,7 +19,12 @@ const identity = {
 } as const;
 
 const ConnectorServerLayer = ConnectorApiLive.pipe(
-  HttpRouter.provideRequest(AwsIdentity.layerOf(identity)),
+  HttpRouter.provideRequest(
+    Layer.mergeAll(
+      AwsIdentity.layerOf(identity),
+      DeploymentService.layerOf(UnusedDeploymentService),
+    ),
+  ),
   Layer.provide(ConnectorToken.layerOf(testToken)),
 );
 
@@ -34,7 +41,12 @@ const missingClient = HttpApiMiddleware.layerClient(
 );
 
 const RawApiLayer = ApiLive.pipe(
-  HttpRouter.provideRequest(AwsIdentity.layerOf(identity)),
+  HttpRouter.provideRequest(
+    Layer.mergeAll(
+      AwsIdentity.layerOf(identity),
+      DeploymentService.layerOf(UnusedDeploymentService),
+    ),
+  ),
   Layer.provide(ConnectorToken.layerOf(testToken)),
   Layer.provide(HttpServer.layerServices),
 );

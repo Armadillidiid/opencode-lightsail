@@ -15,6 +15,7 @@ import {
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity as AwsIdentityService } from "../src/aws/identity.ts";
 import {
+  CdkToolkit,
   CdkToolkitError,
   type CdkToolkitAdapter,
   type CdkToolkitDeploymentInput,
@@ -45,7 +46,9 @@ const outputs: DeploymentOutputs = {
 type Handler = (request: Request) => Promise<Response>;
 
 const makeServiceLayer = (adapter: CdkToolkitAdapter) =>
-  makeDeploymentServiceLive({ toolkit: adapter });
+  makeDeploymentServiceLive().pipe(
+    Layer.provide(Layer.succeed(CdkToolkit, adapter)),
+  );
 
 const makeRawLayer = (service: DeploymentServiceService) =>
   ApiLive.pipe(

@@ -13,7 +13,9 @@ import {
   makeConnectorSecurityPolicy,
 } from "../src/http/security.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
+import { DeploymentService } from "../src/deployments/service.ts";
 import { ApiLive } from "../src/server.ts";
+import { UnusedDeploymentService } from "./helpers/deployment.ts";
 
 const TestToken = "security-test-token";
 const TestIdentity = {
@@ -38,7 +40,12 @@ const TestAppLayer = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  HttpRouter.provideRequest(AwsIdentity.layerOf(TestIdentity)),
+  HttpRouter.provideRequest(
+    Layer.mergeAll(
+      AwsIdentity.layerOf(TestIdentity),
+      DeploymentService.layerOf(UnusedDeploymentService),
+    ),
+  ),
   Layer.provide(ConnectorToken.layerOf(TestToken)),
   Layer.provide(HttpServer.layerServices),
 );

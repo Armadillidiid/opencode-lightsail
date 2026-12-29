@@ -49,7 +49,9 @@ const withService = <A, E>(
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        makeDeploymentServiceLive({ ...options, toolkit: adapter }),
+        makeDeploymentServiceLive(options).pipe(
+          Layer.provide(Layer.succeed(CdkToolkit, adapter)),
+        ),
       );
       return yield* f(Context.get(context, DeploymentService));
     }),
@@ -231,6 +233,37 @@ describe("DeploymentService", () => {
           }),
       ),
   );
+
+  it.live("maps non-toolkit errors without duck-typing an error kind", () =>
+    withService(
+      {
+        deploy: () =>
+          Effect.die(
+            Object.assign(new Error("unexpected crash"), { kind: "deploy" }),
+          ),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const created = yield* service.create(makeRequest(), identity);
+          const failed = yield* waitForSnapshot(
+            service,
+            created.id,
+            (snapshot) => snapshot.status === "failed",
+          );
+          assert.deepStrictEqual(failed.error, {
+            message: "unexpected crash",
+          });
+          assert.isUndefined(failed.error?.kind);
+        }),
+    ),
+  );
+
+  it("requires CdkToolkit in the production layer type", () => {
+    // @ts-expect-error DeploymentServiceLive requires a CdkToolkit layer
+    const missing: Layer.Layer<DeploymentService, never, never> =
+      DeploymentServiceLive;
+    assert.strictEqual(missing, DeploymentServiceLive);
+  });
 
   it.live(
     "marks output retrieval failures failed while keeping finalizing phase",

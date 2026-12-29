@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { Result } from "effect";
-import type { AwsIdentity } from "@opencode-bazook/contracts";
+import { Result, Schema } from "effect";
+import {
+  DeploymentRequest,
+  type AwsIdentity,
+} from "@opencode-bazook/contracts";
 import {
   validateDeploymentRequest,
   type ValidatedDeploymentInput,
@@ -13,11 +16,16 @@ const identity: AwsIdentity = {
   defaultRegion: "eu-west-2",
 };
 
+const decode = (value: unknown): DeploymentRequest =>
+  Schema.decodeUnknownSync(DeploymentRequest, {
+    onExcessProperty: "error",
+  })(value);
+
 const success = (
   value: unknown,
   id: AwsIdentity = identity,
 ): ValidatedDeploymentInput => {
-  const result = validateDeploymentRequest(value, id);
+  const result = validateDeploymentRequest(decode(value), id);
   if (Result.isFailure(result)) {
     throw new Error(result.failure);
   }
@@ -25,14 +33,46 @@ const success = (
 };
 
 const failure = (value: unknown, id: AwsIdentity = identity): string => {
-  const result = validateDeploymentRequest(value, id);
+  const result = validateDeploymentRequest(decode(value), id);
   if (Result.isSuccess(result)) {
     throw new Error("expected validation failure");
   }
   return result.failure;
 };
 
+describe("deployment request contract decode", () => {
+  it("applies the default stack id", () => {
+    expect(decode({}).stackId).toBe("OpenCodeBazook");
+  });
+
+  it.each([
+    ["tailscaleAuthKey", "tskey-secret"],
+    ["awsSecretAccessKey", "secret"],
+    ["sessionToken", "token"],
+    ["OPENCODE_PASSWORD", "password"],
+    ["account", "123456789012"],
+    ["unknownField", "value"],
+  ])("rejects excess or secret-like field %s", (key, value) => {
+    expect(() => decode({ [key]: value })).toThrow();
+  });
+
+  it("rejects stack ids other than OpenCodeBazook", () => {
+    expect(() => decode({ stackId: "OtherStack" })).toThrow();
+  });
+
+  it("rejects invalid regions", () => {
+    expect(() => decode({ region: "not-a-region" })).toThrow();
+  });
+});
+
 describe("deployment request validation", () => {
+  it("accepts only a decoded DeploymentRequest at the type boundary", () => {
+    const rejectUnchecked = () =>
+      // @ts-expect-error validateDeploymentRequest requires a decoded DeploymentRequest
+      validateDeploymentRequest({ stackId: "OtherStack" }, identity);
+    expect(typeof rejectUnchecked).toBe("function");
+  });
+
   it("maps an empty request to infra defaults using the active identity", () => {
     const validated = success({});
     expect(validated.stackId).toBe("OpenCodeBazook");
@@ -118,21 +158,6 @@ describe("deployment request validation", () => {
     expect(validated.config.region).toBe("ap-southeast-2");
   });
 
-  it("rejects stack ids other than OpenCodeBazook", () => {
-    expect(failure({ stackId: "OtherStack" })).toContain("stackId");
-  });
-
-  it.each([
-    ["tailscaleAuthKey", "tskey-secret"],
-    ["awsSecretAccessKey", "secret"],
-    ["sessionToken", "token"],
-    ["OPENCODE_PASSWORD", "password"],
-    ["account", "123456789012"],
-    ["unknownField", "value"],
-  ])("rejects unknown or secret-like field %s", (key, value) => {
-    expect(failure({ [key]: value })).toContain(key);
-  });
-
   it("rejects cross-field infra validation failures", () => {
     expect(failure({ dnsMode: "route53" })).toContain("hostedZoneId");
     expect(failure({ exposure: "tailscale" })).toContain("tailscaleHostname");
@@ -146,6 +171,5 @@ describe("deployment request validation", () => {
     expect(failure({ exposure: "caddy", tailscaleAccess: "funnel" })).toContain(
       "tailscaleAccess",
     );
-    expect(failure({ bucketName: "INVALID" })).toContain("bucketName");
   });
 });

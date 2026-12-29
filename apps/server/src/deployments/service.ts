@@ -1,14 +1,4 @@
-import {
-  Cause,
-  Context,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Ref,
-  Result,
-  Schema,
-} from "effect";
+import { Cause, Context, Effect, Exit, Layer, Ref, Result } from "effect";
 import {
   ConnectorConflict,
   ConnectorInvalidRequest,
@@ -27,17 +17,15 @@ import {
   type DeploymentStatus,
 } from "@opencode-bazook/contracts";
 import { redactLogText } from "../http/logging.ts";
-import {
-  CdkToolkit,
-  CdkToolkitError,
-  createCdkToolkitAdapter,
-  type CdkToolkitAdapter,
-} from "./cdk-toolkit.ts";
+import { CdkToolkit, CdkToolkitError } from "./cdk-toolkit.ts";
 import {
   MaxDeploymentEvents,
   sanitizeDeploymentEventMessage,
 } from "./events.ts";
-import { validateDeploymentRequest } from "./request.ts";
+import {
+  validateDeploymentRequest,
+  type ValidatedDeploymentInput,
+} from "./request.ts";
 
 const FinishedRetentionLimit = 20;
 
@@ -95,7 +83,6 @@ export class DeploymentService extends Context.Service<
 export interface DeploymentServiceOptions {
   readonly now?: () => string;
   readonly makeId?: () => string;
-  readonly toolkit?: CdkToolkitAdapter;
 }
 
 const isTerminal = (status: DeploymentStatus): boolean =>
@@ -118,37 +105,10 @@ const snapshotOf = (
   afterSeq = 0,
 ): DeploymentSnapshot => ({
   ...baseRecordView(record),
-  events: record.events
-    .filter((event) => event.seq > afterSeq)
-    .map((event) => ({
-      seq: event.seq,
-      timestamp: event.timestamp,
-      level: event.level,
-      message: event.message,
-    })),
-  ...(record.outputs === undefined
-    ? {}
-    : {
-        outputs: {
-          PublicIp: record.outputs.PublicIp,
-          BucketName: record.outputs.BucketName,
-          Hostname: record.outputs.Hostname,
-          InstanceName: record.outputs.InstanceName,
-          OpenCodeUrl: record.outputs.OpenCodeUrl,
-        },
-      }),
-  ...(record.error === undefined
-    ? {}
-    : {
-        error:
-          record.error.kind === undefined
-            ? { message: record.error.message }
-            : { message: record.error.message, kind: record.error.kind },
-      }),
+  events: record.events.filter((event) => event.seq > afterSeq),
+  ...(record.outputs === undefined ? {} : { outputs: record.outputs }),
+  ...(record.error === undefined ? {} : { error: record.error }),
 });
-
-const summaryOf = (record: DeploymentRecord): DeploymentSummary =>
-  baseRecordView(record);
 
 const pruneFinished = (
   records: ReadonlyMap<string, DeploymentRecord>,
@@ -175,32 +135,21 @@ const describeFailure = (
     return { message: error.message, kind: error.kind };
   }
   if (error instanceof Error) {
-    const kind =
-      "kind" in error && Schema.is(DeploymentErrorKind)(error.kind)
-        ? error.kind
-        : undefined;
-    return kind === undefined
-      ? { message: error.message }
-      : { message: error.message, kind };
+    return { message: error.message };
   }
   return { message: String(error) };
 };
 
 export const makeDeploymentServiceLive = (
   options: DeploymentServiceOptions = {},
-): Layer.Layer<DeploymentService> => {
+): Layer.Layer<DeploymentService, never, CdkToolkit> => {
   const now = options.now ?? (() => new Date().toISOString());
   const makeId = options.makeId ?? (() => crypto.randomUUID());
 
   return Layer.effect(
     DeploymentService,
     Effect.gen(function* () {
-      let toolkit = options.toolkit;
-      if (toolkit === undefined) {
-        const providedToolkit = yield* Effect.serviceOption(CdkToolkit);
-        toolkit =
-          Option.getOrUndefined(providedToolkit) ?? createCdkToolkitAdapter();
-      }
+      const toolkit = yield* CdkToolkit;
       const scope = yield* Effect.scope;
       const stateRef = yield* Ref.make<RegistryState>({
         records: new Map(),
@@ -313,11 +262,7 @@ export const makeDeploymentServiceLive = (
       const runDeployment = (
         id: string,
         stackId: string,
-        validated: ReturnType<
-          typeof validateDeploymentRequest
-        > extends Result.Result<infer Success, string>
-          ? Success
-          : never,
+        validated: ValidatedDeploymentInput,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
           yield* updateRecord(id, (record) => {
@@ -414,7 +359,7 @@ export const makeDeploymentServiceLive = (
         const state = yield* Ref.get(stateRef);
         return [...state.records.values()]
           .sort((left, right) => right.order - left.order)
-          .map(summaryOf);
+          .map(baseRecordView);
       });
 
       const get = Effect.fn("DeploymentService.get")(function* (
@@ -440,5 +385,8 @@ export const makeDeploymentServiceLive = (
   );
 };
 
-export const DeploymentServiceLive: Layer.Layer<DeploymentService> =
-  makeDeploymentServiceLive();
+export const DeploymentServiceLive: Layer.Layer<
+  DeploymentService,
+  never,
+  CdkToolkit
+> = makeDeploymentServiceLive();

@@ -19,6 +19,7 @@ import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
+import { CdkToolkitLive } from "./deployments/cdk-toolkit.ts";
 import {
   DeploymentService,
   DeploymentServiceLive,
@@ -117,7 +118,6 @@ export const ConnectorHandlers = HttpApiBuilder.group(
 export const ConnectorApiLive = ConnectorHandlers.pipe(
   Layer.provide(schemaErrorLayer),
   Layer.provideMerge(ConnectorAuthLive),
-  HttpRouter.provideRequest(DeploymentServiceLive),
 );
 
 export const ApiLive = HttpApiBuilder.layer(Api).pipe(
@@ -152,6 +152,7 @@ export const makeServerLiveForToken = (
   identity: AwsIdentityService,
 ) =>
   HttpRouter.serve(AppLive).pipe(
+    Layer.provide(DeploymentServiceLive.pipe(Layer.provide(CdkToolkitLive))),
     Layer.provide(AwsIdentity.layerOf(identity)),
     Layer.provide(ConnectorToken.layerOf(token)),
     Layer.provide(Layer.succeed(ConnectorConfig, config)),

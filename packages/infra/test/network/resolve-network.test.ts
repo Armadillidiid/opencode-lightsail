@@ -822,6 +822,72 @@ describe("resolveNetwork", () => {
     expect(discoveryNames).not.toContain("DescribeNatGatewaysCommand");
   });
 
+  it("validates preferred IGW candidates before lower-ID NAT candidates without NAT gateway lookups", async () => {
+    const client = createClient({
+      vpcs: [vpc()],
+      subnets: [
+        subnet({ SubnetId: LOW_SUBNET_ID }),
+        subnet({ SubnetId: HIGH_SUBNET_ID }),
+      ],
+      routeTables: [
+        routeTableFor(LOW_SUBNET_ID, [natRoute()]),
+        routeTableFor(HIGH_SUBNET_ID, [igwRoute()]),
+      ],
+      offerings: [offering()],
+      natGateways: [natGateway()],
+    });
+    const result = await resolveNetwork(
+      {
+        region: REGION,
+        instanceType: INSTANCE_TYPE,
+        exposure: "tailscale",
+      },
+      { client },
+    );
+    expect(result).toEqual({
+      vpcId: VPC_ID,
+      subnetId: HIGH_SUBNET_ID,
+      availabilityZone: AZ,
+      egressKind: "igw",
+    });
+    expect(
+      client.commands.some(
+        (command) => command instanceof DescribeNatGatewaysCommand,
+      ),
+    ).toBe(false);
+  });
+
+  it("caches instance-type offering lookups per Availability Zone", async () => {
+    const client = createClient({
+      vpcs: [vpc()],
+      subnets: [
+        subnet({ SubnetId: LOW_SUBNET_ID }),
+        subnet({ SubnetId: HIGH_SUBNET_ID }),
+      ],
+      routeTables: [
+        routeTableFor(LOW_SUBNET_ID, [igwRoute()]),
+        routeTableFor(HIGH_SUBNET_ID, [igwRoute()]),
+      ],
+      offerings: [],
+    });
+    await expect(
+      resolveNetwork(
+        {
+          region: REGION,
+          instanceType: INSTANCE_TYPE,
+          exposure: "caddy",
+        },
+        { client },
+      ),
+    ).rejects.toThrow(
+      /Availability Zone "eu-west-2a" does not offer instance type "t3.medium"/,
+    );
+    const offeringCommands = client.commands.filter(
+      (command) => command instanceof DescribeInstanceTypeOfferingsCommand,
+    );
+    expect(offeringCommands).toHaveLength(1);
+  });
+
   it("checks the NAT gateway subnet with DescribeNatGateways and rejects block-bidirectional", async () => {
     for (const options of [{ subnetId: SUBNET_ID }, {}]) {
       const gatewayBlockedClient = createClient({

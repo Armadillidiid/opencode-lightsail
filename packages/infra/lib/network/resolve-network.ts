@@ -355,11 +355,11 @@ const validateNatCutoff = async (
   );
 };
 
-const validateInstanceTypeOffering = async (
+const queryInstanceTypeOffering = async (
   client: Ec2ClientLike,
   availabilityZone: string,
   instanceType: string,
-): Promise<void> => {
+): Promise<boolean> => {
   const response = await client.send(
     new DescribeInstanceTypeOfferingsCommand({
       LocationType: "availability-zone",
@@ -369,13 +369,30 @@ const validateInstanceTypeOffering = async (
       ],
     }),
   );
-  const offered = (response.InstanceTypeOfferings ?? []).some(
+  return (response.InstanceTypeOfferings ?? []).some(
     (offering) =>
       (offering.InstanceType === undefined ||
         offering.InstanceType === instanceType) &&
       (offering.Location === undefined ||
         offering.Location === availabilityZone),
   );
+};
+
+const validateInstanceTypeOffering = async (
+  client: Ec2ClientLike,
+  availabilityZone: string,
+  instanceType: string,
+  cache: Map<string, boolean>,
+): Promise<void> => {
+  let offered = cache.get(availabilityZone);
+  if (offered === undefined) {
+    offered = await queryInstanceTypeOffering(
+      client,
+      availabilityZone,
+      instanceType,
+    );
+    cache.set(availabilityZone, offered);
+  }
   if (!offered) {
     throw new Error(
       `Availability Zone "${availabilityZone}" does not offer instance type "${instanceType}"`,
@@ -459,58 +476,99 @@ const resolveVpc = async (
   return onlyVpc;
 };
 
-const validateSubnetBasics = (subnet: Subnet, region: string): void => {
-  if (subnet.SubnetId === undefined || subnet.VpcId === undefined) {
+interface SubnetIdentity {
+  readonly subnet: Subnet;
+  readonly subnetId: string;
+  readonly vpcId: string;
+  readonly availabilityZone: string;
+}
+
+const readSubnetIdentity = (subnet: Subnet, region: string): SubnetIdentity => {
+  const {
+    SubnetId: subnetId,
+    VpcId: vpcId,
+    AvailabilityZone: availabilityZone,
+  } = subnet;
+  if (subnetId === undefined || vpcId === undefined) {
     throw new Error(
       `Subnet in region "${region}" is missing SubnetId or VpcId`,
     );
   }
   if (subnet.State !== undefined && subnet.State !== AWS_AVAILABLE_STATE) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" is not available (state: ${subnet.State})`,
+      `Subnet "${subnetId}" is not available (state: ${subnet.State})`,
     );
   }
-  if (
-    subnet.AvailabilityZone === undefined ||
-    subnet.AvailabilityZone.length === 0
-  ) {
+  if (availabilityZone === undefined || availabilityZone.length === 0) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" does not report an Availability Zone`,
+      `Subnet "${subnetId}" does not report an Availability Zone`,
     );
   }
+  return { subnet, subnetId, vpcId, availabilityZone };
 };
 
-const validateSubnet = async (
-  client: Ec2ClientLike,
-  subnet: Subnet,
+interface ClassifiedSubnetCandidate extends SubnetIdentity {
+  readonly route: ClassifiedRoute;
+}
+
+const classifySubnetCandidate = (
+  identity: SubnetIdentity,
   routeTables: readonly RouteTable[],
+  exposure: ExposureMode,
+): ClassifiedSubnetCandidate => {
+  const routeTable = activeRouteTableFor(
+    routeTables,
+    identity.subnetId,
+    identity.vpcId,
+  );
+  const route = validateDefaultRoute(routeTable, identity.subnetId);
+  validateExposureCompatibility(exposure, identity.subnetId, route);
+  return { ...identity, route };
+};
+
+const egressRank = (kind: EgressKind): number => (kind === "igw" ? 0 : 1);
+
+const compareCandidates = (
+  left: ClassifiedSubnetCandidate,
+  right: ClassifiedSubnetCandidate,
+): number =>
+  egressRank(left.route.kind) - egressRank(right.route.kind) ||
+  left.subnetId.localeCompare(right.subnetId);
+
+const validateCandidate = async (
+  client: Ec2ClientLike,
+  candidate: ClassifiedSubnetCandidate,
   natState: NatCutoffState,
   instanceType: string,
-  exposure: ExposureMode,
+  offeringCache: Map<string, boolean>,
 ): Promise<ResolvedNetwork> => {
-  const {
-    SubnetId: subnetId,
-    VpcId: vpcId,
-    AvailabilityZone: availabilityZone,
-  } = subnet;
-  if (
-    subnetId === undefined ||
-    vpcId === undefined ||
-    availabilityZone === undefined
-  ) {
-    throw new Error("Subnet is missing required identifiers after validation");
-  }
-  const routeTable = activeRouteTableFor(routeTables, subnetId, vpcId);
-  const route = validateDefaultRoute(routeTable, subnetId);
-  validateExposureCompatibility(exposure, subnetId, route);
-  if (route.kind === "igw") {
-    validateIgwBlockPublicAccess(subnet, vpcId);
+  if (candidate.route.kind === "igw") {
+    validateIgwBlockPublicAccess(candidate.subnet, candidate.vpcId);
   } else {
-    await validateNatCutoff(client, route, vpcId, subnetId, natState);
+    await validateNatCutoff(
+      client,
+      candidate.route,
+      candidate.vpcId,
+      candidate.subnetId,
+      natState,
+    );
   }
-  await validateInstanceTypeOffering(client, availabilityZone, instanceType);
-  return { vpcId, subnetId, availabilityZone, egressKind: route.kind };
+  await validateInstanceTypeOffering(
+    client,
+    candidate.availabilityZone,
+    instanceType,
+    offeringCache,
+  );
+  return {
+    vpcId: candidate.vpcId,
+    subnetId: candidate.subnetId,
+    availabilityZone: candidate.availabilityZone,
+    egressKind: candidate.route.kind,
+  };
 };
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 /**
  * Resolves an existing IPv4 subnet in the target region.
@@ -537,21 +595,19 @@ export const resolveNetwork = async (
 
   if (input.subnetId !== undefined) {
     const subnet = await describeExplicitSubnet(client, region, input.subnetId);
-    validateSubnetBasics(subnet, region);
-    const vpcId = subnet.VpcId;
-    if (vpcId === undefined) {
-      throw new Error(
-        `Subnet "${input.subnetId}" is missing VpcId in region "${region}"`,
-      );
-    }
-    const routeTables = await describeRouteTablesForVpc(client, vpcId);
-    return validateSubnet(
-      client,
-      subnet,
+    const identity = readSubnetIdentity(subnet, region);
+    const routeTables = await describeRouteTablesForVpc(client, identity.vpcId);
+    const candidate = classifySubnetCandidate(
+      identity,
       routeTables,
+      input.exposure,
+    );
+    return validateCandidate(
+      client,
+      candidate,
       createNatCutoffState([subnet]),
       input.instanceType,
-      input.exposure,
+      new Map(),
     );
   }
 
@@ -569,31 +625,37 @@ export const resolveNetwork = async (
     );
   }
   const routeTables = await describeRouteTablesForVpc(client, vpcId);
-  const natState = createNatCutoffState(subnets);
   const failures: string[] = [];
   const sortedSubnets = [...subnets].sort((a, b) =>
     (a.SubnetId ?? "").localeCompare(b.SubnetId ?? ""),
   );
-  let natCandidate: ResolvedNetwork | undefined;
+  const candidates: ClassifiedSubnetCandidate[] = [];
   for (const subnet of sortedSubnets) {
     try {
-      validateSubnetBasics(subnet, region);
-      const candidate = await validateSubnet(
-        client,
-        subnet,
-        routeTables,
-        natState,
-        input.instanceType,
-        input.exposure,
+      const identity = readSubnetIdentity(subnet, region);
+      candidates.push(
+        classifySubnetCandidate(identity, routeTables, input.exposure),
       );
-      if (candidate.egressKind === "igw") return candidate;
-      if (natCandidate === undefined) natCandidate = candidate;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(message);
+      failures.push(errorMessage(error));
     }
   }
-  if (natCandidate !== undefined) return natCandidate;
+  candidates.sort(compareCandidates);
+  const natState = createNatCutoffState(subnets);
+  const offeringCache = new Map<string, boolean>();
+  for (const candidate of candidates) {
+    try {
+      return await validateCandidate(
+        client,
+        candidate,
+        natState,
+        input.instanceType,
+        offeringCache,
+      );
+    } catch (error) {
+      failures.push(errorMessage(error));
+    }
+  }
   const label =
     input.exposure === "caddy"
       ? "No usable internet-gateway subnet found"

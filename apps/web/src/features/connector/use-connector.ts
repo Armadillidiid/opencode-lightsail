@@ -1,101 +1,36 @@
-import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { useEffect, useState } from "react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   authenticateConnectorAtom,
   clearConnectorAuthErrorAtom,
   connectorAuthErrorAtom,
+  connectorHealthPortAtom,
   connectorHealthStateAtom,
+  connectorRetryAttemptsAtom,
   connectorStateAtom,
   disconnectConnectorAtom,
-  initializeConnectorAtom,
   probeConnectorHealthAtom,
   revalidateConnectorAtom,
 } from "#/lib/connector.ts";
 import {
-  ConnectorHealthIntervalMs,
-  ConnectorRetryIntervalMs,
-  connectorStatePort,
   healthProbePort,
   retryRevalidateArg,
   shouldAutoRetry,
   shouldProbeHealth,
-  shouldResetRetryAttempts,
-} from "./retry-policy.ts";
+} from "#/lib/connector-policy.ts";
 
-export interface UseConnectorOptions {
-  /**
-   * The port currently entered on the Connect gate. Valid ports are probed
-   * through the unauthenticated health endpoint while disconnected.
-   */
-  readonly healthPort?: number;
-}
-
-interface RetryAttempts {
-  readonly attempts: number;
-  readonly port: number;
-}
-
-export function useConnector(options: UseConnectorOptions = {}) {
-  useAtomMount(initializeConnectorAtom);
+export function useConnector() {
   const state = useAtomValue(connectorStateAtom);
   const healthState = useAtomValue(connectorHealthStateAtom);
   const authError = useAtomValue(connectorAuthErrorAtom);
+  const attempts = useAtomValue(connectorRetryAttemptsAtom);
+  const healthPort = useAtomValue(connectorHealthPortAtom);
   const revalidateConnector = useAtomSet(revalidateConnectorAtom);
   const disconnectConnector = useAtomSet(disconnectConnectorAtom);
   const authenticateConnector = useAtomSet(authenticateConnectorAtom);
   const clearAuthError = useAtomSet(clearConnectorAuthErrorAtom);
   const probeConnectorHealth = useAtomSet(probeConnectorHealthAtom);
-  const [retryAttempts, setRetryAttempts] = useState<RetryAttempts | null>(
-    null,
-  );
-
-  // Reset the attempt counter when leaving the retry cycle or changing target
-  // port, while preserving it across the transient connecting state.
-  const retryPort = connectorStatePort(state);
-  if (shouldAutoRetry(state)) {
-    if (
-      retryPort !== undefined &&
-      (retryAttempts === null || retryAttempts.port !== retryPort)
-    ) {
-      setRetryAttempts({ attempts: 0, port: retryPort });
-    }
-  } else if (
-    retryAttempts !== null &&
-    shouldResetRetryAttempts(retryAttempts.port, state)
-  ) {
-    setRetryAttempts(null);
-  }
-
-  // Auto-retry retryable stored/manual credentials about every two seconds.
-  useEffect(() => {
-    if (!shouldAutoRetry(state)) {
-      return;
-    }
-    const arg = retryRevalidateArg(state);
-    const timer = setInterval(() => {
-      setRetryAttempts((previous) =>
-        previous === null
-          ? previous
-          : { ...previous, attempts: previous.attempts + 1 },
-      );
-      revalidateConnector(arg);
-    }, ConnectorRetryIntervalMs);
-    return () => clearInterval(timer);
-  }, [state, revalidateConnector]);
-
-  // While disconnected, probe the unauthenticated health endpoint immediately
-  // and on port changes, then poll until a token is supplied or state changes.
-  const probePort = healthProbePort(state, options.healthPort);
-  useEffect(() => {
-    if (probePort === undefined) {
-      return;
-    }
-    probeConnectorHealth(probePort);
-    const timer = setInterval(() => {
-      probeConnectorHealth(probePort);
-    }, ConnectorHealthIntervalMs);
-    return () => clearInterval(timer);
-  }, [probePort, probeConnectorHealth]);
+  const setHealthPort = useAtomSet(connectorHealthPortAtom);
+  const probePort = healthProbePort(state, healthPort);
 
   const retry = () => {
     revalidateConnector(retryRevalidateArg(state));
@@ -130,7 +65,8 @@ export function useConnector(options: UseConnectorOptions = {}) {
     state,
     healthState,
     authError,
-    attempts: retryAttempts?.attempts ?? 0,
+    attempts,
+    setHealthPort,
     retry,
     check,
     probeHealth,

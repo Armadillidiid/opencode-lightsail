@@ -11,7 +11,7 @@ import {
   shouldProbeHealth,
   shouldResetRetryAttempts,
   visibleHealthState,
-} from "./retry-policy.ts";
+} from "./connector-policy.ts";
 
 const descriptor = { name: "bazook", version: "1.2.3" };
 

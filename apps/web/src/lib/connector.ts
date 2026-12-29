@@ -15,8 +15,17 @@ import {
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import { Effect, Layer, Option, Redacted, Result, type Duration } from "effect";
+import { Duration, Effect, Layer, Option, Redacted, Result } from "effect";
 import { Atom } from "effect/reactivity";
+import {
+  ConnectorHealthIntervalMs,
+  ConnectorRetryIntervalMs,
+  connectorStatePort,
+  healthProbePort,
+  retryRevalidateArg,
+  shouldAutoRetry,
+  shouldResetRetryAttempts,
+} from "#/lib/connector-policy.ts";
 import {
   connectorConnectedSnapshot,
   describeConnectorFailure,
@@ -43,13 +52,28 @@ interface ConnectorCandidate {
   readonly credentials: ConnectorCredentials;
 }
 
+interface RetryProgress {
+  readonly attempts: number;
+  readonly port: number;
+}
+
+interface ConnectorAtomWriter {
+  set<R, W>(atom: Atom.Writable<R, W>, value: W): void;
+}
+
 export interface ConnectorAtomsOptions {
   readonly sessionStorage?: ConnectorKeyValueStorage | null;
   readonly fetch?: typeof globalThis.fetch;
   readonly timeout?: Duration.Input;
+  readonly retryInterval?: Duration.Input;
+  readonly healthInterval?: Duration.Input;
 }
 
 export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
+  const retryInterval =
+    options.retryInterval ?? Duration.millis(ConnectorRetryIntervalMs);
+  const healthInterval =
+    options.healthInterval ?? Duration.millis(ConnectorHealthIntervalMs);
   const sessionStorage =
     options.sessionStorage === undefined
       ? browserSessionStorage()
@@ -78,6 +102,20 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   const healthStateAtom = Atom.make<ConnectorHealthState>({
     status: "idle",
   }).pipe(Atom.keepAlive, Atom.withLabel("web:connector:health"));
+
+  const healthPortAtom = Atom.make<number | undefined>(undefined).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("web:connector:health-port"),
+  );
+
+  const retryProgressAtom = Atom.make<RetryProgress | null>(null).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("web:connector:retry-progress"),
+  );
+
+  const retryAttemptsAtom = Atom.make(
+    (get) => get(retryProgressAtom)?.attempts ?? 0,
+  ).pipe(Atom.keepAlive, Atom.withLabel("web:connector:retry-attempts"));
 
   const requestDescriptor = Effect.fn("requestDescriptor")(function* (
     credentials: ConnectorCredentials,
@@ -261,7 +299,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   let latestHealthProbe = 0;
   const probeConnectorHealth = Effect.fn("probeConnectorHealth")(function* (
     port: number,
-    get: Atom.FnContext,
+    get: ConnectorAtomWriter,
   ) {
     const probe = ++latestHealthProbe;
     if (typeof port !== "number" || !isValidConnectorPort(port)) {
@@ -331,17 +369,85 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
 
   const disconnectAtom = runtime.fn<void>()(disconnectConnector);
 
+  // Retry attempts and scheduling live in the singleton connector runtime.
+  // The schedule atom sleeps after each attempt completes, and its effect is
+  // interrupted when the state, target port, or controller mount changes.
+  const retryScheduleAtom = runtime
+    .atom((get) => {
+      const state = get(stateAtom);
+      return Effect.gen(function* () {
+        const progress = get.once(retryProgressAtom);
+        if (shouldAutoRetry(state)) {
+          const port = connectorStatePort(state);
+          if (port === undefined) {
+            return;
+          }
+          if (progress === null || progress.port !== port) {
+            get.set(retryProgressAtom, { attempts: 0, port });
+          }
+          yield* Effect.sleep(retryInterval);
+          const latest = get.once(retryProgressAtom);
+          get.set(retryProgressAtom, {
+            attempts:
+              latest !== null && latest.port === port ? latest.attempts + 1 : 1,
+            port,
+          });
+          get.registry.set(revalidateAtom, retryRevalidateArg(state));
+          return;
+        }
+        if (
+          progress !== null &&
+          shouldResetRetryAttempts(progress.port, state)
+        ) {
+          get.set(retryProgressAtom, null);
+        }
+      });
+    })
+    .pipe(Atom.withLabel("web:connector:retry-schedule"));
+
+  // Health polling runs one probe at a time. The effect is interrupted and the
+  // in-flight request aborted when the port, connector state, or mount changes.
+  const healthScheduleAtom = runtime
+    .atom((get) => {
+      const port = healthProbePort(get(stateAtom), get(healthPortAtom));
+      if (port === undefined) {
+        return Effect.void;
+      }
+      return Effect.forever(
+        Effect.gen(function* () {
+          yield* probeConnectorHealth(port, get);
+          yield* Effect.sleep(healthInterval);
+        }),
+      ).pipe(Effect.asVoid);
+    })
+    .pipe(Atom.withLabel("web:connector:health-schedule"));
+
+  const controllerAtom = Atom.make((get) => {
+    get.mount(initializeAtom);
+    get.mount(authenticateAtom);
+    get.mount(clearAuthErrorAtom);
+    get.mount(revalidateAtom);
+    get.mount(probeHealthAtom);
+    get.mount(disconnectAtom);
+    get.mount(retryScheduleAtom);
+    get.mount(healthScheduleAtom);
+    return undefined;
+  }).pipe(Atom.withLabel("web:connector:controller"));
+
   return {
     runtime,
     stateAtom,
     authErrorAtom,
     healthStateAtom,
+    healthPortAtom,
+    retryAttemptsAtom,
     initializeAtom,
     authenticateAtom,
     clearAuthErrorAtom,
     probeHealthAtom,
     revalidateAtom,
     disconnectAtom,
+    controllerAtom,
   };
 };
 
@@ -351,9 +457,12 @@ export const connectorRuntime = defaultAtoms.runtime;
 export const connectorStateAtom = defaultAtoms.stateAtom;
 export const connectorAuthErrorAtom = defaultAtoms.authErrorAtom;
 export const connectorHealthStateAtom = defaultAtoms.healthStateAtom;
+export const connectorHealthPortAtom = defaultAtoms.healthPortAtom;
+export const connectorRetryAttemptsAtom = defaultAtoms.retryAttemptsAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;
 export const authenticateConnectorAtom = defaultAtoms.authenticateAtom;
 export const clearConnectorAuthErrorAtom = defaultAtoms.clearAuthErrorAtom;
 export const probeConnectorHealthAtom = defaultAtoms.probeHealthAtom;
 export const revalidateConnectorAtom = defaultAtoms.revalidateAtom;
 export const disconnectConnectorAtom = defaultAtoms.disconnectAtom;
+export const connectorControllerAtom = defaultAtoms.controllerAtom;

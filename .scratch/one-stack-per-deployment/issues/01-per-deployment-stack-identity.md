@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Manual CDK synthesis/deploy and in-process synthesis require `deploymentId` as a lowercase UUID and reject missing or malformed values.
-- [ ] The stack name is always `OpenCodeBazook-<deploymentId>`; no fixed `OpenCodeBazook` stack name or legacy default resource naming remains.
-- [ ] Bucket, Secrets parameter, Tailscale auth key parameter, and key pair defaults derive from `deploymentId`; explicit overrides still work; `instanceName` remains a display/tag name.
-- [ ] Tagged resources and root EBS volume carry `deployment=<deploymentId>`; DLM target tags include it so two stacks' policies target distinct volumes.
-- [ ] Bootstrap signal/user-data stack names use the generated stack name.
-- [ ] Infra config, stack, builder, and user-data tests cover required id validation, derived names, overrides, tags, and dynamic stack names.
+- [x] Manual CDK synthesis/deploy and in-process synthesis require `deploymentId` as a lowercase UUID and reject missing or malformed values.
+- [x] The stack name is always `OpenCodeBazook-<deploymentId>`; no fixed `OpenCodeBazook` stack name or legacy default resource naming remains.
+- [x] Bucket, Secrets parameter, Tailscale auth key parameter, and key pair defaults derive from `deploymentId`; explicit overrides still work; `instanceName` remains a display/tag name.
+- [x] Tagged resources and root EBS volume carry `deployment=<deploymentId>`; DLM target tags include it so two stacks' policies target distinct volumes.
+- [x] Bootstrap signal/user-data stack names use the generated stack name.
+- [x] Infra config, stack, builder, and user-data tests cover required id validation, derived names, overrides, tags, and dynamic stack names.

@@ -4,10 +4,10 @@
 
 **Blocked by:** 01 - Per-Deployment stack identity and namespaced AWS resources, 02 - Connector and Client create one stack per Deployment
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Architecture and README describe per-Deployment stack naming, namespaced defaults, scoped snapshot tags, and operator-owned access identity uniqueness.
-- [ ] Every manual CLI/runbook example supplies a lowercase-UUID `deploymentId` and uses matching stack/resource names.
-- [ ] Runbook explains failed-stack manual cleanup, legacy `OpenCodeBazook` stack handling, and that destroy/history/persistence are follow-up work.
-- [ ] Provisioning and deployment-form plans no longer claim the single fixed stack is current behavior; ADR 0006 and glossary references stay consistent.
-- [ ] Repository format check passes.
+- [x] Architecture and README describe per-Deployment stack naming, namespaced defaults, scoped snapshot tags, and operator-owned access identity uniqueness.
+- [x] Every manual CLI/runbook example supplies a lowercase-UUID `deploymentId` and uses matching stack/resource names.
+- [x] Runbook explains failed-stack manual cleanup, legacy `OpenCodeBazook` stack handling, and that destroy/history/persistence are follow-up work.
+- [x] Provisioning and deployment-form plans no longer claim the single fixed stack is current behavior; ADR 0006 and glossary references stay consistent.
+- [x] Repository format check passes.

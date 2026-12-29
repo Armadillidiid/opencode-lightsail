@@ -34,6 +34,7 @@ import {
   RedactedLoggerLive,
   UrlRedactionLive,
 } from "./http/logging.ts";
+import { nodeRawRequestTarget } from "./http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -101,6 +102,19 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           return yield* deployments.list();
         },
       ),
+      deleteDeployment: Effect.fn("ConnectorHandlers.deleteDeployment")(
+        function* ({
+          params,
+        }): Effect.fn.Return<
+          DeploymentSnapshot,
+          ConnectorNotFound | ConnectorConflict,
+          ConnectorPrincipal | DeploymentService
+        > {
+          yield* ConnectorPrincipal;
+          const deployments = yield* DeploymentService;
+          return yield* deployments.delete(params.id);
+        },
+      ),
       getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
         params,
         query,
@@ -152,6 +166,7 @@ export const SecurityLive = Layer.unwrap(
         port: config.port,
         allowedOrigins: config.allowedOrigins,
       }),
+      nodeRawRequestTarget,
     ),
   ),
 );

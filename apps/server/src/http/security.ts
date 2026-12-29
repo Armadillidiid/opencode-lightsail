@@ -2,6 +2,7 @@ import { Effect, Layer, Option } from "effect";
 import {
   ConnectorForbidden,
   type ConnectorForbiddenReason,
+  ConnectorInvalidRequest,
 } from "@opencode-bazook/contracts";
 import {
   Headers,
@@ -13,6 +14,10 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { createErrorResponseLogger } from "./logging.ts";
+import {
+  isMalformedRawRequestTarget,
+  type RawRequestTargetReader,
+} from "./request-target.ts";
 
 export const AllowedMethods = ["GET", "POST", "DELETE", "OPTIONS"] as const;
 
@@ -50,6 +55,27 @@ const forbidden = (
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
   HttpServerRespondable.toResponse(new ConnectorForbidden({ message, reason }));
 
+const invalidRequest = (
+  kind: string,
+  message: string,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+  HttpServerResponse.schemaJson(ConnectorInvalidRequest)(
+    new ConnectorInvalidRequest({ kind, message }),
+    { status: 400 },
+  ).pipe(Effect.orDie);
+
+const crossSiteOrSameSite = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean => {
+  const site = header(request, "sec-fetch-site")?.trim().toLowerCase();
+  return site === "cross-site" || site === "same-site";
+};
+
+const navigationRequest = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean =>
+  header(request, "sec-fetch-mode")?.trim().toLowerCase() === "navigate";
+
 const header = (
   request: HttpServerRequest.HttpServerRequest,
   name: string,
@@ -64,7 +90,7 @@ const isPrivateNetworkRequest = (
     .toLowerCase() === "true";
 
 export const createSecurityMiddleware =
-  (policy: ConnectorSecurityPolicy) =>
+  (policy: ConnectorSecurityPolicy, rawTargetOf: RawRequestTargetReader) =>
   <E, R>(
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ): Effect.Effect<
@@ -97,6 +123,20 @@ export const createSecurityMiddleware =
         return yield* forbidden("origin_not_allowed", "Origin not allowed");
       }
 
+      if (isMalformedRawRequestTarget(rawTargetOf(request))) {
+        return yield* invalidRequest(
+          "malformed_target",
+          "Malformed request target",
+        );
+      }
+
+      if (crossSiteOrSameSite(request) && navigationRequest(request)) {
+        return yield* forbidden(
+          "request_site_not_allowed",
+          "Request site not allowed",
+        );
+      }
+
       if (origin === undefined) {
         return yield* httpApp;
       }
@@ -119,10 +159,14 @@ export const createSecurityMiddleware =
 
 export const makeConnectorSecurityLayer = (
   policy: ConnectorSecurityPolicy,
+  rawTargetOf: RawRequestTargetReader,
 ): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
   HttpRouter.middleware(
     <E, R>(
       httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
-    ) => createErrorResponseLogger(createSecurityMiddleware(policy)(httpApp)),
+    ) =>
+      createErrorResponseLogger(
+        createSecurityMiddleware(policy, rawTargetOf)(httpApp),
+      ),
     { global: true },
   );

@@ -20,11 +20,19 @@ export class ConnectorNotFound extends Schema.TaggedError<ConnectorNotFound>()(
   { httpApiStatus: 404 },
 ) {}
 
+export const ConnectorConflictKind = Schema.Literals([
+  "active_operation",
+  "deployment_not_deletable",
+  "deletion_in_progress",
+  "already_deleted",
+]).annotate({ identifier: "Connector.ConnectorConflictKind" });
+export type ConnectorConflictKind = typeof ConnectorConflictKind.Type;
+
 export class ConnectorConflict extends Schema.TaggedError<ConnectorConflict>()(
   "ConnectorConflict",
   {
     message: Schema.String,
-    kind: Schema.optional(Schema.String),
+    kind: Schema.optional(ConnectorConflictKind),
   },
   { httpApiStatus: 409 },
 ) {}

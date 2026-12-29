@@ -167,6 +167,15 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     )
     .pipe(Atom.withLabel("web:deployment:identity"));
 
+  const listDeploymentsAtom = runtime
+    .atom(
+      Effect.fn("listDeploymentsAtom")(function* () {
+        const http = yield* activeConnectorHttp();
+        return yield* http.listDeployments();
+      }),
+    )
+    .pipe(Atom.withLabel("web:deployment:list"));
+
   const createDeploymentAtom = runtime.fn<DeploymentRequest>()(
     Effect.fn("createDeploymentAtom")(function* (
       request: DeploymentRequest,
@@ -187,6 +196,16 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
         args.id,
         args.afterSeq === undefined ? undefined : { afterSeq: args.afterSeq },
       );
+    }),
+  );
+
+  const deleteDeploymentAtom = runtime.fn<GetDeploymentArg>()(
+    Effect.fn("deleteDeploymentAtom")(function* (
+      args: GetDeploymentArg,
+      _get: Atom.FnContext,
+    ) {
+      const http = yield* activeConnectorHttp();
+      return yield* http.deleteDeployment(args.id);
     }),
   );
 
@@ -634,8 +653,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     healthPortAtom,
     retryAttemptsAtom,
     awsIdentityAtom,
+    listDeploymentsAtom,
     createDeploymentAtom,
     getDeploymentAtom,
+    deleteDeploymentAtom,
     revealDeploymentPasswordAtom,
     initializeAtom,
     authenticateAtom,
@@ -655,8 +676,10 @@ export const connectorHealthStateAtom = defaultAtoms.healthStateAtom;
 export const connectorHealthPortAtom = defaultAtoms.healthPortAtom;
 export const connectorRetryAttemptsAtom = defaultAtoms.retryAttemptsAtom;
 export const connectorAwsIdentityAtom = defaultAtoms.awsIdentityAtom;
+export const listDeploymentsAtom = defaultAtoms.listDeploymentsAtom;
 export const createDeploymentAtom = defaultAtoms.createDeploymentAtom;
 export const getDeploymentAtom = defaultAtoms.getDeploymentAtom;
+export const deleteDeploymentAtom = defaultAtoms.deleteDeploymentAtom;
 export const revealDeploymentPasswordAtom =
   defaultAtoms.revealDeploymentPasswordAtom;
 export const initializeConnectorAtom = defaultAtoms.initializeAtom;

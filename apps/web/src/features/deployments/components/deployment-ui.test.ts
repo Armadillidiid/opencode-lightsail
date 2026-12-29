@@ -32,6 +32,11 @@ const snapshot = (
     },
   ],
   passwordReveal: { available: false, reason: "not_succeeded" },
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
   ...overrides,
 });
 
@@ -171,8 +176,10 @@ describe("deployment progress view error states", () => {
           requestError: "connector unavailable",
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
       }),
     );
 
@@ -192,8 +199,10 @@ describe("deployment progress view error states", () => {
           requestError: "polling failed",
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
       }),
     );
 
@@ -201,5 +210,100 @@ describe("deployment progress view error states", () => {
     expect(html).toContain("polling failed");
     expect(html).toContain("Deploying stack");
     expect(html).toContain("Current phase");
+  });
+
+  it("shows Delete only for deletable terminal deployments and renders deletion states", () => {
+    const render = (current: DeploymentSnapshot): string =>
+      renderToStaticMarkup(
+        createElement(DeploymentProgressView, {
+          id: current.id,
+          progress: {
+            snapshot: current,
+            loading: false,
+            polling: false,
+            requestError: undefined,
+          },
+          onRetry: noop,
+          onBackToList: noop,
+          onNewDeployment: noop,
+          onRevealPassword: async () => ({ password: "revealed-secret" }),
+          onDelete: noop,
+        }),
+      );
+
+    const running = render(snapshot());
+    expect(running).not.toContain("Delete deployment");
+
+    const succeeded = render(
+      snapshot({ status: "succeeded", phase: "finalizing" }),
+    );
+    expect(succeeded).toContain("Delete deployment");
+
+    const failed = render(snapshot({ status: "failed", phase: "deploying" }));
+    expect(failed).toContain("Delete deployment");
+
+    const deleting = render(
+      snapshot({
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "deleting",
+          startedAt: "2026-01-01T00:00:03.000Z",
+          finishedAt: null,
+        },
+      }),
+    );
+    expect(deleting).toContain("Deleting stack");
+    expect(deleting).toContain("CloudFormation stack deletion is in progress");
+    expect(deleting).toContain("2026-01-01T00:00:03.000Z");
+    expect(deleting).not.toContain("Delete deployment");
+
+    const deleted = render(
+      snapshot({
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "deleted",
+          startedAt: "2026-01-01T00:00:03.000Z",
+          finishedAt: "2026-01-01T00:00:04.000Z",
+        },
+      }),
+    );
+    expect(deleted).toContain("Deployment deleted");
+    expect(deleted).toContain("2026-01-01T00:00:04.000Z");
+    expect(deleted).not.toContain("Delete deployment");
+
+    const deletionFailed = render(
+      snapshot({
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "failed",
+          startedAt: "2026-01-01T00:00:03.000Z",
+          finishedAt: "2026-01-01T00:00:04.000Z",
+          error: { message: "Stack deletion failed: denied", kind: "delete" },
+        },
+      }),
+    );
+    expect(deletionFailed).toContain("Deletion failed");
+    expect(deletionFailed).toContain("Stack deletion failed: denied");
+    expect(deletionFailed).toContain("Delete deployment");
+  });
+
+  it("renders back-to-list and new-deployment actions in the details header", () => {
+    const html = renderToStaticMarkup(
+      createElement(DeploymentProgressView, {
+        id: "dep-1",
+        progress: initialDeploymentProgressState,
+        onRetry: noop,
+        onBackToList: noop,
+        onNewDeployment: noop,
+        onRevealPassword: async () => ({ password: "revealed-secret" }),
+        onDelete: noop,
+      }),
+    );
+
+    expect(html).toContain("Back to list");
+    expect(html).toContain("New deployment");
   });
 });

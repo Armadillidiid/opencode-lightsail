@@ -62,6 +62,11 @@ const succeededSnapshot = (
   ],
   outputs,
   passwordReveal,
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
 });
 
 describe("password reveal state transitions", () => {
@@ -268,8 +273,10 @@ describe("password reveal rendering", () => {
           requestError: undefined,
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "generated-secret" }),
+        onDelete: noop,
       }),
     );
     expect(html).toContain(PasswordRevealButtonLabel);
@@ -288,8 +295,10 @@ describe("password reveal rendering", () => {
           requestError: undefined,
         },
         onRetry: noop,
+        onBackToList: noop,
         onNewDeployment: noop,
         onRevealPassword: async () => ({ password: "generated-secret" }),
+        onDelete: noop,
       }),
     );
     expect(existing).toContain(

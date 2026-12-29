@@ -48,6 +48,11 @@ const snapshot = (
   truncated: false,
   events: [],
   passwordReveal: { available: false, reason: "not_succeeded" },
+  deletion: {
+    state: "none",
+    startedAt: null,
+    finishedAt: null,
+  },
   ...overrides,
 });
 
@@ -118,8 +123,10 @@ const renderView = (progress: DeploymentProgressState): string =>
       id: "dep-1",
       progress,
       onRetry: () => {},
+      onBackToList: () => {},
       onNewDeployment: () => {},
       onRevealPassword: async () => ({ password: "revealed-secret" }),
+      onDelete: () => {},
     }),
   );
 
@@ -285,6 +292,54 @@ describe("deployment polling", () => {
 
     await flush();
     expect(requests).toHaveLength(3);
+  });
+
+  it("keeps polling while deletion is in progress and stops after deletion settles", async () => {
+    const timers = createManualTimers();
+    const responses = [
+      snapshot({
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "deleting",
+          startedAt: "2026-01-01T00:00:03.000Z",
+          finishedAt: null,
+        },
+      }),
+      snapshot({
+        status: "succeeded",
+        phase: "finalizing",
+        deletion: {
+          state: "deleted",
+          startedAt: "2026-01-01T00:00:03.000Z",
+          finishedAt: "2026-01-01T00:00:04.000Z",
+        },
+      }),
+    ];
+    const updates: DeploymentProgressState[] = [];
+    const polling = createDeploymentPolling({
+      id: "dep-1",
+      fetchSnapshot: async () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error("unexpected poll");
+        }
+        return next;
+      },
+      onUpdate: (update) => updates.push(update),
+      timers: timers.timers,
+    });
+    polling.start();
+    await flush();
+    expect(updates[0]?.polling).toBe(true);
+    expect(updates[0]?.snapshot?.deletion.state).toBe("deleting");
+    expect(timers.active()).toHaveLength(1);
+
+    timers.runNext();
+    await flush();
+    expect(updates[1]?.snapshot?.deletion.state).toBe("deleted");
+    expect(updates[1]?.polling).toBe(false);
+    expect(timers.active()).toHaveLength(0);
   });
 
   it("uses the default interval when none is provided", async () => {

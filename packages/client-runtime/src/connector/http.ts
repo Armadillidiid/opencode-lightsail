@@ -234,6 +234,9 @@ export interface ConnectorHttpShape {
     id: string,
     options?: DeploymentQuery,
   ) => Effect.Effect<DeploymentSnapshot, ConnectorClientError>;
+  readonly deleteDeployment: (
+    id: string,
+  ) => Effect.Effect<DeploymentSnapshot, ConnectorClientError>;
   readonly revealDeploymentPassword: (
     id: string,
   ) => Effect.Effect<DeploymentPasswordRevealResponse, ConnectorClientError>;
@@ -357,6 +360,10 @@ const makeConnectorHttp = (
           }),
         ),
       );
+      const deleteDeployment: ConnectorHttpShape["deleteDeployment"] =
+        Effect.fn("ConnectorHttp.deleteDeployment")((id) =>
+          run(client.connector.deleteDeployment({ params: { id } })),
+        );
       const revealDeploymentPassword: ConnectorHttpShape["revealDeploymentPassword"] =
         Effect.fn("ConnectorHttp.revealDeploymentPassword")(function* (id) {
           const response = yield* run(
@@ -371,6 +378,7 @@ const makeConnectorHttp = (
         createDeployment,
         listDeployments,
         getDeployment,
+        deleteDeployment,
         revealDeploymentPassword,
       };
     },

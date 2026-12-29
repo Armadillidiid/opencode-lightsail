@@ -24,23 +24,23 @@ do not fit are listed under "Aligned patterns and intentional divergences" inste
 
 ## Summary
 
-| #   | Category                     | Finding                                                                                         | Verdict          | Priority |
-| --- | ---------------------------- | ----------------------------------------------------------------------------------------------- | ---------------- | -------- |
-| 1   | CLI startup / stdio contract | Bind and start the server before printing the token handoff; keep fatal errors on stderr        | Adapt            | P1       |
-| 2   | Browser connection/storage   | Do not persist an unverified fragment token before `describe` succeeds                          | Adapt            | P2       |
-| 3   | Client transport errors      | Normalize timeout errors after the timeout boundary, not through a catch that reclassifies them | Adopt            | P2       |
-| 4   | Server error handling        | Add global defect and schema-error responses with typed JSON and error refs                     | Adapt            | P2       |
-| 5   | Server logging/redaction     | Add error-response request logging with URL redaction, or correct ADR 0003                      | Adapt            | P2       |
-| 6   | Package boundaries           | Enforce import/dependency direction with boundary tests                                         | Adapt            | P2       |
-| 7   | Package publishing           | Emit declarations/types or remove the untyped `.` export                                        | Adapt            | P2       |
-| 8   | CLI UX                       | Provide `--help`/`--version` through Effect CLI or equivalent parsing                           | Adopt/adapt      | P2       |
-| 9   | Web headers                  | Wire production CSP/security headers into the actual host and test real HTTP responses          | Adapt            | P2       |
-| 10  | Contracts                    | Use same-name schema interfaces and stable schema identifiers; drop `*Type` aliases             | Adopt            | P3       |
-| 11  | Config/env                   | Keep all env provider construction in one config module                                         | Adapt            | P3       |
-| 12  | Storage parsing              | Decode stored JSON with Effect Schema helpers instead of manual `JSON.parse`                    | Adopt            | P3       |
-| 13  | Build metadata/verification  | Single-source version and externals; wire packed-bin smoke into root/CI                         | Adapt            | P3       |
-| 14  | Docs                         | Document the new shared packages and dependency direction in README/architecture                | Adapt            | P3       |
-| 15  | HTTP hardening               | Add Sec-Fetch/pre-router checks when mutating/proxy endpoints arrive                            | Adapt (deferred) | P3       |
+| #   | Category                     | Finding                                                                                         | Verdict         | Priority |
+| --- | ---------------------------- | ----------------------------------------------------------------------------------------------- | --------------- | -------- |
+| 1   | CLI startup / stdio contract | Bind and start the server before printing the token handoff; keep fatal errors on stderr        | Adapt           | P1       |
+| 2   | Browser connection/storage   | Do not persist an unverified fragment token before `describe` succeeds                          | Adapt           | P2       |
+| 3   | Client transport errors      | Normalize timeout errors after the timeout boundary, not through a catch that reclassifies them | Adopt           | P2       |
+| 4   | Server error handling        | Add global defect and schema-error responses with typed JSON and error refs                     | Adapt           | P2       |
+| 5   | Server logging/redaction     | Add error-response request logging with URL redaction, or correct ADR 0003                      | Adapt           | P2       |
+| 6   | Package boundaries           | Enforce import/dependency direction with boundary tests                                         | Adapt           | P2       |
+| 7   | Package publishing           | Emit declarations/types or remove the untyped `.` export                                        | Adapt           | P2       |
+| 8   | CLI UX                       | Provide `--help`/`--version` through Effect CLI or equivalent parsing                           | Adopt/adapt     | P2       |
+| 9   | Web headers                  | Wire production CSP/security headers into the actual host and test real HTTP responses          | Adapt           | P2       |
+| 10  | Contracts                    | Use same-name schema interfaces and stable schema identifiers; drop `*Type` aliases             | Adopt           | P3       |
+| 11  | Config/env                   | Keep all env provider construction in one config module                                         | Adapt           | P3       |
+| 12  | Storage parsing              | Decode stored JSON with Effect Schema helpers instead of manual `JSON.parse`                    | Adopt           | P3       |
+| 13  | Build metadata/verification  | Single-source version and externals; wire packed-bin smoke into root/CI                         | Adapt           | P3       |
+| 14  | Docs                         | Document the new shared packages and dependency direction in README/architecture                | Adapt           | P3       |
+| 15  | HTTP hardening               | Added Sec-Fetch/pre-router checks when mutating Deployment endpoints arrived                    | Adapt (applied) | P3       |
 
 ---
 
@@ -625,9 +625,9 @@ now stale relative to the branch.
   direction: contracts ← client-runtime ← web; contracts → server (bundled).
 - Add a short package README or comment block if the packages grow; keep commands in runbook aligned.
 
-## 15. Deferred HTTP hardening: Sec-Fetch-Site and raw request targets
+## 15. HTTP hardening: Sec-Fetch-Site and raw request targets (applied)
 
-**Category:** HTTP security defense-in-depth. **Priority: P3 (revisit when adding mutating/proxy endpoints).**
+**Category:** HTTP security defense-in-depth. **Status: applied** in the Deployment management work (`53ee5e1`) when mutating Deployment endpoints arrived.
 
 **What OpenCode does**
 
@@ -640,27 +640,34 @@ now stale relative to the branch.
 
 **What our branch does**
 
-- `apps/server/src/http/security.ts:60-112` enforces exact loopback Host, exact Origin allowlist,
-  CORS without credentials, and PNA headers only for allowed origins. There is no `Sec-Fetch-Site`
-  check and no raw-target guard.
-- Current surface is limited to `GET /health` (unauthenticated, returns status only) and
-  `GET /connector` (bearer-protected). A browser navigation cannot attach the bearer header, and we
-  have no cookie auth, so current CSRF/navigation risk is low. Effect's router and Node HTTP parser
-  also reject many malformed targets already.
+- `apps/server/src/http/security.ts` enforces exact loopback Host, exact Origin allowlist, CORS
+  without credentials, and PNA headers only for allowed origins. It also rejects malformed raw
+  request targets before routing with typed 400 `ConnectorInvalidRequest`
+  (`kind: "malformed_target"`) and rejects cross-site/same-site browser navigation requests
+  (`Sec-Fetch-Mode: navigate` with `Sec-Fetch-Site: cross-site` or `same-site`) with typed 403
+  `ConnectorForbidden` (`reason: "request_site_not_allowed"`). Host and Origin checks run before
+  raw-target validation.
+- The raw-target guard rejects targets not starting with a single `/`, targets starting `//`, targets
+  containing `#`, `\`, or `;`, and raw paths before `?` with empty `//`, `.`, or `..`
+  segments, forbidden or control characters, invalid percent-encoding, or forbidden characters after
+  up to three percent-decoding passes. Allowed-origin CORS fetches and preflights and clients without
+  fetch metadata remain allowed subject to Host, Origin, raw-target, and bearer checks.
+- Coverage includes `apps/server/test/security.test.ts` and raw-socket
+  `apps/server/test/raw-security.test.ts` for malformed targets, Host/Origin precedence,
+  request-site rejection, allowlisted CORS, and headerless clients.
 
-**Verdict:** Adapt (deferred/optional).
+**Verdict:** Adapt (applied).
 
-**Rationale:** The reference's request-site gate matters most for routes that accept ambient browser
-credentials or mutations. Our bearer-only API makes it non-urgent; adding it now would add scope
-without a concrete current failure mode, which the reference's own style guide warns against.
+**Rationale:** The deferral condition was met when POST/DELETE Deployment endpoints were added.
+The request-site and raw-target checks are now enforced globally before routing with raw-socket
+coverage, while bearer auth, exact Origin/Host checks, and non-browser client compatibility are
+preserved.
 
 **Recommended change**
 
-- When adding POST/DELETE/proxy endpoints or any browser-session credential, add a
-  `request-site`-style gate for those routes and raw-socket tests for Host/path smuggling
-  (modeled on `packages/server/test/process.test.ts:336-369`).
-- Until then, keep the existing Host/Origin/CORS/PNA tests; optionally add one raw-socket test
-  proving bad Host and unknown path cannot bypass the global security middleware.
+- Keep the global raw-target and request-site rules and their raw-socket/security tests as new
+  mutating or proxy endpoints are added; add browser-session credentials only with renewed
+  threat-model review.
 
 ---
 
@@ -713,5 +720,5 @@ without a concrete current failure mode, which the reference's own style guide w
 3. Add boundary tests (6), package types decision (7), CLI help/version (8), and production header
    wiring (9) as the next hardening pass.
 4. Finish the small consistency items: contracts schema identity (10), config/env (11), storage
-   schema decode (12), version/build/smoke wiring (13), docs layout (14), and defer request-site
-   hardening (15) until mutating endpoints exist.
+   schema decode (12), version/build/smoke wiring (13), docs layout (14), and request-site
+   hardening (15), applied when mutating Deployment endpoints arrived.

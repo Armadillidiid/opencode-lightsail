@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Result, Schema } from "effect";
 import {
   BaseCredentials,
   BootstrapEnvironments,
@@ -19,6 +19,7 @@ import {
 } from "@aws-cdk/toolkit-lib";
 import {
   CloudFormationClient,
+  DeleteStackCommand,
   DescribeStacksCommand,
 } from "@aws-sdk/client-cloudformation";
 import { EC2Client } from "@aws-sdk/client-ec2";
@@ -66,10 +67,19 @@ export interface CdkToolkitDeploymentInput {
   ) => Effect.Effect<void>;
 }
 
+export interface CdkToolkitDeleteInput {
+  readonly identity: DeploymentIdentity;
+  readonly region: string;
+  readonly profile: string | null;
+}
+
 export interface CdkToolkitAdapter {
   readonly deploy: (
     input: CdkToolkitDeploymentInput,
   ) => Effect.Effect<DeploymentOutputs, CdkToolkitError>;
+  readonly delete: (
+    input: CdkToolkitDeleteInput,
+  ) => Effect.Effect<void, CdkToolkitError>;
 }
 
 export class CdkToolkit extends Context.Service<
@@ -104,12 +114,16 @@ export interface CloudFormationOutputLike {
 
 export interface CloudFormationStackLike {
   readonly Outputs?: readonly CloudFormationOutputLike[] | undefined;
+  readonly StackStatus?: string | undefined;
+}
+
+export interface CloudFormationDescribeStacksResult {
+  readonly Stacks?: readonly CloudFormationStackLike[] | undefined;
 }
 
 export interface CloudFormationClientLike {
-  send(command: DescribeStacksCommand): Promise<{
-    readonly Stacks?: readonly CloudFormationStackLike[] | undefined;
-  }>;
+  describeStacks(stackId: string): Promise<CloudFormationDescribeStacksResult>;
+  deleteStack(stackId: string): Promise<void>;
 }
 
 export interface CdkToolkitAdapterDeps {
@@ -125,6 +139,8 @@ export interface CdkToolkitAdapterDeps {
     region: string,
   ) => BootstrapEnvironments;
   readonly resolveAssetsDir?: () => string;
+  readonly deletePollIntervalMs?: number;
+  readonly deletePollMaxAttempts?: number;
 }
 
 export const createDefaultEc2Client = ({
@@ -152,7 +168,11 @@ export const createDefaultCloudFormationClient = ({
     credentials: createCredentialsProvider(profile),
   });
   return {
-    send: (command) => client.send(command),
+    describeStacks: (stackId) =>
+      client.send(new DescribeStacksCommand({ StackName: stackId })),
+    deleteStack: async (stackId) => {
+      await client.send(new DeleteStackCommand({ StackName: stackId }));
+    },
   };
 };
 
@@ -212,10 +232,11 @@ const BOOTSTRAP_CHECK_ERROR_PREFIX = "Unable to check CDK bootstrap stack: ";
 const BOOTSTRAP_ERROR_PREFIX = "CDK bootstrap failed: ";
 const SYNTH_ERROR_PREFIX = "Synthesis failed: ";
 const DEPLOY_ERROR_PREFIX = "Deployment failed: ";
+const DELETE_ERROR_PREFIX = "Stack deletion failed: ";
 const OUTPUTS_ERROR_PREFIX =
   "The stack may have deployed successfully, but its outputs are unavailable: ";
 
-const isMissingBootstrapStack = (error: unknown): boolean => {
+const isMissingStackError = (error: unknown): boolean => {
   const name = errorName(error);
   const message = errorMessage(error);
   if (/stack with id .+ does not exist/i.test(message)) {
@@ -235,35 +256,73 @@ const mapToolkitError =
           cause: error,
         });
 
+type StackLookup =
+  | { readonly kind: "missing" }
+  | {
+      readonly kind: "present";
+      readonly response: CloudFormationDescribeStacksResult;
+    };
+
+/**
+ * Describes a stack while classifying the AWS "does not exist" validation
+ * error as an explicit missing result. Other failures remain errors.
+ */
+const lookupStack = (
+  cloudFormation: CloudFormationClientLike,
+  stackId: string,
+): Effect.Effect<StackLookup, unknown> =>
+  Effect.tryPromise({
+    try: () => cloudFormation.describeStacks(stackId),
+    catch: (error) => error,
+  }).pipe(
+    Effect.map((response): StackLookup => ({ kind: "present", response })),
+    Effect.catch((error) =>
+      isMissingStackError(error)
+        ? Effect.succeed({ kind: "missing" } as const)
+        : Effect.fail(error),
+    ),
+  );
+
+const deleteStackIfPresent = (
+  cloudFormation: CloudFormationClientLike,
+  stackId: string,
+): Effect.Effect<void, unknown> =>
+  Effect.tryPromise({
+    try: async () => {
+      await cloudFormation.deleteStack(stackId);
+    },
+    catch: (error) => error,
+  }).pipe(
+    Effect.catch((error) =>
+      isMissingStackError(error) ? Effect.void : Effect.fail(error),
+    ),
+  );
+
 const checkBootstrapStack = (
   cloudFormation: CloudFormationClientLike,
 ): Effect.Effect<"present" | "missing", CdkToolkitError> =>
-  Effect.tryPromise({
-    try: () =>
-      cloudFormation.send(
-        new DescribeStacksCommand({ StackName: CDK_BOOTSTRAP_STACK_NAME }),
+  Effect.gen(function* () {
+    const lookup = yield* lookupStack(
+      cloudFormation,
+      CDK_BOOTSTRAP_STACK_NAME,
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.fail(
+          mapToolkitError("bootstrap", BOOTSTRAP_CHECK_ERROR_PREFIX)(error),
+        ),
       ),
-    catch: (error) => ({ error }),
-  }).pipe(
-    Effect.map((response): "present" | "missing" =>
-      (response.Stacks?.length ?? 0) > 0 ? "present" : "missing",
-    ),
-    Effect.catch(({ error }) =>
-      isMissingBootstrapStack(error)
-        ? Effect.succeed("missing" as const)
-        : Effect.fail(
-            mapToolkitError("bootstrap", BOOTSTRAP_CHECK_ERROR_PREFIX)(error),
-          ),
-    ),
-  );
+    );
+    if (lookup.kind === "missing") {
+      return "missing";
+    }
+    return (lookup.response.Stacks?.length ?? 0) > 0 ? "present" : "missing";
+  });
 
 export const fetchStackOutputs = async (
   client: CloudFormationClientLike,
   stackId: string,
 ): Promise<DeploymentOutputs> => {
-  const response = await client.send(
-    new DescribeStacksCommand({ StackName: stackId }),
-  );
+  const response = await client.describeStacks(stackId);
   const stack = response.Stacks?.[0];
   if (stack === undefined) {
     throw new Error('Stack "' + stackId + '" was not found');
@@ -329,6 +388,54 @@ const ensureBootstrap = (options: {
     return toolkit;
   });
 
+const waitForStackDeletion = (options: {
+  readonly cloudFormation: CloudFormationClientLike;
+  readonly stackId: string;
+  readonly intervalMs: number;
+  readonly maxAttempts: number;
+}): Effect.Effect<void, CdkToolkitError> =>
+  Effect.gen(function* () {
+    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
+      const result = yield* Effect.result(
+        lookupStack(options.cloudFormation, options.stackId),
+      );
+      if (Result.isFailure(result)) {
+        return yield* Effect.fail(
+          mapToolkitError("delete", DELETE_ERROR_PREFIX)(result.failure),
+        );
+      }
+      if (result.success.kind === "missing") {
+        return;
+      }
+      const stack = result.success.response.Stacks?.[0];
+      if (stack === undefined) {
+        return;
+      }
+      if (stack.StackStatus === "DELETE_COMPLETE") {
+        return;
+      }
+      if (stack.StackStatus === "DELETE_FAILED") {
+        return yield* Effect.fail(
+          new CdkToolkitError({
+            kind: "delete",
+            message:
+              DELETE_ERROR_PREFIX +
+              "CloudFormation stack status is DELETE_FAILED",
+          }),
+        );
+      }
+      if (attempt < options.maxAttempts) {
+        yield* Effect.sleep(Duration.millis(options.intervalMs));
+      }
+    }
+    return yield* Effect.fail(
+      new CdkToolkitError({
+        kind: "delete",
+        message: DELETE_ERROR_PREFIX + "Timed out waiting for stack deletion",
+      }),
+    );
+  });
+
 export const createCdkToolkitAdapter = (
   deps: CdkToolkitAdapterDeps = {},
 ): CdkToolkitAdapter => {
@@ -344,6 +451,8 @@ export const createCdkToolkitAdapter = (
     ((account: string, region: string) =>
       BootstrapEnvironments.fromList(["aws://" + account + "/" + region]));
   const resolveAssetsDir = deps.resolveAssetsDir ?? resolveInfraAssetsDir;
+  const deletePollIntervalMs = deps.deletePollIntervalMs ?? 2000;
+  const deletePollMaxAttempts = deps.deletePollMaxAttempts ?? 300;
 
   const createToolkitFor = (input: CdkToolkitDeploymentInput) =>
     Effect.try({
@@ -449,6 +558,27 @@ export const createCdkToolkitAdapter = (
         cloudFormation,
         selector,
       ).pipe(Effect.ensuring(disposeAssembly(assembly)));
+    }),
+    delete: Effect.fn("CdkToolkit.delete")(function* (input) {
+      const cloudFormation = createCloudFormationClient({
+        region: input.region,
+        profile: input.profile,
+      });
+      const stackId = input.identity.stackId;
+      const result = yield* Effect.result(
+        deleteStackIfPresent(cloudFormation, stackId),
+      );
+      if (Result.isFailure(result)) {
+        return yield* Effect.fail(
+          mapToolkitError("delete", DELETE_ERROR_PREFIX)(result.failure),
+        );
+      }
+      yield* waitForStackDeletion({
+        cloudFormation,
+        stackId,
+        intervalMs: deletePollIntervalMs,
+        maxAttempts: deletePollMaxAttempts,
+      });
     }),
   };
 };

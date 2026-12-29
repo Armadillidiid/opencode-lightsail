@@ -8,6 +8,7 @@ import type {
 } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { DefaultDevWebOrigins, DefaultPort } from "../src/config.ts";
+import { webRawRequestTarget } from "../src/http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -38,6 +39,7 @@ const TestAppLayer = Layer.mergeAll(
       port: Port,
       allowedOrigins: AllowedOrigins,
     }),
+    webRawRequestTarget,
   ),
 ).pipe(
   HttpRouter.provideRequest(
@@ -85,7 +87,27 @@ const send = (handler: Handler, request: Request) =>
 const forbiddenMessages: Record<ConnectorForbiddenReason, string> = {
   host_not_allowed: "Host not allowed",
   origin_not_allowed: "Origin not allowed",
+  request_site_not_allowed: "Request site not allowed",
 };
+
+const expectInvalidRequest = (
+  response: Response,
+  kind: string,
+  message: string,
+) =>
+  Effect.gen(function* () {
+    assert.strictEqual(response.status, 400);
+    assert.include(
+      response.headers.get("content-type") ?? "",
+      "application/json",
+    );
+    const body = yield* Effect.tryPromise(() => response.json());
+    assert.deepStrictEqual(body, {
+      _tag: "ConnectorInvalidRequest",
+      message,
+      kind,
+    });
+  });
 
 const expectForbidden = (
   response: Response,
@@ -416,6 +438,172 @@ describe("Connector security middleware", () => {
         });
       }),
     ),
+  );
+
+  it.effect("rejects malformed raw targets before routing", () =>
+    withHandler((handler) =>
+      Effect.gen(function* () {
+        for (const path of [
+          "//evil.example/health",
+          "///health",
+          "/health//",
+          "/health;foo=1",
+          "/health#frag",
+        ]) {
+          const response = yield* send(
+            handler,
+            makeRequest(path, {
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin: HostedWebOrigin,
+              },
+            }),
+          );
+          yield* expectInvalidRequest(
+            response,
+            "malformed_target",
+            "Malformed request target",
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect(
+    "rejects malformed targets without bypassing Host or Origin checks",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          const badHost = yield* send(
+            handler,
+            makeRequest("/health//", { host: "evil.example" }),
+          );
+          yield* expectForbidden(badHost, "host_not_allowed");
+
+          const badOrigin = yield* send(
+            handler,
+            makeRequest("/health//", {
+              headers: { origin: "https://evil.example" },
+            }),
+          );
+          yield* expectForbidden(badOrigin, "origin_not_allowed");
+
+          const badTarget = yield* send(
+            handler,
+            makeRequest("/health//", {
+              headers: { origin: HostedWebOrigin },
+            }),
+          );
+          yield* expectInvalidRequest(
+            badTarget,
+            "malformed_target",
+            "Malformed request target",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "rejects cross-site and same-site navigations even with valid bearer and allowed origin",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          for (const path of [
+            "/connector",
+            "/health",
+            "/HEALTH",
+            "/%68ealth",
+          ]) {
+            for (const site of ["cross-site", "same-site"]) {
+              const response = yield* send(
+                handler,
+                makeRequest(path, {
+                  headers: {
+                    authorization: `Bearer ${TestToken}`,
+                    origin: HostedWebOrigin,
+                    "sec-fetch-site": site,
+                    "sec-fetch-mode": "navigate",
+                    "sec-fetch-dest": "document",
+                  },
+                }),
+              );
+              yield* expectForbidden(response, "request_site_not_allowed");
+            }
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "allows allowlisted cross-site CORS fetches and preflight requests",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          const fetchResponse = yield* send(
+            handler,
+            makeRequest("/connector", {
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin: HostedWebOrigin,
+                "sec-fetch-site": "cross-site",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-dest": "empty",
+              },
+            }),
+          );
+          assert.strictEqual(fetchResponse.status, 200);
+          assert.strictEqual(
+            fetchResponse.headers.get("access-control-allow-origin"),
+            HostedWebOrigin,
+          );
+
+          const preflight = yield* send(
+            handler,
+            makeRequest("/connector", {
+              method: "OPTIONS",
+              headers: {
+                origin: HostedWebOrigin,
+                "access-control-request-method": "GET",
+                "access-control-request-headers": "authorization",
+                "sec-fetch-site": "cross-site",
+                "sec-fetch-mode": "cors",
+              },
+            }),
+          );
+          assert.strictEqual(preflight.status, 204);
+          assert.strictEqual(
+            preflight.headers.get("access-control-allow-origin"),
+            HostedWebOrigin,
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "allows clients that send no Sec-Fetch headers with valid Host, Origin, and bearer",
+    () =>
+      withHandler((handler) =>
+        Effect.gen(function* () {
+          const hosted = yield* send(
+            handler,
+            makeRequest("/connector", {
+              headers: {
+                authorization: `Bearer ${TestToken}`,
+                origin: HostedWebOrigin,
+              },
+            }),
+          );
+          assert.strictEqual(hosted.status, 200);
+
+          const bare = yield* send(
+            handler,
+            makeRequest("/connector", {
+              headers: { authorization: `Bearer ${TestToken}` },
+            }),
+          );
+          assert.strictEqual(bare.status, 200);
+        }),
+      ),
   );
 
   it.effect("keeps missing and wrong bearer unauthorized without Origin", () =>

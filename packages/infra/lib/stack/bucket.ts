@@ -1,9 +1,4 @@
-import {
-  CfnDeletionPolicy,
-  CfnResource,
-  RemovalPolicy,
-  Tags,
-} from "aws-cdk-lib";
+import { CfnDeletionPolicy, CfnResource, RemovalPolicy } from "aws-cdk-lib";
 import {
   Bucket,
   BlockPublicAccess,
@@ -11,7 +6,6 @@ import {
 } from "aws-cdk-lib/aws-s3";
 import type { Construct } from "constructs";
 import type { ResolvedConfig } from "../config/types.ts";
-import { stackTags } from "./constants.ts";
 
 /**
  * Creates the private, retained S3 backup bucket independent of the disposable
@@ -34,9 +28,6 @@ export const createBackupBucket = (
   const bucketResource = bucket.node.defaultChild;
   if (bucketResource instanceof CfnResource) {
     bucketResource.cfnOptions.updateReplacePolicy = CfnDeletionPolicy.RETAIN;
-  }
-  for (const tag of stackTags(config.deploymentId)) {
-    Tags.of(bucket).add(tag.key, tag.value);
   }
   return bucket;
 };

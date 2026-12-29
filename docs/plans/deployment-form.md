@@ -88,4 +88,4 @@ Documented for future work, not implemented in this iteration:
 - Tailscale exposure UI and OAuth vs auth-key provisioning.
 - Removal of deprecated fields and bootstrap "always latest" OpenCode version.
 - Arm64 presets, variable root disk, custom instance type picker, live regional pricing.
-- Deployment history/list UI and destroy/cancel UI; one-stack-per-Deployment is implemented per [ADR 0006](../adr/0006-one-stack-per-deployment.md).
+- Cancellation of an in-flight Deployment; one-stack-per-Deployment, the Deployment list/details screens, and Deployment stack deletion are implemented per [ADR 0006](../adr/0006-one-stack-per-deployment.md).

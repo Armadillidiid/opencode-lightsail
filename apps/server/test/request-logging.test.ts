@@ -10,6 +10,7 @@ import {
 } from "../src/deployments/service.ts";
 import { defectResponseLayer } from "../src/http/errors.ts";
 import { UrlRedactionLive } from "../src/http/logging.ts";
+import { webRawRequestTarget } from "../src/http/request-target-adapters.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -65,6 +66,7 @@ const makeAppLayer = (
         port: Port,
         allowedOrigins: [HostedWebOrigin, ...DefaultDevWebOrigins],
       }),
+      webRawRequestTarget,
     ),
     defectResponseLayer,
     UrlRedactionLive,
@@ -204,6 +206,50 @@ describe("Error-response request logging", () => {
       }),
     );
   });
+
+  it.effect(
+    "logs malformed-target and request-site rejections with redacted URLs",
+    () => {
+      const collector = makeLogCollector();
+      return withHandler(makeAppLayer(collector.layer), (handler) =>
+        Effect.gen(function* () {
+          const malformed = yield* Effect.tryPromise(() =>
+            handler(request("//evil.example/health?token=target-secret")),
+          );
+          assert.strictEqual(malformed.status, 400);
+
+          const navigation = yield* Effect.tryPromise(() =>
+            handler(
+              request("/connector?token=site-secret", {
+                headers: {
+                  authorization: `Bearer ${TestToken}`,
+                  "sec-fetch-site": "cross-site",
+                  "sec-fetch-mode": "navigate",
+                },
+              }),
+            ),
+          );
+          assert.strictEqual(navigation.status, 403);
+
+          assert.strictEqual(collector.logs.length, 2);
+          assert.strictEqual(
+            collector.logs[0].annotations["http.url"],
+            "//evil.example/health?token=REDACTED",
+          );
+          assert.strictEqual(collector.logs[0].annotations["http.status"], 400);
+          assert.strictEqual(
+            collector.logs[1].annotations["http.url"],
+            "/connector?token=REDACTED",
+          );
+          assert.strictEqual(collector.logs[1].annotations["http.status"], 403);
+          const serialized = JSON.stringify(collector.logs);
+          assert.notInclude(serialized, "target-secret");
+          assert.notInclude(serialized, "site-secret");
+          assert.notInclude(serialized, TestToken);
+        }),
+      );
+    },
+  );
 
   it.effect(
     "never logs revealed passwords or response bodies for reveal requests",

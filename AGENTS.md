@@ -3,6 +3,7 @@ Deploys OpenCode to a remote AWS instance, plus a local connector CLI and hosted
 ## Workspace boundaries
 
 - Dependency direction: `packages/contracts` <- `packages/client-runtime` <- `apps/web`; `packages/contracts` -> `apps/server`; `packages/infra` -> `apps/server` build. `packages/infra` imports no workspace package; `apps/web` never imports `apps/server`; `apps/server` never imports `apps/web` or `client-runtime`.
+- No generic util/lib workspace package: shared pure contracts, parsing, and encoding belong in `packages/contracts`; browser-safe Effect runtime and transport primitives belong in `packages/client-runtime`; app-local helpers stay beside their owning feature or module. Add another shared package only when a real shared runtime boundary emerges.
 - `packages/contracts/test/import-boundaries.test.ts` hardcodes allowed source imports and exact workspace dependency sections per package. Update it when changing package imports/dependencies.
 - Add new third-party dependencies to the root `pnpm-workspace.yaml` catalog and reference them as `catalog:`.
 
@@ -20,6 +21,7 @@ Deploys OpenCode to a remote AWS instance, plus a local connector CLI and hosted
 ## Docs and domain
 
 - Deployment/architecture reference: `docs/architecture.md`, `docs/runbook.md`, `README.md`; use `docs/agents/domain.md` for glossary/ADR workflow.
+- Internal module, error-boundary, schema, import, and test conventions: `docs/internal/module-conventions.md` and `docs/internal/testing.md`. Package-local invariants: `apps/server/AGENTS.md` and `packages/contracts/AGENTS.md`.
 - Web package specifics (aliases, shadcn/Base UI structure, header verification): `apps/web/README.md`.
 
 ## Agent skills

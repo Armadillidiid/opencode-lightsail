@@ -1,17 +1,25 @@
 import type {
   DeploymentPasswordReveal,
   DeploymentPasswordRevealResponse,
-  PasswordRevealUnavailableReason,
 } from "@opencode-bazook/contracts";
 import { classifyConnectorFailure } from "@opencode-bazook/client-runtime";
-import { useEffect, useReducer, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { copyTextToClipboard } from "#/features/connector/clipboard.ts";
 import {
-  initialLocalPasswordRevealState,
-  passwordRevealReducer,
-  passwordRevealView,
-  type PasswordRevealView,
+  createPasswordRevealStore,
+  passwordRevealAvailabilityKey,
+  type PasswordRevealFailure,
+  type PasswordRevealState,
+  type PasswordRevealStore,
 } from "../password-reveal.ts";
+
+export type { PasswordRevealFailure } from "../password-reveal.ts";
 
 export interface UsePasswordRevealOptions {
   readonly id: string;
@@ -22,15 +30,10 @@ export interface UsePasswordRevealOptions {
 }
 
 export interface PasswordRevealController {
-  readonly view: PasswordRevealView;
+  readonly state: PasswordRevealState;
   readonly onReveal: () => void;
   readonly onCopy: () => void;
   readonly onHide: () => void;
-}
-
-export interface PasswordRevealFailure {
-  readonly message: string;
-  readonly reason: PasswordRevealUnavailableReason | undefined;
 }
 
 export const describePasswordRevealFailure = (
@@ -49,76 +52,105 @@ export const describePasswordRevealFailure = (
   };
 };
 
+interface StoreEntry {
+  readonly id: string;
+  readonly store: PasswordRevealStore;
+}
+
 export function usePasswordReveal({
   id,
   reveal,
   onRevealPassword,
 }: UsePasswordRevealOptions): PasswordRevealController {
-  const [local, dispatch] = useReducer(
-    passwordRevealReducer,
-    initialLocalPasswordRevealState,
+  const [storeEntry, setStoreEntry] = useState<StoreEntry>(() => ({
+    id,
+    store: createPasswordRevealStore(reveal),
+  }));
+  let activeStore = storeEntry.store;
+  if (storeEntry.id !== id) {
+    activeStore = createPasswordRevealStore(reveal);
+    setStoreEntry({ id, store: activeStore });
+  }
+  const store = activeStore;
+
+  const state = useSyncExternalStore(
+    store.subscribe,
+    store.getState,
+    store.getState,
   );
-  const pendingRef = useRef(false);
+
   const mountedRef = useRef(true);
-  const view = passwordRevealView(reveal, local);
+  const currentStoreRef = useRef<PasswordRevealStore | null>(store);
+  const revealRef = useRef(reveal);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pendingRef.current = false;
     };
   }, []);
 
-  const locked =
-    local.status === "pending" ||
-    local.status === "password" ||
-    local.status === "hidden";
+  useEffect(() => {
+    currentStoreRef.current = store;
+    return () => {
+      if (currentStoreRef.current === store) {
+        currentStoreRef.current = null;
+      }
+    };
+  }, [store]);
 
-  const onReveal = () => {
-    if (pendingRef.current || locked) {
+  useEffect(() => {
+    revealRef.current = reveal;
+  }, [reveal]);
+
+  const availabilityKey = passwordRevealAvailabilityKey(reveal);
+  useEffect(() => {
+    store.dispatch({ type: "sync", reveal: revealRef.current });
+  }, [store, availabilityKey]);
+
+  const onReveal = useCallback(() => {
+    const before = store.getState();
+    const next = store.dispatch({ type: "begin" });
+    if (next === before) {
       return;
     }
-    pendingRef.current = true;
-    dispatch({ type: "begin" });
     void (async () => {
       try {
         const response = await onRevealPassword(id);
-        if (!mountedRef.current) {
+        if (!mountedRef.current || currentStoreRef.current !== store) {
           return;
         }
-        pendingRef.current = false;
-        dispatch({ type: "complete", password: response.password });
+        store.dispatch({ type: "revealed", password: response.password });
       } catch (error) {
-        if (!mountedRef.current) {
+        if (!mountedRef.current || currentStoreRef.current !== store) {
           return;
         }
-        pendingRef.current = false;
-        const failure = describePasswordRevealFailure(error);
-        dispatch({
-          type: "fail",
-          reason: failure.reason,
-          message: failure.message,
+        store.dispatch({
+          type: "failed",
+          failure: describePasswordRevealFailure(error),
+          canRetry: revealRef.current.available,
         });
       }
     })();
-  };
+  }, [id, onRevealPassword, store]);
 
-  const onCopy = () => {
-    if (view.kind !== "password") {
+  const onCopy = useCallback(() => {
+    const current = store.getState();
+    if (current.kind !== "password") {
       return;
     }
-    const password = view.password;
+    const password = current.password;
     void copyTextToClipboard(password).then((outcome) => {
-      if (mountedRef.current) {
-        dispatch({ type: "copy", outcome });
+      if (!mountedRef.current || currentStoreRef.current !== store) {
+        return;
       }
+      store.dispatch({ type: "copied", outcome });
     });
-  };
+  }, [store]);
 
-  const onHide = () => {
-    dispatch({ type: "hide" });
-  };
+  const onHide = useCallback(() => {
+    store.dispatch({ type: "hide" });
+  }, [store]);
 
-  return { view, onReveal, onCopy, onHide };
+  return { state, onReveal, onCopy, onHide };
 }

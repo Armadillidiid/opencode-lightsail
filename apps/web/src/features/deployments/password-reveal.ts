@@ -33,88 +33,172 @@ export const copyMessage = (
   }
 };
 
-export type LocalPasswordRevealState =
-  | { readonly status: "idle" }
-  | { readonly status: "pending" }
+export interface PasswordRevealFailure {
+  readonly message: string;
+  readonly reason: PasswordRevealUnavailableReason | undefined;
+}
+
+export type PasswordRevealState =
+  | { readonly kind: "offer" }
+  | { readonly kind: "pending" }
   | {
-      readonly status: "password";
+      readonly kind: "password";
       readonly password: string;
       readonly copyOutcome?: PasswordCopyOutcome;
     }
-  | { readonly status: "hidden" }
+  | { readonly kind: "hidden" }
   | {
-      readonly status: "unavailable";
+      readonly kind: "unavailable";
       readonly reason: PasswordRevealUnavailableReason;
+      readonly terminal: boolean;
     }
-  | { readonly status: "error"; readonly message: string };
-
-export const initialLocalPasswordRevealState: LocalPasswordRevealState = {
-  status: "idle",
-};
-
-export const beginPasswordReveal = (): LocalPasswordRevealState => ({
-  status: "pending",
-});
-
-export const completePasswordReveal = (
-  password: string,
-): LocalPasswordRevealState => ({
-  status: "password",
-  password,
-});
-
-export const hidePasswordReveal = (
-  state: LocalPasswordRevealState,
-): LocalPasswordRevealState =>
-  state.status === "password" ? { status: "hidden" } : state;
-
-export const setPasswordRevealCopyOutcome = (
-  state: LocalPasswordRevealState,
-  copyOutcome: PasswordCopyOutcome,
-): LocalPasswordRevealState =>
-  state.status === "password"
-    ? {
-        status: "password",
-        password: state.password,
-        copyOutcome,
-      }
-    : state;
-
-export const passwordRevealFailureState = (
-  reason: PasswordRevealUnavailableReason | undefined,
-  message: string,
-): LocalPasswordRevealState =>
-  reason === undefined
-    ? { status: "error", message }
-    : { status: "unavailable", reason };
-
-export type PasswordRevealAction =
-  | { readonly type: "begin" }
-  | { readonly type: "complete"; readonly password: string }
   | {
-      readonly type: "fail";
-      readonly reason: PasswordRevealUnavailableReason | undefined;
+      readonly kind: "error";
       readonly message: string;
+      readonly canRetry: boolean;
+    };
+
+export type PasswordRevealEvent =
+  | { readonly type: "begin" }
+  | { readonly type: "revealed"; readonly password: string }
+  | {
+      readonly type: "failed";
+      readonly failure: PasswordRevealFailure;
+      readonly canRetry: boolean;
     }
-  | { readonly type: "copy"; readonly outcome: PasswordCopyOutcome }
-  | { readonly type: "hide" };
+  | { readonly type: "copied"; readonly outcome: PasswordCopyOutcome }
+  | { readonly type: "hide" }
+  | { readonly type: "sync"; readonly reveal: DeploymentPasswordReveal };
+
+export const initialPasswordRevealState = (
+  reveal: DeploymentPasswordReveal,
+): PasswordRevealState =>
+  reveal.available
+    ? { kind: "offer" }
+    : { kind: "unavailable", reason: reveal.reason, terminal: false };
+
+export const passwordRevealAvailabilityKey = (
+  reveal: DeploymentPasswordReveal,
+): string => (reveal.available ? "available" : `unavailable:${reveal.reason}`);
 
 export const passwordRevealReducer = (
-  state: LocalPasswordRevealState,
-  action: PasswordRevealAction,
-): LocalPasswordRevealState => {
-  switch (action.type) {
-    case "begin":
-      return beginPasswordReveal();
-    case "complete":
-      return completePasswordReveal(action.password);
-    case "fail":
-      return passwordRevealFailureState(action.reason, action.message);
-    case "copy":
-      return setPasswordRevealCopyOutcome(state, action.outcome);
+  state: PasswordRevealState,
+  event: PasswordRevealEvent,
+): PasswordRevealState => {
+  switch (event.type) {
+    case "begin": {
+      if (state.kind === "offer") {
+        return { kind: "pending" };
+      }
+      if (state.kind === "error" && state.canRetry) {
+        return { kind: "pending" };
+      }
+      return state;
+    }
+    case "revealed":
+      return state.kind === "pending"
+        ? { kind: "password", password: event.password }
+        : state;
+    case "failed": {
+      if (state.kind !== "pending") {
+        return state;
+      }
+      if (event.failure.reason !== undefined) {
+        return {
+          kind: "unavailable",
+          reason: event.failure.reason,
+          terminal: true,
+        };
+      }
+      return {
+        kind: "error",
+        message: event.failure.message,
+        canRetry: event.canRetry,
+      };
+    }
+    case "copied":
+      return state.kind === "password" && state.copyOutcome !== event.outcome
+        ? {
+            kind: "password",
+            password: state.password,
+            copyOutcome: event.outcome,
+          }
+        : state;
     case "hide":
-      return hidePasswordReveal(state);
+      return state.kind === "password" ? { kind: "hidden" } : state;
+    case "sync":
+      return syncPasswordReveal(state, event.reveal);
   }
+};
+
+const syncPasswordReveal = (
+  state: PasswordRevealState,
+  reveal: DeploymentPasswordReveal,
+): PasswordRevealState => {
+  switch (state.kind) {
+    case "offer":
+      return reveal.available
+        ? state
+        : { kind: "unavailable", reason: reveal.reason, terminal: false };
+    case "unavailable":
+      if (state.terminal) {
+        return state;
+      }
+      if (reveal.available) {
+        return { kind: "offer" };
+      }
+      return state.reason === reveal.reason
+        ? state
+        : {
+            kind: "unavailable",
+            reason: reveal.reason,
+            terminal: false,
+          };
+    case "error":
+      return state.canRetry === reveal.available
+        ? state
+        : {
+            kind: "error",
+            message: state.message,
+            canRetry: reveal.available,
+          };
+    case "pending":
+    case "password":
+    case "hidden":
+      return state;
+  }
+};
+
+export interface PasswordRevealStore {
+  readonly getState: () => PasswordRevealState;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly dispatch: (event: PasswordRevealEvent) => PasswordRevealState;
+}
+
+export const createPasswordRevealStore = (
+  reveal: DeploymentPasswordReveal,
+): PasswordRevealStore => {
+  let state = initialPasswordRevealState(reveal);
+  const listeners = new Set<() => void>();
+  return {
+    getState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispatch: (event) => {
+      const next = passwordRevealReducer(state, event);
+      if (next !== state) {
+        state = next;
+        for (const listener of [...listeners]) {
+          listener();
+        }
+      }
+      return state;
+    },
+  };
 };
 
 export interface PasswordRevealUnavailableCopy {
@@ -162,56 +246,5 @@ export const passwordRevealUnavailableCopy = (
         message:
           "Password reveal is available only after a successful deployment.",
       };
-  }
-};
-
-export type PasswordRevealView =
-  | { readonly kind: "offer"; readonly warning: string }
-  | { readonly kind: "pending" }
-  | {
-      readonly kind: "password";
-      readonly password: string;
-      readonly copyOutcome?: PasswordCopyOutcome;
-    }
-  | { readonly kind: "hidden" }
-  | {
-      readonly kind: "unavailable";
-      readonly reason: PasswordRevealUnavailableReason;
-    }
-  | {
-      readonly kind: "error";
-      readonly message: string;
-      readonly canRetry: boolean;
-    };
-
-export const passwordRevealView = (
-  reveal: DeploymentPasswordReveal,
-  local: LocalPasswordRevealState,
-): PasswordRevealView => {
-  switch (local.status) {
-    case "pending":
-      return { kind: "pending" };
-    case "password":
-      return {
-        kind: "password",
-        password: local.password,
-        ...(local.copyOutcome === undefined
-          ? {}
-          : { copyOutcome: local.copyOutcome }),
-      };
-    case "hidden":
-      return { kind: "hidden" };
-    case "unavailable":
-      return { kind: "unavailable", reason: local.reason };
-    case "error":
-      return {
-        kind: "error",
-        message: local.message,
-        canRetry: reveal.available,
-      };
-    case "idle":
-      return reveal.available
-        ? { kind: "offer", warning: PasswordRevealWarning }
-        : { kind: "unavailable", reason: reveal.reason };
   }
 };

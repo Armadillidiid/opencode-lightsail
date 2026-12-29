@@ -5,7 +5,11 @@ import {
   makeConnectorStorage,
   type ConnectorKeyValueStorage,
 } from "@opencode-bazook/client-runtime";
-import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
+import type {
+  ConnectorDescriptor,
+  DeploymentPasswordReveal,
+  PasswordRevealUnavailableReason,
+} from "@opencode-bazook/contracts";
 import { Redacted } from "effect";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { act, createElement, type ReactNode } from "react";
@@ -98,6 +102,7 @@ const render = async (
   element: ReactNode,
 ): Promise<{
   readonly container: HTMLElement;
+  readonly rerender: (next: ReactNode) => Promise<void>;
   readonly unmount: () => Promise<void>;
 }> => {
   const container = document.createElement("div");
@@ -109,6 +114,11 @@ const render = async (
   let unmounted = false;
   return {
     container,
+    rerender: async (next) => {
+      await act(async () => {
+        root.render(next);
+      });
+    },
     unmount: async () => {
       if (unmounted) {
         return;
@@ -259,7 +269,10 @@ describe("DeploymentPasswordRevealSection interactions", () => {
   });
 
   it("maps already_revealed and permission_denied errors to terminal guidance", async () => {
-    for (const scenario of [
+    const terminalFailures: readonly {
+      readonly reason: PasswordRevealUnavailableReason;
+      readonly expected: string;
+    }[] = [
       {
         reason: "already_revealed",
         expected: "Password was already revealed or is no longer available.",
@@ -268,7 +281,8 @@ describe("DeploymentPasswordRevealSection interactions", () => {
         reason: "permission_denied",
         expected: "ssm:GetParameter",
       },
-    ] as const) {
+    ];
+    for (const scenario of terminalFailures) {
       const error = new ConnectorPasswordRevealUnavailable({
         message: "Reveal unavailable",
         reason: scenario.reason,
@@ -296,8 +310,12 @@ describe("DeploymentPasswordRevealSection interactions", () => {
 
   it("shows a copy failure outcome and allows retrying copy", async () => {
     const secret = "copy-retry-secret";
+    let attempts = 0;
     const restoreClipboard = installClipboard(async () => {
-      throw new Error("clipboard denied");
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("clipboard denied");
+      }
     });
     const restoreExecCommand = installExecCommand(false);
     try {
@@ -317,8 +335,214 @@ describe("DeploymentPasswordRevealSection interactions", () => {
         "Couldn't copy automatically. Select the password and copy it manually.",
       );
       expect(findButton(container, "Retry copy")).toBeDefined();
+
+      await act(async () => {
+        findButton(container, "Retry copy").click();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(attempts).toBe(2);
+      expect(container.textContent).toContain("Password copied to clipboard.");
+      expect(findButton(container, "Copied")).toBeDefined();
     } finally {
       restoreExecCommand();
+      restoreClipboard();
+    }
+  });
+
+  it("discards a late password when the section id changes while reveal is pending", async () => {
+    const pending = deferred<{ readonly password: string }>();
+    const onRevealPassword = vi.fn((id: string) => {
+      if (id === "dep-1") {
+        return pending.promise;
+      }
+      return Promise.resolve({ password: "fresh-secret" });
+    });
+    const { container, rerender } = await renderTracked(
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-1",
+        reveal: { available: true },
+        onRevealPassword,
+      }),
+    );
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    expect(onRevealPassword).toHaveBeenCalledWith("dep-1");
+    expect(container.textContent).toContain("Revealing password");
+
+    await rerender(
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-2",
+        reveal: { available: true },
+        onRevealPassword,
+      }),
+    );
+    expect(container.textContent).toContain(PasswordRevealButtonLabel);
+    expect(container.textContent).not.toContain("Revealing password");
+
+    await act(async () => {
+      pending.resolve({ password: "stale-secret" });
+      await pending.promise;
+    });
+    await flush();
+    expect(container.textContent).not.toContain("stale-secret");
+    expect(
+      container.querySelector('input[aria-label="OpenCode password"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    await flush();
+    expect(onRevealPassword).toHaveBeenLastCalledWith("dep-2");
+    expect(findPasswordInput(container).value).toBe("fresh-secret");
+    expect(container.textContent).not.toContain("stale-secret");
+  });
+
+  it("renders unavailable guidance when the reveal prop becomes unavailable and offers reveal again on recovery", async () => {
+    const onRevealPassword = vi.fn(async () => ({
+      password: "generated-secret",
+    }));
+    const elementFor = (reveal: DeploymentPasswordReveal) =>
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-1",
+        reveal,
+        onRevealPassword,
+      });
+    const { container, rerender } = await renderTracked(
+      elementFor({ available: true }),
+    );
+    expect(container.textContent).toContain(PasswordRevealButtonLabel);
+
+    await rerender(
+      elementFor({ available: false, reason: "existing_parameter" }),
+    );
+    expect(container.textContent).toContain(
+      "Existing Secrets parameter retained; password is not revealed here.",
+    );
+    expect(container.textContent).toContain(
+      "Retrieve the password from the Secrets parameter, SSM Session Manager, or the Instance MOTD for break-glass access.",
+    );
+    expect(container.textContent).not.toContain(PasswordRevealButtonLabel);
+
+    await rerender(
+      elementFor({ available: false, reason: "permission_denied" }),
+    );
+    expect(container.textContent).toContain("ssm:GetParameter");
+    expect(container.textContent).toContain("aws/ssm");
+    expect(container.textContent).not.toContain(
+      "Existing Secrets parameter retained; password is not revealed here.",
+    );
+    expect(container.textContent).not.toContain(PasswordRevealButtonLabel);
+
+    await rerender(elementFor({ available: true }));
+    expect(container.textContent).toContain(PasswordRevealButtonLabel);
+    expect(container.textContent).not.toContain("ssm:GetParameter");
+  });
+
+  it("removes retry from a generic reveal error when the reveal prop becomes unavailable", async () => {
+    const onRevealPassword = vi.fn(async () => {
+      throw new Error("transport failed");
+    });
+    const elementFor = (reveal: DeploymentPasswordReveal) =>
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-1",
+        reveal,
+        onRevealPassword,
+      });
+    const { container, rerender } = await renderTracked(
+      elementFor({ available: true }),
+    );
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    await flush();
+    expect(container.textContent).toContain("Connector request failed");
+    expect(findButton(container, PasswordRevealButtonLabel).disabled).toBe(
+      false,
+    );
+
+    await rerender(elementFor({ available: false, reason: "not_succeeded" }));
+    expect(container.textContent).toContain("Connector request failed");
+    expect(container.textContent).not.toContain(PasswordRevealButtonLabel);
+    expect(container.querySelector("button")).toBeNull();
+
+    await rerender(elementFor({ available: true }));
+    expect(findButton(container, PasswordRevealButtonLabel)).toBeDefined();
+  });
+
+  it("allows a retry after a generic reveal error to succeed once", async () => {
+    let attempts = 0;
+    const onRevealPassword = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("transport failed");
+      }
+      return { password: "retry-secret" };
+    });
+    const { container } = await renderTracked(
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-1",
+        reveal: { available: true },
+        onRevealPassword,
+      }),
+    );
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    await flush();
+    expect(container.textContent).toContain("Connector request failed");
+
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    await flush();
+    expect(onRevealPassword).toHaveBeenCalledTimes(2);
+    expect(findPasswordInput(container).value).toBe("retry-secret");
+    expect(container.textContent).not.toContain("Connector request failed");
+  });
+
+  it("does not resurrect the password when a clipboard copy settles after hide", async () => {
+    const secret = "deferred-copy-secret";
+    const clipboard = deferred<undefined>();
+    const restoreClipboard = installClipboard(() => clipboard.promise);
+    try {
+      const { container } = await renderSection(async () => ({
+        password: secret,
+      }));
+      await act(async () => {
+        findButton(container, PasswordRevealButtonLabel).click();
+      });
+      await flush();
+      expect(findPasswordInput(container).value).toBe(secret);
+
+      await act(async () => {
+        findButton(container, "Copy").click();
+      });
+      expect(findPasswordInput(container).value).toBe(secret);
+
+      await act(async () => {
+        findButton(container, "Hide password").click();
+      });
+      expect(container.textContent).toContain("Password hidden");
+      expect(container.textContent).not.toContain(secret);
+
+      await act(async () => {
+        clipboard.resolve(undefined);
+        await clipboard.promise;
+      });
+      await flush();
+      expect(container.textContent).toContain("Password hidden");
+      expect(container.textContent).not.toContain(secret);
+      expect(container.textContent).not.toContain(
+        "Password copied to clipboard.",
+      );
+      expect(
+        container.querySelector('input[aria-label="OpenCode password"]'),
+      ).toBeNull();
+      expect(container.textContent).not.toContain(PasswordRevealButtonLabel);
+    } finally {
       restoreClipboard();
     }
   });
@@ -345,6 +569,33 @@ describe("DeploymentPasswordRevealSection interactions", () => {
     await flush();
     expect(container.textContent).not.toContain("late-secret");
     expect(document.body.textContent).not.toContain("late-secret");
+  });
+
+  it("ignores a pending reveal rejection after unmount without rendering an error", async () => {
+    const pending = deferred<{ readonly password: string }>();
+    const onRevealPassword = vi.fn(() => pending.promise);
+    const { container, unmount } = await renderTracked(
+      createElement(DeploymentPasswordRevealSection, {
+        id: "dep-1",
+        reveal: { available: true },
+        onRevealPassword,
+      }),
+    );
+    await act(async () => {
+      findButton(container, PasswordRevealButtonLabel).click();
+    });
+    expect(container.textContent).toContain("Revealing password");
+    await unmount();
+    await act(async () => {
+      pending.reject(new Error("late reveal failure"));
+      await pending.promise.catch(() => undefined);
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Could not reveal password");
+    expect(container.textContent).not.toContain("Connector request failed");
+    expect(document.body.textContent).not.toContain(
+      "Could not reveal password",
+    );
   });
 });
 

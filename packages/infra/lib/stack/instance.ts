@@ -45,9 +45,9 @@ import {
   publicPortsFor,
   ROOT_DEVICE_NAME,
   ROOT_VOLUME_SIZE_GIB,
-  stackTags,
 } from "./constants.ts";
 import type { ResolvedNetwork } from "./network.ts";
+import { canonicalCfnTags } from "./tags.ts";
 import type { InstanceResources } from "./types.ts";
 
 const parameterArn = (scope: Construct, parameterName: string): string =>
@@ -131,9 +131,6 @@ const grantInstanceRoleAccess = (
       ],
     }),
   );
-  for (const tag of stackTags(config.deploymentId)) {
-    Tags.of(role).add(tag.key, tag.value);
-  }
   Tags.of(role).add("Name", `${config.instanceName}-role`);
   return role;
 };
@@ -192,9 +189,6 @@ export const createInstanceResources = (
       `Allow TCP ${port} from IPv4`,
     );
   }
-  for (const tag of stackTags(config.deploymentId)) {
-    Tags.of(securityGroup).add(tag.key, tag.value);
-  }
   Tags.of(securityGroup).add("Name", `${config.instanceName}-sg`);
 
   const role = grantInstanceRoleAccess(
@@ -247,9 +241,6 @@ export const createInstanceResources = (
     },
   };
 
-  for (const tag of stackTags(config.deploymentId)) {
-    Tags.of(instance).add(tag.key, tag.value);
-  }
   Tags.of(instance).add("Name", config.instanceName);
 
   const baseResources = {
@@ -266,10 +257,10 @@ export const createInstanceResources = (
 
   const eip = new CfnEIP(scope, "ElasticIp", {
     domain: "vpc",
-    tags: [
-      { key: "Name", value: `${config.instanceName}-ip` },
-      ...stackTags(config.deploymentId),
-    ],
+    tags: canonicalCfnTags(config.deploymentId, {
+      key: "Name",
+      value: `${config.instanceName}-ip`,
+    }),
   });
   const eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
     allocationId: eip.attrAllocationId,

@@ -3,7 +3,6 @@
  * to IPv4; Tailscale exposure would open SSH only. The DLM snapshot runs daily
  * at 03:00 UTC before the 04:30 UTC nightly backup.
  */
-import { PROJECT } from "../config/environment.ts";
 import type { ExposureMode } from "../config/types.ts";
 
 export const SSH_PORT = 22;
@@ -18,12 +17,3 @@ export const ROOT_VOLUME_SIZE_GIB = 80;
 /** Canonical Ubuntu 24.04 amd64 root device name. */
 export const ROOT_DEVICE_NAME = "/dev/sda1";
 export const BACKUP_PREFIX = "backups/";
-
-/** Tags applied to every tagged stack resource (project, managed-by, deployment). */
-export const stackTags = (
-  deploymentId: string,
-): Array<{ key: string; value: string }> => [
-  { key: "project", value: PROJECT },
-  { key: "managed-by", value: "cdk" },
-  { key: "deployment", value: deploymentId },
-];

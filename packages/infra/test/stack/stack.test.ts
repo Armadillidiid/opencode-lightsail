@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { KeyPair } from "aws-cdk-lib/aws-ec2";
 import { Template } from "aws-cdk-lib/assertions";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import packageJson from "../../package.json" with { type: "json" };
+import { PROJECT } from "../../lib/config/environment.ts";
 import { publicPortsFor } from "../../lib/stack/constants.ts";
 import type { ResolvedNetwork } from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
@@ -87,49 +89,69 @@ describe("OpenCodeBazookStack", () => {
     ).toThrow(/Context "deploymentId"/);
   });
 
-  it("tags tagged resources and propagated root volumes with deployment=<deploymentId> and scopes DLM target tags", () => {
+  it("applies all four canonical tags to every taggable resource and scopes DLM target tags", () => {
+    const versionKey = `${PROJECT}-version`;
+    const expectedTags = (deploymentId: string) => [
+      { key: "project", value: PROJECT },
+      { key: "managed-by", value: "cdk" },
+      { key: "deployment", value: deploymentId },
+      { key: versionKey, value: packageJson.version },
+    ];
+    const expectCanonicalTags = (
+      scoped: Template,
+      deploymentId: string,
+    ): void => {
+      for (const type of [
+        "AWS::S3::Bucket",
+        "AWS::EC2::Instance",
+        "AWS::EC2::SecurityGroup",
+        "AWS::EC2::KeyPair",
+        "AWS::EC2::EIP",
+        "AWS::IAM::Role",
+        "AWS::DLM::LifecyclePolicy",
+      ]) {
+        const resources = findResources(scoped, type);
+        expect(resources.length, type).toBeGreaterThan(0);
+        for (const resource of resources) {
+          const resourceTags = propertiesOf(resource).Tags;
+          for (const tag of expectedTags(deploymentId)) {
+            expect(findTag(resourceTags, tag.key), `${type} ${tag.key}`).toBe(
+              tag.value,
+            );
+          }
+          const keys = asArray(resourceTags, `${type} tags`).map(
+            (tag) => asObject(tag, "tag").Key,
+          );
+          expect(new Set(keys).size, `${type} duplicate tags`).toBe(
+            keys.length,
+          );
+        }
+      }
+    };
+
     const { stack } = createAppStack({}, TEST_NETWORK);
     const scoped = Template.fromStack(stack);
-    const bucket = firstResource(scoped, "AWS::S3::Bucket");
-    expect(findTag(propertiesOf(bucket).Tags, "deployment")).toBe(
-      TEST_DEPLOYMENT_ID,
-    );
-    const instance = firstResource(scoped, "AWS::EC2::Instance");
-    const instanceProperties = propertiesOf(instance);
-    expect(findTag(instanceProperties.Tags, "deployment")).toBe(
-      TEST_DEPLOYMENT_ID,
+    expectCanonicalTags(scoped, TEST_DEPLOYMENT_ID);
+
+    const instanceProperties = propertiesOf(
+      firstResource(scoped, "AWS::EC2::Instance"),
     );
     expect(instanceProperties.PropagateTagsToVolumeOnCreation).toBe(true);
-    const securityGroup = firstResource(scoped, "AWS::EC2::SecurityGroup");
-    expect(findTag(propertiesOf(securityGroup).Tags, "deployment")).toBe(
-      TEST_DEPLOYMENT_ID,
-    );
-    const eip = firstResource(scoped, "AWS::EC2::EIP");
-    expect(findTag(propertiesOf(eip).Tags, "deployment")).toBe(
-      TEST_DEPLOYMENT_ID,
-    );
-    const roles = findResources(scoped, "AWS::IAM::Role");
-    expect(roles).toHaveLength(2);
-    for (const role of roles) {
-      expect(findTag(propertiesOf(role).Tags, "deployment")).toBe(
-        TEST_DEPLOYMENT_ID,
-      );
-    }
+
     const policy = firstResource(scoped, "AWS::DLM::LifecyclePolicy");
     const policyProperties = propertiesOf(policy);
-    expect(findTag(policyProperties.Tags, "deployment")).toBe(
-      TEST_DEPLOYMENT_ID,
-    );
+    const expectedCfnTags = (deploymentId: string) =>
+      expectedTags(deploymentId).map(({ key, value }) => ({
+        Key: key,
+        Value: value,
+      }));
     expect(
       asObject(policyProperties.PolicyDetails, "policy details").TargetTags,
-    ).toEqual([
-      { Key: "project", Value: "opencode-bazook" },
-      { Key: "managed-by", Value: "cdk" },
-      { Key: "deployment", Value: TEST_DEPLOYMENT_ID },
-    ]);
+    ).toEqual(expectedCfnTags(TEST_DEPLOYMENT_ID));
 
     const alternateId = "00000000-0000-0000-0000-000000000002";
     const alternate = templateFor({ deploymentId: alternateId });
+    expectCanonicalTags(alternate, alternateId);
     const alternatePolicy = firstResource(
       alternate,
       "AWS::DLM::LifecyclePolicy",
@@ -137,24 +159,25 @@ describe("OpenCodeBazookStack", () => {
     expect(
       asObject(propertiesOf(alternatePolicy).PolicyDetails, "policy details")
         .TargetTags,
-    ).toEqual([
-      { Key: "project", Value: "opencode-bazook" },
-      { Key: "managed-by", Value: "cdk" },
-      { Key: "deployment", Value: alternateId },
-    ]);
-    expect(
-      findTag(
-        asObject(propertiesOf(alternatePolicy).PolicyDetails, "policy details")
-          .TargetTags,
-        "deployment",
-      ),
-    ).toBe(alternateId);
+    ).toEqual(expectedCfnTags(alternateId));
+  });
+
+  it("documents known untaggable constructs by leaving them untagged", () => {
+    const route53 = templateFor({
+      dnsMode: "route53",
+      hostedZoneId: "Z1234567890ABC",
+    });
+    const association = firstResource(route53, "AWS::EC2::EIPAssociation");
+    expect(propertiesOf(association).Tags).toBeUndefined();
+    const record = firstResource(route53, "AWS::Route53::RecordSet");
+    expect(propertiesOf(record).Tags).toBeUndefined();
+    route53.resourceCountIs("AWS::S3::Bucket", 1);
   });
 
   it("creates an EC2 KeyPair with the derived name, ED25519 type, and PEM format", () => {
     const keyPairs = findResources(template, "AWS::EC2::KeyPair");
     expect(keyPairs).toHaveLength(1);
-    expect(propertiesOf(keyPairs[0])).toEqual({
+    expect(propertiesOf(keyPairs[0])).toMatchObject({
       KeyName: TEST_KEY_PAIR_NAME,
       KeyType: "ed25519",
       KeyFormat: "pem",
@@ -480,6 +503,7 @@ describe("OpenCodeBazookStack", () => {
         { Key: "project", Value: "opencode-bazook" },
         { Key: "managed-by", Value: "cdk" },
         { Key: "deployment", Value: TEST_DEPLOYMENT_ID },
+        { Key: `${PROJECT}-version`, Value: packageJson.version },
       ],
       Schedules: [
         {

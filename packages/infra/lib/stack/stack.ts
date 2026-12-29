@@ -6,6 +6,7 @@ import { createDnsRecord } from "./dns.ts";
 import { createInstanceResources } from "./instance.ts";
 import { createOutputs } from "./outputs.ts";
 import { createSnapshotPolicy } from "./snapshots.ts";
+import { applyCanonicalTags } from "./tags.ts";
 import type { OpenCodeBazookStackProps } from "./types.ts";
 
 export type { OpenCodeBazookStackProps } from "./types.ts";
@@ -24,6 +25,7 @@ export class OpenCodeBazookStack extends Stack {
   constructor(scope: Construct, props: OpenCodeBazookStackProps) {
     super(scope, stackNameFor(props.config.deploymentId), props);
     const { config, network, assetsDir } = props;
+    applyCanonicalTags(this, config.deploymentId);
 
     const bucket = createBackupBucket(this, config);
     const instanceResources = createInstanceResources(

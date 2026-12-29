@@ -19,6 +19,7 @@ export type {
   ContextReader,
 } from "../config/load-config.ts";
 export { configSchema } from "../config/schema.ts";
+export { BAZOOK_VERSION } from "../version.ts";
 export type { DeploymentEnvironment } from "../config/environment.ts";
 export type { ResolvedConfig } from "../config/types.ts";
 export type {

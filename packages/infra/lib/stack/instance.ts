@@ -1,9 +1,10 @@
 /**
- * EC2 instance resources for OpenCodeBazook in an existing public subnet: ED25519 key
- * pair with CDK-managed SSM private key, IPv4-only security group, IAM role
+ * EC2 instance resources for OpenCodeBazook in an existing IPv4 subnet: ED25519
+ * key pair with CDK-managed SSM private key, IPv4-only security group, IAM role
  * with SSM/S3/Parameter Store/asset read permissions, Ubuntu 24.04 via the
  * regional Canonical public SSM parameter, 80 GiB encrypted gp3 root volume,
- * IMDSv2, tiny CDK-asset user-data stub, and associated Elastic IP.
+ * IMDSv2, tiny CDK-asset user-data stub, and an associated Elastic IP only for
+ * internet-gateway placement.
  */
 import { createHash } from "node:crypto";
 import { Stack, Tags } from "aws-cdk-lib";
@@ -132,7 +133,7 @@ const createKeyPair = (scope: Construct, config: ResolvedConfig): KeyPair => {
   return keyPair;
 };
 
-/** Builds instance-side resources and the associated Elastic IP. */
+/** Builds instance-side resources and, for IGW placement, the Elastic IP. */
 export const createInstanceResources = (
   scope: Construct,
   config: ResolvedConfig,
@@ -151,10 +152,13 @@ export const createInstanceResources = (
 
   const keyPair = createKeyPair(scope, config);
 
+  const isIgw = network.egressKind === "igw";
   const vpc = Vpc.fromVpcAttributes(scope, "ExistingVpc", {
     vpcId: network.vpcId,
     availabilityZones: [network.availabilityZone],
-    publicSubnetIds: [network.subnetId],
+    ...(isIgw
+      ? { publicSubnetIds: [network.subnetId] }
+      : { privateSubnetIds: [network.subnetId] }),
   });
 
   const securityGroup = new SecurityGroup(scope, "SecurityGroup", {
@@ -190,7 +194,10 @@ export const createInstanceResources = (
 
   const instance = new Instance(scope, "Instance", {
     vpc,
-    vpcSubnets: { subnetType: SubnetType.PUBLIC },
+    vpcSubnets: {
+      subnetType: isIgw ? SubnetType.PUBLIC : SubnetType.PRIVATE_WITH_EGRESS,
+    },
+    ...(isIgw ? {} : { associatePublicIpAddress: false }),
     availabilityZone: network.availabilityZone,
     instanceType: new InstanceType(config.instanceType),
     machineImage: MachineImage.fromSsmParameter(AMI_SSM_PARAMETER, {
@@ -221,14 +228,21 @@ export const createInstanceResources = (
   }
   Tags.of(instance).add("Name", config.instanceName);
 
-  const eip = new CfnEIP(scope, "ElasticIp", {
-    domain: "vpc",
-    tags: [{ key: "Name", value: `${config.instanceName}-ip` }, ...stackTags()],
-  });
-  const eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
-    allocationId: eip.attrAllocationId,
-    instanceId: instance.instanceId,
-  });
+  let eip: CfnEIP | undefined;
+  let eipAssociation: CfnEIPAssociation | undefined;
+  if (isIgw) {
+    eip = new CfnEIP(scope, "ElasticIp", {
+      domain: "vpc",
+      tags: [
+        { key: "Name", value: `${config.instanceName}-ip` },
+        ...stackTags(),
+      ],
+    });
+    eipAssociation = new CfnEIPAssociation(scope, "ElasticIpAssociation", {
+      allocationId: eip.attrAllocationId,
+      instanceId: instance.instanceId,
+    });
+  }
 
   return {
     keyPair,

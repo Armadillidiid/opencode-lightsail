@@ -2,17 +2,17 @@
 
 ## Instance
 
-The single Amazon EC2 instance that hosts this deployment. There is one Instance per environment. It runs Ubuntu 24.04 amd64 selected through the regional Canonical public SSM parameter, uses an instance type defaulting to `t3.medium` (see `instanceType`), and is placed by [VPC and subnet selection](#vpc-and-subnet-selection) in an existing public IPv4 subnet. The stack creates no VPC, subnet, internet gateway, or NAT resources.
+The single Amazon EC2 instance that hosts this deployment. There is one Instance per environment. It runs Ubuntu 24.04 amd64 selected through the regional Canonical public SSM parameter, uses an instance type defaulting to `t3.medium` (see `instanceType`), and is placed by [VPC and subnet selection](#vpc-and-subnet-selection) in an existing IPv4 subnet. The stack creates no VPC, subnet, internet gateway, or NAT resources.
 
-The Instance has an Elastic IP associated with it, an IPv4-only security group, an instance role with `AmazonSSMManagedInstanceCore` and least-privilege access to the Backup bucket prefix, Secrets parameter, asset object, and (in Tailscale mode only) the Tailscale auth key parameter, IMDSv2 required, and a single fixed 80 GiB encrypted gp3 root EBS volume with delete-on-termination. There is no separate data volume. The root volume carries the `project=opencode-bazook` and `managed-by=cdk` tags targeted by the [Snapshot policy](#snapshot-policy).
+The Instance has an Elastic IP associated with it only when placed in a public internet-gateway subnet; NAT-gateway placement has no public IPv4 address and no Elastic IP. It has an IPv4-only security group, an instance role with `AmazonSSMManagedInstanceCore` and least-privilege access to the Backup bucket prefix, Secrets parameter, asset object, and (in Tailscale mode only) the Tailscale auth key parameter, IMDSv2 required, and a single fixed 80 GiB encrypted gp3 root EBS volume with delete-on-termination. There is no separate data volume. The root volume carries the `project=opencode-bazook` and `managed-by=cdk` tags targeted by the [Snapshot policy](#snapshot-policy).
 
-CloudFormation returns once the Instance is running; bootstrap is asynchronous. Instance `UserData` is a tiny stub referencing the [Bootstrap asset](#bootstrap-asset). Any change to that stub, the rendered bootstrap asset, installed files, or rendered configuration changes the asset URI and replaces the Instance. Changes to the AMI, key pair, placement, or instance name also replace it. Replacement loses the root EBS disk, Workspace, local backups, and Tailscale node state. The retained [Backup bucket](#backup-bucket), the [Secrets parameter](#secrets-parameter) for the same `instanceName`, and the stack-managed Elastic IP survive replacement. Run a final backup, take a snapshot, and clean up the old Tailscale device before a replacing deploy.
+CloudFormation returns once the Instance is running; bootstrap is asynchronous. Instance `UserData` is a tiny stub referencing the [Bootstrap asset](#bootstrap-asset). Any change to that stub, the rendered bootstrap asset, installed files, or rendered configuration changes the asset URI and replaces the Instance. Changes to the AMI, key pair, placement, or instance name also replace it. Replacement loses the root EBS disk, Workspace, local backups, and Tailscale node state. The retained [Backup bucket](#backup-bucket), the [Secrets parameter](#secrets-parameter) for the same `instanceName`, and the stack-managed Elastic IP (when present) survive replacement. Run a final backup, take a snapshot, and clean up the old Tailscale device before a replacing deploy.
 
 ## Exposure mode
 
 The `exposure` CDK context setting. It is `caddy` by default, or `tailscale`. It selects the public entry point, security-group ingress ports, installed assets, MOTD, DNS rules, TLS rules, and whether stack outputs use the configured `hostname` or a Tailscale MagicDNS name.
 
-With `exposure=caddy`, the security group opens inbound TCP 22, 80, and 443 to IPv4. With `exposure=tailscale`, it opens inbound TCP 22 only; public TCP 80 and 443 join no rule. Both modes open SSH 22 to `0.0.0.0/0` and allow all IPv4 egress; IPv6 is not configured. The [Instance](#instance) `UserData`, rendered bootstrap asset, and installed files depend on the exposure mode, so changing `exposure` replaces the Instance. Route 53 records are created only for `exposure=caddy` with `dnsMode=route53`. `tlsMode=http` is accepted only under `caddy`, and `tailscaleAccess=funnel` is rejected under `caddy`.
+With `exposure=caddy`, the security group opens inbound TCP 22, 80, and 443 to IPv4, and the placement must be an internet-gateway subnet because Caddy needs a public IPv4 entry point. With `exposure=tailscale`, it opens inbound TCP 22 only; public TCP 80 and 443 join no rule, and the placement may use either internet-gateway or NAT-gateway egress. Both modes open SSH 22 to `0.0.0.0/0` and allow all IPv4 egress; IPv6 is not configured. On NAT placement there is no public IPv4 address, so direct internet SSH is unavailable even though the rule remains. The [Instance](#instance) `UserData`, rendered bootstrap asset, and installed files depend on the exposure mode, so changing `exposure` replaces the Instance. Route 53 records are created only for `exposure=caddy` with `dnsMode=route53`. `tlsMode=http` is accepted only under `caddy`, and `tailscaleAccess=funnel` is rejected under `caddy`.
 
 ## Tailnet
 
@@ -70,7 +70,7 @@ Because the asset URI is in `UserData` and the Instance sets `userDataCausesRepl
 
 The stack-created EC2 key pair named `<InstanceName>-key` with type ED25519 and format PEM. There are no SSH context keys and no imported key support. The template contains only the public key material. EC2 stores the private key material in the service-managed Parameter Store SecureString parameter at `/ec2/keypair/<key-pair-id>`, exposed by CDK as `keyPair.privateKey`. Retrieve the key pair ID from `aws ec2 describe-key-pairs --key-names <InstanceName>-key`, then read `/ec2/keypair/<key-pair-id>` with `aws ssm get-parameter --with-decryption`.
 
-The security group opens TCP 22 to IPv4 in both exposure modes; the key pair is required for SSH. The Instance also has `AmazonSSMManagedInstanceCore`, and the user-data stub ensures the SSM agent is enabled early, so SSM Session Manager is available without SSH or a bastion. IMDSv2 is required. The key pair is a stack resource; save the private key if you need SSH after destroying the stack.
+The security group opens TCP 22 to IPv4 in both exposure modes; the key pair is required for SSH. On NAT placement there is no public IPv4 address, so direct internet SSH is unavailable despite the open rule; use SSM Session Manager. The Instance also has `AmazonSSMManagedInstanceCore`, and the user-data stub ensures the SSM agent is enabled early, so SSM Session Manager is available without SSH, a public address, or a bastion. IMDSv2 is required. The key pair is a stack resource; save the private key if you need SSH after destroying the stack.
 
 ## Snapshot policy
 
@@ -82,7 +82,13 @@ The snapshot runs before the nightly S3 backup at 04:30 UTC. Both recovery layer
 
 The synth-time resolver that selects an existing network for the Instance without creating any VPC resources. It uses the AWS SDK EC2 client and requires AWS credentials at synthesis time. Selection order: explicit `subnetId` context, then the region default VPC, then the region's only VPC. Zero VPCs, multiple VPCs without a default when no `subnetId` is given, or no usable subnet fail with a clear error.
 
-A candidate subnet must exist, be available, have an active IPv4 `0.0.0.0/0` route to an internet gateway (`igw-`), not a NAT, transit gateway, or instance route; its Availability Zone must offer the configured `instanceType`; and VPC Block Public Access must not block it, requiring an active `allow-bidirectional` exclusion for the subnet or VPC when block mode is on. It returns the VPC ID, subnet ID, and Availability Zone for imported VPC attributes. Everything is IPv4-only; IPv6 is not configured.
+A candidate subnet must exist, be available, have an active IPv4 `0.0.0.0/0` route to an internet gateway (`igw-`) or NAT gateway (`nat-`), and be in an Availability Zone offering the configured `instanceType`. The effective route table is the explicitly associated table, else the VPC main table, else the single route table; an explicitly associated table with no egress does not fall back to the main table. Route `State` must be `active`; missing or non-active state is rejected, as are transit-gateway, instance, network-interface, peering, and other targets. IGW candidates are preferred over NAT candidates in both default-VPC and only-VPC discovery, with subnet ID as the deterministic tie-break; `exposure=caddy` accepts IGW only, while `exposure=tailscale` accepts either. Explicit `subnetId` pins use the same checks and exposure compatibility.
+
+Effective per-subnet VPC Block Public Access state comes from the subnet's `BlockPublicAccessStates.InternetGatewayBlockMode`. IGW candidates reject `block-ingress` and `block-bidirectional`; `off` or missing state allows. NAT candidates resolve the route's NAT gateway with `DescribeNatGateways` and reject only a `block-bidirectional` gateway subnet; `block-ingress`, `off`, and missing state allow. A denied NAT gateway lookup counts as not cut off on a shared VPC. The global BPA options/exclusions APIs are not called. The resolver returns the VPC ID, subnet ID, Availability Zone, and egress kind for imported VPC attributes. Everything is IPv4-only; IPv6 is not configured.
+
+## Egress kind
+
+Whether the selected subnet reaches the IPv4 internet through an internet gateway (`igw`) or a NAT gateway (`nat`). IGW placement gets the stack-managed Elastic IP and public IPv4 address; NAT placement has no public IPv4 address or Elastic IP, requires Tailscale exposure, and emits an empty `PublicIp` output while preserving all five outputs.
 
 ## OpenCode server
 
@@ -113,6 +119,10 @@ The process on the operator's computer that gives the hosted frontend access to 
 ## Deployment
 
 One tracked attempt by the Local connector to synthesize and deploy the `OpenCodeBazook` stack through the AWS CDK Toolkit Library using the active AWS identity. A Deployment moves from queued through running phases and ends succeeded or failed, and records Deployment events. The Local connector runs at most one Deployment at a time. The first slice deploys only the single `OpenCodeBazook` stack; a future slice creates one stack per Deployment request.
+
+## Deployment form
+
+The ordered Client workflow that collects the inputs for one Deployment, validates them, and submits a single Deployment request. It never collects the OpenCode password; that is generated by the Instance on first boot.
 
 ## Deployment event
 

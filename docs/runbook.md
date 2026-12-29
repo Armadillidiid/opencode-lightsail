@@ -59,8 +59,8 @@ Real AWS provisioning is verified manually in a disposable sandbox AWS account a
 - Install AWS CLI v2 with credentials/profile access to the target account.
 - Set `CDK_DEFAULT_ACCOUNT` to the target account ID. `CDK_DEFAULT_REGION` is optional and defaults to `eu-west-2`.
 - Bootstrap CDK in that account and region for direct CDK CLI commands: `pnpm --filter @opencode-bazook/infra run cdk bootstrap aws://$CDK_DEFAULT_ACCOUNT/${CDK_DEFAULT_REGION:-eu-west-2}`. The Local connector checks for the `CDKToolkit` stack and auto-bootstraps a fresh account or region before deploying, so connector Deployments do not require a prior manual bootstrap.
-- Have an existing VPC and public subnet that satisfy [existing network requirements](#existing-network-requirements). The stack creates no VPC resources.
-- Synthesize/deploy with credentials that can run the EC2 network resolver describes and read the Canonical Ubuntu AMI SSM parameter when it is not cached. The resolver runs in the synthesis process.
+- Have an existing VPC and subnet that satisfy [existing network requirements](#existing-network-requirements). Caddy exposure requires an internet-gateway subnet; Tailscale exposure accepts internet-gateway or NAT-gateway egress. The stack creates no VPC resources.
+- Synthesize/deploy with credentials that can run the EC2 network resolver describes (`ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeRouteTables`, `ec2:DescribeInstanceTypeOfferings`, and `ec2:DescribeNatGateways`) and read the Canonical Ubuntu AMI SSM parameter when it is not cached. The resolver runs in the synthesis process.
 - For the default `exposure=caddy` mode, prepare a DNS zone for `hostname`. Use any provider in manual mode or a Route 53 hosted zone ID for `dnsMode=route53`.
 - For `exposure=tailscale`, prepare the tailnet, enable MagicDNS and HTTPS Certificates, define `tag:opencode-bazook`, grant tailnet access to the chosen HTTPS port, and decide whether Funnel is allowed. Create a tagged auth key and store it in an operator-managed Parameter Store SecureString before deployment. See [Tailscale exposure](#tailscale-exposure).
 - A fresh deployment creates the private retained S3 backup bucket in the `OpenCodeBazook` stack. If an S3 bucket with the configured name already exists from an earlier deployment, import it into `OpenCodeBazook` first. See [Existing backup bucket and import](#existing-backup-bucket-and-import).
@@ -69,22 +69,24 @@ Real AWS provisioning is verified manually in a disposable sandbox AWS account a
 
 ### Existing network requirements
 
-The stack resolves one existing public IPv4 subnet at synthesis time via the AWS SDK EC2 client. It creates no VPC, subnet, internet gateway, NAT gateway, or IPv6 resources.
+The stack resolves one existing IPv4 subnet with internet-gateway (IGW) or NAT-gateway egress at synthesis time via the AWS SDK EC2 client. It creates no VPC, subnet, internet gateway, NAT gateway, route table, or IPv6 resources.
 
 Selection order:
 
-1. Explicit `subnetId` context, if set.
+1. Explicit `subnetId` context, if set. An explicit pin uses the same route, Availability Zone, Block Public Access, and exposure-compatibility checks as discovery.
 2. The region's default VPC, if one exists.
 3. The region's only VPC, if exactly one VPC exists.
 4. Otherwise synthesis fails: zero VPCs, multiple VPCs with no default and no `subnetId`, or no usable subnet in the VPC.
 
+Within the selected VPC, usable IGW candidates are preferred over NAT candidates in both default-VPC and only-VPC discovery. Candidates within an egress kind are sorted by subnet ID for a deterministic tie-break. `exposure=caddy` accepts IGW only and rejects NAT candidates; `exposure=tailscale` accepts either IGW or NAT. Pinning a NAT subnet with `exposure=caddy` is rejected; pinning an IGW or NAT subnet with `exposure=tailscale` is accepted only when every check passes.
+
 A selected subnet must satisfy all of these checks, or synthesis fails with a specific error:
 
-- The subnet exists and is in the resolved VPC. `subnetId` must match `^subnet-[0-9a-f]{8,17}$`.
+- The subnet exists, has `SubnetId` and `VpcId`, and is in the resolved VPC. `subnetId` must match `^subnet-[0-9a-f]{8,17}$`.
 - The subnet state is `available` when reported, and it has an Availability Zone.
-- Its effective route table has an active IPv4 default route `0.0.0.0/0` targeting an internet gateway (`igw-...`). NAT-gateway-only, transit-gateway, instance-routed, inactive, and missing default routes are rejected. The subnet must be public; private/NAT-only subnets fail.
+- Its effective route table is the explicitly associated table, else the VPC main route table, else the single route table. An explicitly associated table with no egress does not fall back to the main table. It must contain an IPv4 default route `0.0.0.0/0` targeting an internet gateway (`igw-...`) or NAT gateway (`nat-...`) whose route `State` is `active`. Missing or non-active state (including blackhole) is rejected with the offending target and state named. Transit-gateway, instance, network-interface, VPC-peering, egress-only internet-gateway, carrier/local gateway, missing-target, and other targets are rejected.
 - The subnet's Availability Zone offers the configured `instanceType` (default `t3.medium`) according to `DescribeInstanceTypeOfferings`.
-- VPC Block Public Access does not block the subnet. If the VPC Block Public Access mode is not `off`, there must be an active `allow-bidirectional` exclusion targeting the subnet or its VPC. Otherwise synthesis fails with the block mode and remediation.
+- Effective per-subnet VPC Block Public Access state allows egress, read from `Subnet.BlockPublicAccessStates.InternetGatewayBlockMode`. IGW candidates fail in `block-ingress` or `block-bidirectional` mode; `off`, missing state, or another non-blocking state is allowed. NAT candidates resolve the route's NAT gateway with `DescribeNatGateways`, read the gateway subnet (fetching a missing subnet row with `DescribeSubnets`), and fail only when that gateway subnet is `block-bidirectional`; `block-ingress`, `off`, and missing state are allowed. If the NAT gateway lookup fails, the NAT subnet is treated as not cut off, matching shared-VPC participant behavior where `DescribeNatGateways` may be denied. The resolver does not call or require the global `DescribeVpcBlockPublicAccessOptions` or `DescribeVpcBlockPublicAccessExclusions` APIs. Explicit `subnetId` pins apply the same BPA and NAT cut-off checks.
 
 Useful inspection commands:
 
@@ -92,15 +94,17 @@ Useful inspection commands:
 aws ec2 describe-vpcs --region <region> \
   --query 'Vpcs[].[VpcId,IsDefault,CidrBlock]' --output table
 aws ec2 describe-subnets --filters Name=vpc-id,Values=<VpcId> --region <region> \
-  --query 'Subnets[].[SubnetId,AvailabilityZone,MapPublicIpOnLaunch,State]' --output table
+  --query 'Subnets[].[SubnetId,AvailabilityZone,MapPublicIpOnLaunch,State,BlockPublicAccessStates.InternetGatewayBlockMode]' --output table
 aws ec2 describe-route-tables --filters Name=vpc-id,Values=<VpcId> --region <region> \
-  --query 'RouteTables[].[RouteTableId,Associations[].SubnetId,Routes[].{Dest:DestinationCidrBlock,Gateway:GatewayId,State:State}]' --output table
+  --query 'RouteTables[].[RouteTableId,Associations[].SubnetId,Routes[].{Dest:DestinationCidrBlock,Igw:GatewayId,Nat:NatGatewayId,State:State}]' --output table
+aws ec2 describe-nat-gateways --region <region> \
+  --query 'NatGateways[].[NatGatewayId,SubnetId,State]' --output table
 aws ec2 describe-instance-type-offerings --location-type availability-zone \
   --filters Name=location,Values=<AvailabilityZone> Name=instance-type,Values=<InstanceType> \
   --region <region> --query 'InstanceTypeOfferings[].[Location,InstanceType]' --output table
 ```
 
-The resolver does not create or repair networking. Fix the subnet, route, availability zone, or Block Public Access state in the account, or supply a different `-c subnetId=...`. IPv6 is not used anywhere in the stack.
+The resolver does not create or repair networking. Fix the subnet, route, availability zone, exposure compatibility, or Block Public Access state in the account, or supply a different `-c subnetId=...`. IPv6 is not used anywhere in the stack.
 
 ## Configure and deploy
 
@@ -113,7 +117,7 @@ Every setting has a default. Override any key with `-c key=value`. Only the keys
 | `hostname`                      | `opencode.example.com`                               | Public FQDN without a scheme for Caddy mode. Validated and ignored for Tailscale.                                                                                                                                                 |
 | `instanceName`                  | `opencode-bazook`                                    | EC2 resource name prefix; derives key pair name `<instanceName>-key`, secrets parameter `/opencode-bazook/<instanceName>/secrets.env`, and default Tailscale auth parameter `/opencode-bazook/<instanceName>/tailscale-auth-key`. |
 | `instanceType`                  | `t3.medium`                                          | EC2 instance type. Must be offered in the resolved subnet's Availability Zone.                                                                                                                                                    |
-| `subnetId`                      | none                                                 | Optional existing public subnet ID. Overrides default/only-VPC discovery.                                                                                                                                                         |
+| `subnetId`                      | none                                                 | Optional existing subnet ID (IGW or NAT, subject to exposure compatibility). Overrides default/only-VPC discovery and uses the same route, AZ, BPA, and exposure checks.                                                          |
 | `opencodeVersion`               | `2.6.4`                                              | Pinned OpenCode version installed at first boot.                                                                                                                                                                                  |
 | `dnsMode`                       | `manual`                                             | `manual` creates no DNS resources. `route53` creates an A record in Caddy mode only.                                                                                                                                              |
 | `tlsMode`                       | `auto`                                               | `auto` enables Caddy automatic HTTPS for `hostname`. `http` serves plain HTTP on port 80. Caddy only; rejected with Tailscale.                                                                                                    |
@@ -140,9 +144,9 @@ Additional validation rules:
 
 The deploy prints five outputs in every mode: `PublicIp`, `BucketName`, `Hostname`, `InstanceName`, and `OpenCodeUrl`.
 
-- In default Caddy mode, `Hostname` is `hostname` and `OpenCodeUrl` is `https://<hostname>`. Caddy serves that URL once DNS points the hostname at `PublicIp` (the Elastic IP). With `-c tlsMode=http`, Caddy serves plain HTTP on port 80 and the stack outputs `OpenCodeUrl = http://<PublicIp>`.
-- In Tailscale mode, `Hostname` is `tailscaleHostname` and `OpenCodeUrl` is `https://<tailscaleHostname>`. When the port is not 443, it is `https://<tailscaleHostname>:<tailscaleHttpsPort>`. These outputs describe the intended endpoint and become live after first-boot `tailscale-setup.sh apply` succeeds on the instance.
-- `PublicIp` is the associated Elastic IP and remains the SSH and manual-DNS target in both modes.
+- In default Caddy mode, placement is always an internet-gateway subnet with an Elastic IP. `Hostname` is `hostname` and `OpenCodeUrl` is `https://<hostname>`. Caddy serves that URL once DNS points the hostname at `PublicIp` (the Elastic IP). With `-c tlsMode=http`, Caddy serves plain HTTP on port 80 and the stack outputs `OpenCodeUrl = http://<PublicIp>`.
+- In Tailscale mode, `Hostname` is `tailscaleHostname` and `OpenCodeUrl` is `https://<tailscaleHostname>`. When the port is not 443, it is `https://<tailscaleHostname>:<tailscaleHttpsPort>`. These outputs describe the intended endpoint and become live after first-boot `tailscale-setup.sh apply` succeeds on the instance. The Tailscale URL does not use `PublicIp`.
+- `PublicIp` is the associated Elastic IP and SSH/manual-DNS target on internet-gateway placement. On NAT-gateway placement, no Elastic IP or public IPv4 address is created and `PublicIp` is the empty string `""`; all five outputs are still emitted. Direct internet SSH is unavailable on NAT placement even though TCP 22 remains open, so use SSM Session Manager.
 
 ### Deploy examples
 
@@ -194,7 +198,9 @@ pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c hostname=opencode.example.com -c recordName=opencode.example.com
 ```
 
-`hostedZoneId` is required when `dnsMode=route53`. In `manual` mode no DNS resources are created and supplied DNS settings are validated but not used for stack resources. In `route53` mode the A record targets the Elastic IP. IPv4 only; there is no AAAA record.
+`hostedZoneId` is required when `dnsMode=route53`. In `manual` mode no DNS resources are created and supplied DNS settings are validated but not used for stack resources. In `route53` mode the A record targets the Elastic IP; Route 53 is Caddy-only, so placement is always internet-gateway and never NAT. IPv4 only; there is no AAAA record.
+
+For Tailscale exposure, deploy into an IGW-routed or NAT-routed existing VPC. Without `subnetId`, the resolver still prefers IGW over NAT and falls back to NAT only when no usable IGW subnet exists. To pin a NAT subnet, pass `-c exposure=tailscale -c subnetId=subnet-...`; Caddy rejects NAT placement.
 
 Deploy Tailscale Serve or Funnel as shown in [Tailscale exposure](#tailscale-exposure). The deploy returns when the EC2 instance is running; bootstrap continues asynchronously. Do not assume bootstrap is complete merely because the stack finished; wait for SSM/log checks or bootstrap completion.
 
@@ -254,11 +260,11 @@ chmod 400 <InstanceName>-key.pem
 ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
 ```
 
-The key pair is ED25519/PEM. The private key is not in the CloudFormation template, user data, bucket, or outputs. Save the key before destroying the stack; the key pair is a stack resource. TCP 22 is open to IPv4 in both exposure modes.
+The key pair is ED25519/PEM. The private key is not in the CloudFormation template, user data, bucket, or outputs. Save the key before destroying the stack; the key pair is a stack resource. TCP 22 is open to IPv4 in both exposure modes, but direct internet SSH requires a public IPv4 address: it works on internet-gateway placement with `PublicIp`, and is unavailable on NAT placement where `PublicIp` is empty. Use [SSM Session Manager access](#ssm-session-manager-access) for NAT placement.
 
 ### SSM Session Manager access
 
-The instance role includes `AmazonSSMManagedInstanceCore`, and the user-data stub installs/enables `amazon-ssm-agent.service` before downloading the bootstrap asset. Use SSM Session Manager when SSH is unavailable or as a recovery path; no inbound port or bastion is required beyond the agent's outbound connection.
+The instance role includes `AmazonSSMManagedInstanceCore`, and the user-data stub installs/enables `amazon-ssm-agent.service` before downloading the bootstrap asset. Use SSM Session Manager when SSH is unavailable or as a recovery path; no inbound port or bastion is required beyond the agent's outbound connection. On NAT placement it is the administrative access path because there is no public IPv4 address.
 
 ```bash
 INSTANCE_ID=$(aws ec2 describe-instances --region <region> \
@@ -334,7 +340,7 @@ sudo bash -c 'set -a; . /opt/opencode/secrets.env; set +a; curl -fsS -u "opencod
 
 ### Replacement semantics
 
-EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `userDataCausesReplacement: true`, and staging any change to the rendered bootstrap changes the asset hash/key/URI. Therefore any config or asset change that changes the rendered bootstrap replaces the EC2 instance instead of updating it in place. In practice almost all deployment context changes do this, including `exposure`, `hostname`, `opencodeVersion`, `backupRetentionDays`, `bucketName`, `instanceType`-independent tokens, scripts/assets, MOTD, Caddyfile, and Tailscale settings or `tailscaleAuthKeyParameterName`. Changing `instanceName` also changes the key pair name, Secrets parameter path, default Tailscale auth parameter, and tags. Changes to `subnetId` replace placement; an AMI change replaces the image; changing the key pair name replaces the key pair binding. CloudFormation may stop/start the instance when changing `instanceType`; verify interruption behavior for your account. Changes to `dnsMode`, `hostedZoneId`, or `recordName` in Caddy mode only affect the Route 53 record and do not replace the instance.
+EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `userDataCausesReplacement: true`, and staging any change to the rendered bootstrap changes the asset hash/key/URI. Therefore any config or asset change that changes the rendered bootstrap replaces the EC2 instance instead of updating it in place. In practice almost all deployment context changes do this, including `exposure`, `hostname`, `opencodeVersion`, `backupRetentionDays`, `bucketName`, `instanceType`-independent tokens, scripts/assets, MOTD, Caddyfile, and Tailscale settings or `tailscaleAuthKeyParameterName`. Changing `instanceName` also changes the key pair name, Secrets parameter path, default Tailscale auth parameter, and tags. Changes to `subnetId` replace placement; changing placement between internet-gateway and NAT egress also creates or removes the Elastic IP and association. An AMI change replaces the image; changing the key pair name replaces the key pair binding. CloudFormation may stop/start the instance when changing `instanceType`; verify interruption behavior for your account. Changes to `dnsMode`, `hostedZoneId`, or `recordName` in Caddy mode only affect the Route 53 record and do not replace the instance.
 
 **Replacement warning.** Before any deploy expected to replace the instance:
 
@@ -357,14 +363,14 @@ EC2 `UserData` is derived from the CDK bootstrap asset URI. The Instance sets `u
    - On the old instance if reachable: `sudo /opt/opencode/bin/tailscale-setup.sh remove`, then optionally `sudo tailscale logout`.
    - Delete or deauthorize the old Tailscale device in the admin console, or choose a new `tailscaleHostname`, to avoid duplicate MagicDNS names. Verify setup refuses on mismatch rather than creating duplicates.
    - If the configured SecureString held a single-use auth key that was already consumed, store a fresh tagged key in the parameter before deploy. Missing/invalid keys fail first boot; storing fresh avoids a manual `apply --reauth` recovery.
-4. Deploy. The replacement loses the root EBS disk, `/home/ubuntu/workspace`, local `/opt/opencode/backups`, local service config, and Tailscale node state. It keeps the retained S3 bucket and backups, the Secrets parameter if `instanceName` is unchanged, and the stack-managed Elastic IP allocation. A changed `instanceName` or `bucketName` can create new SSM/S3 resources and leave old ones behind; verify drift and retained resources.
-5. Wait for SSM registration and first boot. Check `/var/log/opencode-user-data.log` and `/var/log/opencode-bootstrap.log` or `sudo journalctl -u opencode-secrets.service opencode.service`. After bootstrap, restore OpenCode data from [S3 backups](#restore-state-from-s3-backups), re-clone Workspace repositories from upstream git remotes, and restore any local-only files from your snapshot/notes. Retrieve the new SSH private key if the key pair changed.
+4. Deploy. The replacement loses the root EBS disk, `/home/ubuntu/workspace`, local `/opt/opencode/backups`, local service config, and Tailscale node state. It keeps the retained S3 bucket and backups, the Secrets parameter if `instanceName` is unchanged, existing DLM snapshots, and the stack-managed Elastic IP allocation only for internet-gateway placement. NAT placement has no Elastic IP; moving placement from IGW to NAT releases it, and moving from NAT to IGW creates one. A changed `instanceName` or `bucketName` can create new SSM/S3 resources and leave old ones behind; verify drift and retained resources.
+5. Wait for SSM registration and first boot. Check `/var/log/opencode-user-data.log` and `/var/log/opencode-bootstrap.log` or `sudo journalctl -u opencode-secrets.service opencode.service`. After bootstrap, restore OpenCode data from S3 backups, re-clone Workspace repositories from upstream git remotes, and restore any local-only files from your snapshot/notes. Retrieve the new SSH private key if the key pair changed; on NAT placement use SSM Session Manager instead of SSH because `PublicIp` is empty.
 
 If you want a clean first boot, changing any UserData-rendering setting replaces the instance automatically; there is no in-place config sync step or loader-hash workflow.
 
 ### Tailscale exposure
 
-`exposure=tailscale` replaces Caddy with Tailscale Serve for tailnet HTTPS or explicit Tailscale Funnel for public HTTPS. OpenCode still listens only on `127.0.0.1:49374`. Caddy is not installed or configured. The security group opens only inbound TCP 22; no Route 53 record is created. The stack still has one instance, one Elastic IP, one private retained S3 bucket, one DLM policy, and the same five outputs. `Hostname` and `OpenCodeUrl` use `tailscaleHostname`.
+`exposure=tailscale` replaces Caddy with Tailscale Serve for tailnet HTTPS or explicit Tailscale Funnel for public HTTPS. OpenCode still listens only on `127.0.0.1:49374`. Caddy is not installed or configured. The security group opens only inbound TCP 22; no Route 53 record is created. The stack still has one instance, one private retained S3 bucket, one DLM policy, and the same five outputs. `Hostname` and `OpenCodeUrl` use `tailscaleHostname`. Tailscale placement accepts internet-gateway or NAT-gateway egress. Elastic IPs are conditional: internet-gateway placement allocates one and sets `PublicIp`; NAT-gateway placement allocates none, has no public IPv4 address, and sets `PublicIp` to `""`. Without `subnetId`, IGW is still preferred over NAT.
 
 | Mode                                           | Entry point                      | Inbound security-group TCP | DNS and TLS                               | Access control                        |
 | ---------------------------------------------- | -------------------------------- | -------------------------- | ----------------------------------------- | ------------------------------------- |
@@ -424,6 +430,8 @@ pnpm --filter @opencode-bazook/infra run deploy --profile <profile> \
   -c exposure=tailscale -c tailscaleHostname=box.tail1234.ts.net
 ```
 
+In a NAT-only VPC, omit `subnetId` and the resolver selects a NAT-routed subnet after finding no usable IGW subnet. To pin a NAT subnet explicitly, keep `exposure=tailscale` and add `-c subnetId=<nat-subnet-id>`; the same route, AZ, BPA, and NAT cut-off checks apply. Caddy exposure rejects NAT placement.
+
 Explicit Funnel on a non-default port:
 
 ```bash
@@ -449,11 +457,11 @@ Include `-c instanceName=...`, `-c bucketName=...`, `-c tailscaleAccess=funnel`,
 
 #### Fresh deployment: deploy and verify
 
-A fresh Tailscale deployment needs no manual S3 upload and no SSH `apply` step, but it does require the Parameter Store SecureString to be readable by the instance role. Prepare it as above and deploy. The stack deploy returns before bootstrap finishes. Do not race bootstrap because SSH is available; wait for bootstrap completion or failure in `/var/log/opencode-bootstrap.log`.
+A fresh Tailscale deployment needs no manual S3 upload and no SSH `apply` step, but it does require the Parameter Store SecureString to be readable by the instance role. Prepare it as above and deploy. The stack deploy returns before bootstrap finishes. Do not race bootstrap; wait for bootstrap completion or failure in `/var/log/opencode-bootstrap.log`. SSH is available only on internet-gateway placement; on NAT placement use SSM Session Manager.
 
 1. Deploy the stack with `exposure=tailscale` as above.
 2. Wait for the instance and bootstrap. A missing, empty, non-SecureString, or unreadable auth key does not fail CloudFormation deployment; it fails first-boot `apply` with an actionable message naming the parameter. Until setup succeeds, the MOTD prints `Tailscale Serve not configured` with recovery instructions instead of a dead URL. `Hostname` and `OpenCodeUrl` describe the intended endpoint and become live only after `apply` succeeds.
-3. Inspect recovery status with the installed script (prints the state file read-only):
+3. Inspect recovery status with the installed script (prints the state file read-only). On internet-gateway placement, SSH to `PublicIp`:
 
    ```bash
    ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
@@ -462,7 +470,7 @@ A fresh Tailscale deployment needs no manual S3 upload and no SSH `apply` step, 
      'sudo /opt/opencode/bin/tailscale-setup.sh status'
    ```
 
-   With SSM: `aws ssm start-session --target <InstanceId> --region <region>`.
+   On NAT placement there is no public IPv4 address; use SSM Session Manager instead: `aws ssm start-session --target <InstanceId> --region <region>`, then run the same commands without SSH.
 
 4. For recovery after a failed enrollment, expired key, or rotation, update the Parameter Store SecureString with a fresh tagged key, then run `sudo /opt/opencode/bin/tailscale-setup.sh apply` or `apply --reauth` for an already enrolled node. No bucket refresh step exists because the script reads SSM directly. Deleting the auth key or device from the admin console revokes node access separately.
 
@@ -476,7 +484,7 @@ aws ec2 describe-security-groups --region <region> \
   --query 'SecurityGroups[0].IpPermissions[].[IpProtocol,FromPort,IpRanges[0].CidrIp]' --output table
 ```
 
-Expect only TCP 22 from `0.0.0.0/0` in Tailscale mode; no 80 or 443 and no IPv6 ranges. Check the node identity, certificate domains, Serve status, and ownership state on the instance:
+Expect only TCP 22 from `0.0.0.0/0` in Tailscale mode; no 80 or 443 and no IPv6 ranges. On NAT placement there is no public IPv4 address, so direct internet SSH is unavailable despite the open rule; use SSM Session Manager to run the instance checks. On internet-gateway placement, check the node identity, certificate domains, Serve status, and ownership state on the instance:
 
 ```bash
 ssh -i <InstanceName>-key.pem ubuntu@<PublicIp> \
@@ -501,7 +509,7 @@ Verify access from a granted tailnet device with `OpenCodeUrl` or the MOTD:
 curl -fsS https://box.tail1234.ts.net
 ```
 
-For Serve, confirm an ungranted tailnet device and the public internet are denied. `http://<PublicIp>` and `https://<PublicIp>` must be refused because only TCP 22 is open. OpenCode authentication still protects the UI after network reachability. For Funnel, anyone with the public URL can reach OpenCode while Funnel is active; verify public reachability deliberately and confirm the Funnel warning in the MOTD. A reboot should leave Serve registered through Tailscale `--bg` persistence without rerunning bootstrap. Verify `tailscaled.service` and Serve status. Serve proxy throughput can be lower than Caddy; use the [SSH loopback tunnel](#connect-from-a-local-tui) if needed or replace back to Caddy.
+For Serve, confirm an ungranted tailnet device and the public internet are denied. On internet-gateway placement, `http://<PublicIp>` and `https://<PublicIp>` must be refused because only TCP 22 is open; on NAT placement there is no public IPv4 address. OpenCode authentication still protects the UI after network reachability. For Funnel, anyone with the public URL can reach OpenCode while Funnel is active; verify public reachability deliberately and confirm the Funnel warning in the MOTD. A reboot should leave Serve registered through Tailscale `--bg` persistence without rerunning bootstrap. Verify `tailscaled.service` and Serve status. Serve proxy throughput can be lower than Caddy; use the [SSH loopback tunnel](#connect-from-a-local-tui) if needed or replace back to Caddy.
 
 #### Funnel warning and admin approval
 

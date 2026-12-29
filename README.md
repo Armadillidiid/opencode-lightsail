@@ -1,6 +1,6 @@
 # OpenCodeBazook: OpenCode on AWS EC2
 
-This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one Amazon EC2 instance in an existing public subnet. Browser and terminal clients connect over HTTPS through Caddy or Tailscale Serve/Funnel. Sessions, tools, and shell commands keep running on the instance.
+This CDK stack deploys one persistent [OpenCode](https://opencode.ai) server on one Amazon EC2 instance in an existing IPv4 subnet with internet-gateway or NAT-gateway egress. Browser and terminal clients connect over HTTPS through Caddy or Tailscale Serve/Funnel. Sessions, tools, and shell commands keep running on the instance.
 
 The stack uses a OpenCodeBazook identity: project `opencode-bazook`, stack `OpenCodeBazook`, default instance name `opencode-bazook`, default backup bucket `opencode-bazook-<account>`, and Parameter Store paths under `/opencode-bazook/<instanceName>/`.
 
@@ -9,7 +9,7 @@ The stack uses a OpenCodeBazook identity: project `opencode-bazook`, stack `Open
 ```mermaid
 flowchart LR
   C["Browser / Local TUI"] -->|"HTTPS + WebSocket"| E["Caddy (default) or Tailscale Serve / Funnel"]
-  subgraph EC2["EC2 instance in existing public subnet"]
+  subgraph EC2["EC2 instance in existing IPv4 subnet"]
     E --> OC["OpenCode server 127.0.0.1:49374"]
     OC --> DB[("SQLite")]
     OC --> BK["backups/"]
@@ -20,7 +20,7 @@ flowchart LR
   TS["SSM SecureString tailscale-auth-key"] -.->|"direct read on apply"| E
 ```
 
-OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. The stack resolves an existing public IPv4 subnet and creates no VPC, subnet, internet gateway, or NAT resources. It emits an Elastic IP, an encrypted 80 GiB gp3 root volume, a private retained S3 backup bucket, a DLM daily snapshot policy, SSH key pair, SSM Session Manager access, and SSM Parameter Store secrets. See [Architecture](docs/architecture.md) for the stack layout, IAM permissions, first-boot order, and trust boundaries.
+OpenCode listens only on `127.0.0.1:49374`. Caddy or Tailscale terminates HTTPS and proxies WebSocket and SSE traffic to that address. The stack resolves an existing IPv4 subnet with internet-gateway or NAT-gateway egress and creates no VPC, subnet, internet gateway, NAT gateway, or route-table resources. It emits an encrypted 80 GiB gp3 root volume, a private retained S3 backup bucket, a DLM daily snapshot policy, SSH key pair, SSM Session Manager access, and SSM Parameter Store secrets, plus an Elastic IP only for internet-gateway placement. See [Architecture](docs/architecture.md) for the stack layout, IAM permissions, first-boot order, and trust boundaries.
 
 ## Repository layout
 
@@ -60,13 +60,13 @@ Use **Tailscale Funnel** only when you need public access. It exposes fewer host
 | `exposure=tailscale`, `tailscaleAccess=funnel` | Tailscale Funnel, public | 22 only                    |
 | `exposure=caddy`, default                      | Caddy, public            | 22, 80, 443                |
 
-All modes open SSH 22 to IPv4 and allow IPv4 egress. IPv6 is not configured.
+All modes open SSH 22 to IPv4 and allow IPv4 egress. IPv6 is not configured. `exposure=caddy` requires an internet-gateway subnet. `exposure=tailscale` accepts internet-gateway or NAT-gateway egress; the resolver prefers an internet gateway and uses NAT only when no usable IGW subnet exists. On NAT placement there is no public IPv4 address or Elastic IP, `PublicIp` is an empty string while all five outputs remain, and direct internet SSH is unavailable despite the open TCP 22 rule; use SSM Session Manager. Tailscale Serve and Funnel work over outbound NAT egress.
 
 ## Requirements
 
 - Node.js 24, pnpm 11, AWS CLI v2, and credentials for the target account with EC2 network lookup permissions at synthesis time.
 - AWS CDK bootstrapped in the target account and region for direct CDK CLI commands, or credentials that let the Local connector auto-bootstrap a fresh account or region. `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION` select them. The region defaults to `eu-west-2`. See [before you deploy](docs/runbook.md#before-you-deploy).
-- An existing VPC subnet with an active IPv4 `0.0.0.0/0` route to an internet gateway. The subnet Availability Zone must offer the chosen `instanceType` (default `t3.medium`), and VPC Block Public Access must not block it. The stack does not create VPC resources. Without explicit `subnetId`, it uses the region default VPC, or the region's only VPC. See [existing network requirements](docs/runbook.md#existing-network-requirements).
+- An existing VPC subnet with an active IPv4 `0.0.0.0/0` route to an internet gateway (`igw-`) or NAT gateway (`nat-`). Caddy exposure requires an internet-gateway subnet; Tailscale exposure accepts either. Missing or non-active route state, transit-gateway, instance, network-interface, peering, and other targets are rejected. The subnet Availability Zone must offer the chosen `instanceType` (default `t3.medium`). Effective per-subnet VPC Block Public Access state must allow egress: IGW candidates reject `block-ingress` and `block-bidirectional`; NAT candidates reject only a `block-bidirectional` NAT gateway subnet, and a denied `DescribeNatGateways` lookup on a shared VPC counts as not cut off. The resolver uses effective per-subnet state and does not call the global BPA options or exclusions APIs. The stack does not create VPC resources. Without explicit `subnetId`, it uses the region default VPC or the region's only VPC, preferring IGW over NAT and breaking ties by subnet ID; explicit `subnetId` pins use the same checks. See [existing network requirements](docs/runbook.md#existing-network-requirements).
 - A DNS zone for `hostname` in Caddy mode, or the Tailscale prerequisites below.
 
 ## Deploy Tailscale Serve
@@ -92,7 +92,7 @@ First-boot bootstrap installs the full rendered `tailscale-setup.sh` from the CD
 
 To rotate the auth key, overwrite the SecureString with a fresh tagged key and run `sudo /opt/opencode/bin/tailscale-setup.sh apply --reauth` on the instance. A single-use key is consumed on enrollment, so store a fresh key before reauth or instance replacement.
 
-Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), and Elastic IP survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
+Changing configuration that changes the rendered bootstrap asset or `UserData` replaces the instance. Run a final backup, take a snapshot, and delete or deauthorize the old Tailscale device before replacing. The retained backup bucket, secrets parameter (same `instanceName`), existing DLM snapshots, and the Elastic IP (internet-gateway placement only) survive replacement; the root disk, Workspace, local backups, and Tailscale node state do not. NAT placement has no Elastic IP; changing placement between IGW and NAT creates or releases it. See [replacement semantics](docs/runbook.md#update-replace-and-reinstall).
 
 The standalone render command is available for offline inspection. Deployment does not need it.
 
@@ -119,7 +119,7 @@ Use the same SecureString setup as Serve. Keep `-c tailscaleAccess=funnel -c tai
 
 ## Deploy Caddy
 
-Omit `exposure` to use Caddy, the default.
+Omit `exposure` to use Caddy, the default. Caddy requires internet-gateway placement, so a NAT-only VPC or pinned NAT subnet is rejected for `exposure=caddy`.
 
 ```bash
 pnpm --filter @opencode-bazook/infra run deploy --profile <profile> -c hostname=<your-domain>
@@ -140,7 +140,7 @@ chmod 400 <InstanceName>-key.pem
 ssh -i <InstanceName>-key.pem ubuntu@<PublicIp>
 ```
 
-SSH is open on TCP 22 in both modes. You can also use SSM Session Manager without SSH:
+On internet-gateway placement, `<PublicIp>` is the Elastic IP. On NAT placement, `PublicIp` is an empty string and the instance has no public IPv4 address, so direct internet SSH is unavailable even though TCP 22 remains open in the security group. Use SSM Session Manager on NAT placement or whenever SSH is unavailable:
 
 ```bash
 aws ssm start-session --target <InstanceId> --region <region>
@@ -220,16 +220,16 @@ Override defaults with `-c key=value`. Common keys are `exposure`, `instanceType
 
 Tailscale is billed separately. Costs vary by region and usage; check [EC2 pricing](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), and [S3 pricing](https://aws.amazon.com/s3/pricing/).
 
-| Resource          | Default configuration                   | Billing notes                                          |
-| ----------------- | --------------------------------------- | ------------------------------------------------------ |
-| EC2 instance      | `t3.medium`: 2 vCPU, 4 GiB RAM          | On-demand instance hours; changes with `instanceType`  |
-| Root EBS volume   | 80 GiB encrypted gp3                    | Per GiB-month plus provisioned performance             |
-| Elastic IP        | One IPv4, associated                    | Public IPv4 address charges apply; released on destroy |
-| S3 backup bucket  | Private retained bucket, `backups/*`    | Storage, requests, and lifecycle pruning               |
-| DLM EBS snapshots | Daily, `backupRetentionDays` default 30 | Incremental snapshot storage                           |
-| Tailscale         | Serve or Funnel                         | Separate Tailscale plan billing                        |
+| Resource          | Default configuration                   | Billing notes                                                                             |
+| ----------------- | --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| EC2 instance      | `t3.medium`: 2 vCPU, 4 GiB RAM          | On-demand instance hours; changes with `instanceType`                                     |
+| Root EBS volume   | 80 GiB encrypted gp3                    | Per GiB-month plus provisioned performance                                                |
+| Elastic IP        | IGW placement only, one associated IPv4 | Public IPv4 address charges apply when allocated; released on destroy; NAT allocates none |
+| S3 backup bucket  | Private retained bucket, `backups/*`    | Storage, requests, and lifecycle pruning                                                  |
+| DLM EBS snapshots | Daily, `backupRetentionDays` default 30 | Incremental snapshot storage                                                              |
+| Tailscale         | Serve or Funnel                         | Separate Tailscale plan billing                                                           |
 
-Elastic IPs are released on destroy; retained S3 buckets and DLM snapshots keep billing until cleaned up manually.
+Elastic IPs are allocated only for internet-gateway placement and are released on destroy; retained S3 buckets and DLM snapshots keep billing until cleaned up manually.
 
 ## Documentation
 
@@ -237,3 +237,4 @@ Elastic IPs are released on destroy; retained S3 buckets and DLM snapshots keep 
 - [Architecture](docs/architecture.md)
 - [Glossary](GLOSSARY.md)
 - [ADR 0002: OpenCodeBazook on EC2](docs/adr/0002-opencode-bazook-on-ec2.md)
+- [ADR 0004: Existing-VPC network egress and NAT support](docs/adr/0004-existing-vpc-egress-and-nat.md)

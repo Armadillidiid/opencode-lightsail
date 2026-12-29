@@ -10,12 +10,13 @@ import type { OpenCodeBazookStackProps } from "./types.ts";
 export type { OpenCodeBazookStackProps } from "./types.ts";
 
 /**
- * Composes one deployment in a single stack: EC2 instance and associated
- * Elastic IP in the resolver-selected existing public subnet, private retained
- * S3 backup bucket, DLM EBS snapshot policy, optional Route 53 A record (caddy
- * exposure with route53 DNS only), and the five stack outputs. No VPC, subnet,
- * internet gateway, or NAT resources are created, and no secret values are
- * embedded in the template. Destroying the stack retains the bucket.
+ * Composes one deployment in a single stack: EC2 instance in the
+ * resolver-selected existing IPv4 subnet, an associated Elastic IP only for
+ * internet-gateway placement, private retained S3 backup bucket, DLM EBS
+ * snapshot policy, optional Route 53 A record (caddy exposure with route53
+ * DNS only), and the five stack outputs. No VPC, subnet, internet gateway, or
+ * NAT resources are created, and no secret values are embedded in the
+ * template. Destroying the stack retains the bucket.
  */
 export class OpenCodeBazookStack extends Stack {
   constructor(scope: Construct, id: string, props: OpenCodeBazookStackProps) {
@@ -33,12 +34,13 @@ export class OpenCodeBazookStack extends Stack {
     const snapshotPolicy = createSnapshotPolicy(this, config);
 
     if (config.exposure === "caddy" && config.dns.mode === "route53") {
-      createDnsRecord(
-        this,
-        config.dns,
-        config.recordName,
-        instanceResources.eip,
-      );
+      const eip = instanceResources.eip;
+      if (eip === undefined) {
+        throw new Error(
+          "Route 53 DNS records require internet-gateway placement with an Elastic IP",
+        );
+      }
+      createDnsRecord(this, config.dns, config.recordName, eip);
     }
 
     createOutputs(this, config, {

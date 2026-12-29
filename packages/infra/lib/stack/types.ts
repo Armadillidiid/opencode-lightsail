@@ -31,8 +31,10 @@ export interface InstanceResources {
   readonly role: Role;
   readonly instance: Instance;
   readonly bootstrapAsset: Asset;
-  readonly eip: CfnEIP;
-  readonly eipAssociation: CfnEIPAssociation;
+  /** Present only for internet-gateway placement. */
+  readonly eip: CfnEIP | undefined;
+  /** Present only for internet-gateway placement. */
+  readonly eipAssociation: CfnEIPAssociation | undefined;
 }
 
 export interface StackResources extends InstanceResources {

@@ -8,6 +8,8 @@ accepted
 
 Supersedes [ADR 0001: Tailscale deployment trigger and Parameter Store auth key contract](0001-tailscale-trigger-parameter-store-auth-key.md).
 
+Amended by [ADR 0004: Existing-VPC network egress and NAT support](0004-existing-vpc-egress-and-nat.md).
+
 ## Context
 
 The Lightsail deployment supplied a simplified single-instance model but tied secrets, backups, networking, and Tailscale setup to Lightsail-specific mechanisms: a Lightsail bucket with resource-access declarations and secrets object, Lightsail AutoSnapshots, Lightsail firewall ports, a Lightsail default key pair, and a Tailscale deployment trigger that created an ephemeral Lightsail bucket access key to upload an auth-key object and setup-script object. It could not use standard S3/IAM behavior, a stack-managed SSH key pair, SSM Session Manager, or an existing VPC subnet.

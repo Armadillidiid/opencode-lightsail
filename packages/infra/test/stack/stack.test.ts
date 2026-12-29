@@ -32,6 +32,13 @@ const TEST_NETWORK: ResolvedNetwork = {
   vpcId: "vpc-0123456789abcdef0",
   subnetId: "subnet-0123456789abcdef0",
   availabilityZone: "eu-west-2a",
+  egressKind: "igw",
+};
+const TEST_NAT_NETWORK: ResolvedNetwork = {
+  vpcId: "vpc-0aaaaaaaaaaaaaaaa",
+  subnetId: "subnet-0aaaaaaaaaaaaaaaa",
+  availabilityZone: "eu-west-2b",
+  egressKind: "nat",
 };
 
 const isJsonObject = (value: unknown): value is JsonObject =>
@@ -681,6 +688,7 @@ describe("OpenCodeBazookStack", () => {
       vpcId: "vpc-0fedcba9876543210",
       subnetId: "subnet-0fedcba9876543210",
       availabilityZone: "eu-west-2b",
+      egressKind: "igw",
     };
     const { stack } = createAppStack(
       { bucketName: "custom-bucket-123" },
@@ -923,8 +931,110 @@ describe("OpenCodeBazookStack Tailscale exposure", () => {
   });
 });
 
+describe("OpenCodeBazookStack Tailscale NAT placement", () => {
+  beforeAll(() => {
+    vi.stubEnv("CDK_DEFAULT_ACCOUNT", TEST_ACCOUNT);
+    vi.stubEnv("CDK_DEFAULT_REGION", TEST_REGION);
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("creates no Elastic IP or association and requests no public IPv4", () => {
+    const stack = createAppStack(
+      TAILSCALE_CONTEXT,
+      TEST_NAT_NETWORK,
+      "TailscaleNatPlacement",
+    ).stack;
+    const nat = Template.fromStack(stack);
+    nat.resourceCountIs("AWS::EC2::EIP", 0);
+    nat.resourceCountIs("AWS::EC2::EIPAssociation", 0);
+    nat.resourceCountIs("AWS::Route53::RecordSet", 0);
+
+    const instance = firstResource(nat, "AWS::EC2::Instance");
+    const properties = propertiesOf(instance);
+    expect(properties.SubnetId).toBeUndefined();
+    const interfaces = asArray(
+      properties.NetworkInterfaces,
+      "NetworkInterfaces",
+    ).map((entry) => asObject(entry, "network interface"));
+    expect(interfaces).toHaveLength(1);
+    expect(interfaces[0]).toMatchObject({
+      DeviceIndex: "0",
+      SubnetId: TEST_NAT_NETWORK.subnetId,
+      AssociatePublicIpAddress: false,
+    });
+    expect(JSON.stringify(properties)).not.toContain(
+      `"AssociatePublicIpAddress":true`,
+    );
+  });
+
+  it("keeps all five outputs with an empty PublicIp and Tailscale hostname and URL", () => {
+    const stack = createAppStack(
+      TAILSCALE_CONTEXT,
+      TEST_NAT_NETWORK,
+      "TailscaleNatOutputs",
+    ).stack;
+    const nat = Template.fromStack(stack);
+    const allOutputs = outputs(nat);
+    expect(Object.keys(allOutputs).sort()).toEqual(
+      [
+        "BucketName",
+        "Hostname",
+        "InstanceName",
+        "OpenCodeUrl",
+        "PublicIp",
+      ].sort(),
+    );
+    expect(allOutputs.PublicIp).toEqual({ Value: "" });
+    expect(allOutputs.Hostname).toEqual({ Value: "box.tail1234.ts.net" });
+    expect(allOutputs.OpenCodeUrl).toEqual({
+      Value: "https://box.tail1234.ts.net",
+    });
+    expect(allOutputs.BucketName).toEqual({
+      Value: `opencode-bazook-${TEST_ACCOUNT}`,
+    });
+    expect(allOutputs.InstanceName).toEqual({ Value: "opencode-bazook" });
+  });
+
+  it("keeps the Tailscale security group SSH-only and IPv4-only on NAT placement", () => {
+    const stack = createAppStack(
+      TAILSCALE_CONTEXT,
+      TEST_NAT_NETWORK,
+      "TailscaleNatSecurityGroup",
+    ).stack;
+    const nat = Template.fromStack(stack);
+    const groups = findResources(nat, "AWS::EC2::SecurityGroup");
+    expect(groups).toHaveLength(1);
+    const properties = propertiesOf(groups[0]);
+    expect(properties.VpcId).toBe(TEST_NAT_NETWORK.vpcId);
+    const ingress = asArray(
+      properties.SecurityGroupIngress,
+      "SecurityGroupIngress",
+    ).map((rule) => asObject(rule, "ingress rule"));
+    expect(ingress).toEqual([
+      expect.objectContaining({
+        IpProtocol: "tcp",
+        FromPort: 22,
+        ToPort: 22,
+        CidrIp: "0.0.0.0/0",
+      }),
+    ]);
+    const egress = asArray(
+      properties.SecurityGroupEgress,
+      "SecurityGroupEgress",
+    ).map((rule) => asObject(rule, "egress rule"));
+    expect(egress).toEqual([
+      expect.objectContaining({ CidrIp: "0.0.0.0/0", IpProtocol: "-1" }),
+    ]);
+    expect(JSON.stringify(properties)).not.toContain("::/0");
+    expect(JSON.stringify(properties)).not.toContain("Ipv6");
+  });
+});
+
 describe("resolveStackNetwork wiring", () => {
-  it("delegates region, subnetId, and instanceType to the network resolver", async () => {
+  it("delegates region, subnetId, instanceType, and exposure to the network resolver", async () => {
     const calls: string[] = [];
     const client: Ec2ClientLike = {
       async send(command: Ec2Command): Promise<Ec2Response> {
@@ -962,12 +1072,6 @@ describe("resolveStackNetwork wiring", () => {
                 },
               ],
             };
-          case "DescribeVpcBlockPublicAccessOptionsCommand":
-            return {
-              VpcBlockPublicAccessOptions: {
-                InternetGatewayBlockMode: "off",
-              },
-            };
           case "DescribeInstanceTypeOfferingsCommand":
             return {
               InstanceTypeOfferings: [
@@ -986,10 +1090,89 @@ describe("resolveStackNetwork wiring", () => {
         region: TEST_REGION,
         subnetId: "subnet-0123456789abcdef0",
         instanceType: "t3.medium",
+        exposure: "caddy",
       },
       { client },
     );
     expect(network).toEqual(TEST_NETWORK);
     expect(calls).toContain("DescribeInstanceTypeOfferingsCommand");
+    expect(calls).not.toContain("DescribeNatGatewaysCommand");
+    expect(calls).not.toContain("DescribeVpcBlockPublicAccessOptionsCommand");
+    expect(calls).not.toContain(
+      "DescribeVpcBlockPublicAccessExclusionsCommand",
+    );
+  });
+
+  it("forwards exposure and returns NAT egress for Tailscale", async () => {
+    const calls: string[] = [];
+    const client: Ec2ClientLike = {
+      async send(command: Ec2Command): Promise<Ec2Response> {
+        calls.push(command.constructor.name);
+        switch (command.constructor.name) {
+          case "DescribeSubnetsCommand":
+            return {
+              Subnets: [
+                {
+                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
+                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
+                  AvailabilityZone: "eu-west-2b",
+                  State: "available",
+                },
+              ],
+            };
+          case "DescribeRouteTablesCommand":
+            return {
+              RouteTables: [
+                {
+                  VpcId: "vpc-0aaaaaaaaaaaaaaaa",
+                  Routes: [
+                    {
+                      DestinationCidrBlock: "0.0.0.0/0",
+                      NatGatewayId: "nat-0123456789abcdef0",
+                      State: "active",
+                    },
+                  ],
+                  Associations: [
+                    {
+                      SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
+                      Main: false,
+                    },
+                  ],
+                },
+              ],
+            };
+          case "DescribeNatGatewaysCommand":
+            return {
+              NatGateways: [
+                {
+                  NatGatewayId: "nat-0123456789abcdef0",
+                  SubnetId: "subnet-0aaaaaaaaaaaaaaaa",
+                },
+              ],
+            };
+          case "DescribeInstanceTypeOfferingsCommand":
+            return {
+              InstanceTypeOfferings: [
+                { InstanceType: "t3.medium", Location: "eu-west-2b" },
+              ],
+            };
+          default:
+            throw new Error(
+              `Unexpected EC2 command: ${command.constructor.name}`,
+            );
+        }
+      },
+    };
+    const network = await resolveStackNetwork(
+      {
+        region: TEST_REGION,
+        subnetId: "subnet-0aaaaaaaaaaaaaaaa",
+        instanceType: "t3.medium",
+        exposure: "tailscale",
+      },
+      { client },
+    );
+    expect(network).toEqual(TEST_NAT_NETWORK);
+    expect(calls).toContain("DescribeNatGatewaysCommand");
   });
 });

@@ -14,7 +14,7 @@ import {
   describeConnectorHealthFailure,
   fragmentErrorNotice,
   isConnectorRetryable,
-} from "./connector-state.ts";
+} from "../src/index.ts";
 
 const descriptor: ConnectorDescriptor = { name: "bazook", version: "1.2.3" };
 

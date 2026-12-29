@@ -4,13 +4,11 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
   ConnectorStorageKey,
   makeConnectorStorage,
+  type ConnectorHealthState,
   type ConnectorKeyValueStorage,
+  type ConnectorState,
 } from "@opencode-bazook/client-runtime";
 import type { ConnectorDescriptor } from "@opencode-bazook/contracts";
-import type {
-  ConnectorHealthState,
-  ConnectorState,
-} from "./connector-state.ts";
 import { createConnectorAtoms } from "./connector.ts";
 
 const tokenA = "A".repeat(43);

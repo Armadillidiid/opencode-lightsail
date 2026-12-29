@@ -1,64 +1,36 @@
 import {
-  ConnectorConnection,
-  ConnectorHealth,
-  ConnectorHttpCache,
-  ConnectorUnauthorized,
-  browserSessionStorage,
-  connectorBaseUrl,
-  isValidConnectorPort,
-  layerConnectorConnection,
-  layerConnectorHealth,
-  layerConnectorHttpCache,
-  layerConnectorStorage,
-  type ConnectorClientError,
-  type ConnectorCredentials,
-  type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
-import type {
-  ConnectorDescriptor,
-  DeploymentRequest,
-} from "@opencode-bazook/contracts";
-import { Duration, Effect, Layer, Option, Result } from "effect";
-import { Atom } from "effect/reactivity";
-import {
   ConnectorHealthIntervalMs,
   ConnectorMonitorIntervalMs,
   ConnectorRetryIntervalMs,
-  deriveConnectorLifecycle,
-} from "#/lib/connector-lifecycle.ts";
-import {
-  connectorConnectedSnapshot,
-  describeConnectorFailure,
-  describeConnectorHealthFailure,
-  fragmentErrorNotice,
-  isConnectorRetryable,
+  ConnectorSession,
+  browserSessionStorage,
+  deriveConnectorHealthSchedule,
+  deriveConnectorMonitorSchedule,
+  deriveConnectorRetrySchedule,
+  layerConnectorConnection,
+  layerConnectorHealth,
+  layerConnectorHttpCache,
+  layerConnectorSession,
+  layerConnectorStorage,
+  nextConnectorRetryProgress,
   type ConnectorConnectedSnapshot,
+  type ConnectorCredentials,
   type ConnectorHealthState,
+  type ConnectorKeyValueStorage,
+  type ConnectorRetryProgress,
+  type ConnectorSessionSink,
   type ConnectorState,
-  type DisconnectedNotice,
-} from "#/lib/connector-state.ts";
+  type RevalidateConnectorArg,
+} from "@opencode-bazook/client-runtime";
+import type { DeploymentRequest } from "@opencode-bazook/contracts";
+import { Duration, Effect, Layer } from "effect";
+import { Atom } from "effect/reactivity";
 
-export type RevalidateConnectorArg = ConnectorConnectedSnapshot | null;
+export type { RevalidateConnectorArg };
 
 export interface GetDeploymentArg {
   readonly id: string;
   readonly afterSeq?: number;
-}
-
-type CredentialOrigin = "fragment" | "stored" | "manual";
-
-interface ConnectorCandidate {
-  readonly origin: CredentialOrigin;
-  readonly credentials: ConnectorCredentials;
-}
-
-interface RetryProgress {
-  readonly attempts: number;
-  readonly port: number;
-}
-
-interface ConnectorAtomWriter {
-  set<R, W>(atom: Atom.Writable<R, W>, value: W): void;
 }
 
 export interface ConnectorAtomsOptions {
@@ -68,6 +40,11 @@ export interface ConnectorAtomsOptions {
   readonly retryInterval?: Duration.Input;
   readonly healthInterval?: Duration.Input;
   readonly monitorInterval?: Duration.Input;
+}
+
+interface AtomReadWrite {
+  <A>(atom: Atom.Atom<A>): A;
+  set<R, W>(atom: Atom.Writable<R, W>, value: W): void;
 }
 
 export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
@@ -82,15 +59,27 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       ? browserSessionStorage()
       : options.sessionStorage;
   const storageLayer = layerConnectorStorage(sessionStorage);
-  const connectorLayer = Layer.mergeAll(
-    layerConnectorConnection.pipe(Layer.provideMerge(storageLayer)),
-    layerConnectorHttpCache,
-    layerConnectorHealth,
+  const connectionLayer = layerConnectorConnection.pipe(
+    Layer.provide(storageLayer),
+  );
+  const connectorLayer = layerConnectorSession({
+    timeout: options.timeout,
+    fetch: options.fetch,
+  }).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        connectionLayer,
+        layerConnectorHttpCache,
+        layerConnectorHealth,
+      ),
+    ),
   );
 
   /**
    * One connector runtime per browser page, backed by the client-runtime layers.
-   * The connection service owns the token in memory and per-tab sessionStorage.
+   * The session service owns credential validation, sequencing, retry
+   * candidacy, and health probing; this adapter only mirrors its state into
+   * reactive atoms and schedules its lifecycle effects.
    */
   const runtime = Atom.keepAlive(Atom.runtime(connectorLayer));
 
@@ -107,7 +96,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     Atom.withLabel("web:connector:health-port"),
   );
 
-  const retryProgressAtom = Atom.make<RetryProgress | null>(null).pipe(
+  const retryProgressAtom = Atom.make<ConnectorRetryProgress | null>(null).pipe(
     Atom.keepAlive,
     Atom.withLabel("web:connector:retry-progress"),
   );
@@ -116,41 +105,15 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     (get) => get(retryProgressAtom)?.attempts ?? 0,
   ).pipe(Atom.keepAlive, Atom.withLabel("web:connector:retry-attempts"));
 
-  const connectorHttpFor = Effect.fn("connectorHttpFor")(function* (
-    credentials: ConnectorCredentials,
-  ) {
-    const httpCache = yield* ConnectorHttpCache;
-    return yield* httpCache.get({
-      baseUrl: connectorBaseUrl(credentials.port),
-      token: credentials.token,
-      timeout: options.timeout,
-      fetch: options.fetch,
-    });
-  });
-
-  const requestDescriptor = Effect.fn("requestDescriptor")(function* (
-    credentials: ConnectorCredentials,
-  ): Effect.fn.Return<
-    ConnectorDescriptor,
-    ConnectorClientError,
-    ConnectorHttpCache
-  > {
-    const http = yield* connectorHttpFor(credentials);
-    return yield* http.describe();
+  const sessionSink = (context: AtomReadWrite): ConnectorSessionSink => ({
+    getState: () => context(stateAtom),
+    setState: (state) => context.set(stateAtom, state),
+    setHealthState: (health) => context.set(healthStateAtom, health),
   });
 
   const activeConnectorHttp = Effect.fn("activeConnectorHttp")(function* () {
-    const connection = yield* ConnectorConnection;
-    const stored = yield* connection.load();
-    if (Option.isNone(stored)) {
-      return yield* Effect.fail(
-        new ConnectorUnauthorized({
-          message: "No Connector session is available",
-          reason: "missing_credential",
-        }),
-      );
-    }
-    return yield* connectorHttpFor(stored.value);
+    const session = yield* ConnectorSession;
+    return yield* session.activeHttp();
   });
 
   const awsIdentityAtom = runtime
@@ -214,180 +177,11 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     }),
   );
 
-  let latestOperation = 0;
-  let activeExplicitOperation: number | undefined;
-  const beginExplicitOperation = () => {
-    const operation = ++latestOperation;
-    activeExplicitOperation = operation;
-    return operation;
-  };
-  const beginRevalidateOperation = (): number | undefined => {
-    // Background retries (the auto-retry timer and Retry now/Check actions
-    // share this path) must not supersede an in-flight explicit initialize,
-    // manual authentication, or disconnect.
-    if (activeExplicitOperation !== undefined) {
-      return undefined;
-    }
-    return ++latestOperation;
-  };
-  const finishExplicitOperation = (operation: number) => {
-    if (activeExplicitOperation === operation) {
-      activeExplicitOperation = undefined;
-    }
-  };
-  const isCurrentOperation = (operation: number) =>
-    operation === latestOperation;
-
-  const validateCredentials = Effect.fn("validateCredentials")(function* (
-    operation: number,
-    credentials: ConnectorCredentials,
-    origin: CredentialOrigin,
-    previous?: ConnectorConnectedSnapshot,
-  ): Effect.fn.Return<
-    ConnectorState | undefined,
-    never,
-    ConnectorConnection | ConnectorHttpCache
-  > {
-    const connection = yield* ConnectorConnection;
-    const httpCache = yield* ConnectorHttpCache;
-    const result = yield* Effect.result(requestDescriptor(credentials));
-    // A newer initialize, authenticate, revalidate, or disconnect supersedes
-    // this operation. Stale completions must not publish state, save
-    // credentials, clear a newer session, or invalidate its cache.
-    if (!isCurrentOperation(operation)) {
-      return undefined;
-    }
-    if (Result.isSuccess(result)) {
-      if (origin === "fragment" || origin === "manual") {
-        // Candidate credentials stay in memory until the connector confirms
-        // them. The validation and storage schema agree, so a save failure
-        // here is an invariant violation, not a user error.
-        yield* Effect.orDie(connection.save(credentials));
-      }
-      return {
-        status: "connected",
-        port: credentials.port,
-        descriptor: result.success,
-      } satisfies ConnectorState;
-    }
-    const outcome = describeConnectorFailure(
-      result.failure,
-      credentials.port,
-      previous,
-    );
-    // A rejected candidate is discarded without touching any previously
-    // verified session. Only a stored session that the connector rejects with
-    // 401 is cleared; fragment and manual 401 keep the prior session.
-    if (outcome.clearCredentials && origin === "stored") {
-      yield* connection.clear();
-    }
-    // Keep validated clients for transport retries, but drop a rejected
-    // candidate and any credential that was cleared.
-    if (
-      outcome.clearCredentials ||
-      origin === "fragment" ||
-      origin === "manual"
-    ) {
-      yield* httpCache.invalidate();
-    }
-    return outcome.state;
-  });
-
-  // Credentials from a fragment or manual entry stay in memory until the
-  // connector confirms them. Retry revalidates this pending candidate instead
-  // of falling back to sessionStorage, which still holds only verified
-  // sessions.
-  let pendingCandidate: ConnectorCandidate | undefined;
-
-  const attemptCandidate = Effect.fn("attemptCandidate")(function* (
-    operation: number,
-    candidate: ConnectorCandidate,
-    previous?: ConnectorConnectedSnapshot,
-  ): Effect.fn.Return<
-    ConnectorState | undefined,
-    never,
-    ConnectorConnection | ConnectorHttpCache
-  > {
-    if (candidate.origin !== "stored" && isCurrentOperation(operation)) {
-      pendingCandidate = candidate;
-    }
-    const next = yield* validateCredentials(
-      operation,
-      candidate.credentials,
-      candidate.origin,
-      previous,
-    );
-    if (next === undefined) {
-      return undefined;
-    }
-    if (!isConnectorRetryable(next)) {
-      pendingCandidate = undefined;
-    }
-    return next;
-  });
-
   const initializeConnector = Effect.fn("initializeConnector")(function* (
     get: Atom.AtomContext,
-  ): Effect.fn.Return<
-    ConnectorState | undefined,
-    never,
-    ConnectorConnection | ConnectorHttpCache
-  > {
-    const operation = beginExplicitOperation();
-    pendingCandidate = undefined;
-    get.set(stateAtom, { status: "initializing" });
-    const connection = yield* ConnectorConnection;
-    const httpCache = yield* ConnectorHttpCache;
-    const fragment = yield* Effect.result(connection.takeFragment());
-    if (!isCurrentOperation(operation)) {
-      finishExplicitOperation(operation);
-      return undefined;
-    }
-
-    let candidate: ConnectorCandidate | undefined;
-    let notice: DisconnectedNotice | undefined;
-    if (Result.isSuccess(fragment)) {
-      candidate = { origin: "fragment", credentials: fragment.success };
-    } else if (fragment.failure.reason === "missing-fragment") {
-      const stored = yield* connection.load();
-      if (!isCurrentOperation(operation)) {
-        finishExplicitOperation(operation);
-        return undefined;
-      }
-      if (Option.isSome(stored)) {
-        candidate = { origin: "stored", credentials: stored.value };
-      }
-    } else {
-      // An invalid handoff fragment is an explicit connect attempt; clear any
-      // previously stored session so the next reload cannot silently reconnect
-      // with stale credentials.
-      yield* connection.clear();
-      notice = fragmentErrorNotice(fragment.failure.reason);
-    }
-
-    if (candidate === undefined) {
-      yield* httpCache.invalidate();
-      const next: ConnectorState =
-        notice === undefined
-          ? { status: "disconnected" }
-          : { status: "disconnected", notice };
-      get.set(stateAtom, next);
-      finishExplicitOperation(operation);
-      return next;
-    }
-
-    get.set(stateAtom, {
-      status: "connecting",
-      port: candidate.credentials.port,
-    });
-    const next = yield* attemptCandidate(operation, candidate);
-    if (next === undefined) {
-      finishExplicitOperation(operation);
-      return undefined;
-    }
-    get.set(stateAtom, next);
-    finishExplicitOperation(operation);
-    return next;
+  ) {
+    const session = yield* ConnectorSession;
+    return yield* session.initialize(sessionSink(get));
   });
 
   /**
@@ -403,123 +197,30 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     credentials: ConnectorCredentials,
     get: Atom.FnContext,
   ) {
-    const operation = beginExplicitOperation();
-    const previous = connectorConnectedSnapshot(get(stateAtom));
-    get.set(stateAtom, {
-      status: "connecting",
-      port: credentials.port,
-      ...(previous === undefined ? {} : { previous }),
-    });
-    const next = yield* attemptCandidate(
-      operation,
-      { origin: "manual", credentials },
-      previous,
-    );
-    if (next !== undefined) {
-      get.set(stateAtom, next);
-    }
-    finishExplicitOperation(operation);
+    const session = yield* ConnectorSession;
+    yield* session.authenticate(credentials, sessionSink(get));
   });
 
   const authenticateAtom = runtime.fn<ConnectorCredentials>()(
     authenticateConnector,
   );
 
-  let latestHealthProbe = 0;
   const probeConnectorHealth = Effect.fn("probeConnectorHealth")(function* (
     port: number,
-    get: ConnectorAtomWriter,
+    get: Atom.FnContext,
   ) {
-    const probe = ++latestHealthProbe;
-    if (!isValidConnectorPort(port)) {
-      get.set(healthStateAtom, { status: "invalid-port", port });
-      return;
-    }
-    get.set(healthStateAtom, { status: "checking", port });
-    const health = yield* ConnectorHealth;
-    const result = yield* Effect.result(
-      health.probe({
-        baseUrl: connectorBaseUrl(port),
-        timeout: options.timeout,
-        fetch: options.fetch,
-      }),
-    );
-    if (probe !== latestHealthProbe) {
-      return;
-    }
-    if (Result.isSuccess(result)) {
-      get.set(healthStateAtom, { status: "detected", port });
-      return;
-    }
-    get.set(
-      healthStateAtom,
-      describeConnectorHealthFailure(result.failure, port),
-    );
+    const session = yield* ConnectorSession;
+    yield* session.probeHealth(port, sessionSink(get));
   });
 
   const probeHealthAtom = runtime.fn<number>()(probeConnectorHealth);
-
-  const revalidateStored = Effect.fn("revalidateStored")(function* (
-    previous: RevalidateConnectorArg,
-    background: boolean,
-    get: Atom.FnContext,
-  ) {
-    const operation = beginRevalidateOperation();
-    if (operation === undefined) {
-      return;
-    }
-    const connection = yield* ConnectorConnection;
-    const httpCache = yield* ConnectorHttpCache;
-    let candidate: ConnectorCandidate;
-    if (pendingCandidate !== undefined) {
-      candidate = pendingCandidate;
-    } else {
-      const stored = yield* connection.load();
-      if (!isCurrentOperation(operation)) {
-        return;
-      }
-      if (Option.isNone(stored)) {
-        yield* httpCache.invalidate();
-        if (!background || get(stateAtom).status === "connected") {
-          get.set(stateAtom, { status: "disconnected" });
-        }
-        return;
-      }
-      candidate = { origin: "stored", credentials: stored.value };
-    }
-    if (!isCurrentOperation(operation)) {
-      return;
-    }
-    const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
-
-    if (!background) {
-      get.set(stateAtom, {
-        status: "connecting",
-        port: candidate.credentials.port,
-        ...(snapshot === undefined ? {} : { previous: snapshot }),
-      });
-    }
-    const next = yield* attemptCandidate(operation, candidate, snapshot);
-    if (next === undefined) {
-      return;
-    }
-    if (background) {
-      const current = get(stateAtom);
-      if (
-        current.status !== "connected" ||
-        current.port !== candidate.credentials.port
-      ) {
-        return;
-      }
-    }
-    get.set(stateAtom, next);
-  });
 
   const revalidateConnector = Effect.fn("revalidateConnector")(function* (
     previous: RevalidateConnectorArg,
     get: Atom.FnContext,
   ) {
-    yield* revalidateStored(previous, false, get);
+    const session = yield* ConnectorSession;
+    yield* session.revalidate(previous, sessionSink(get));
   });
 
   const revalidateAtom =
@@ -534,7 +235,8 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     snapshot: ConnectorConnectedSnapshot,
     get: Atom.FnContext,
   ) {
-    yield* revalidateStored(snapshot, true, get);
+    const session = yield* ConnectorSession;
+    yield* session.monitor(snapshot, sessionSink(get));
   });
 
   const monitorAtom =
@@ -544,18 +246,8 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     _arg: void,
     get: Atom.FnContext,
   ) {
-    const operation = beginExplicitOperation();
-    const connection = yield* ConnectorConnection;
-    const httpCache = yield* ConnectorHttpCache;
-    pendingCandidate = undefined;
-    yield* connection.clear();
-    yield* httpCache.invalidate();
-    if (!isCurrentOperation(operation)) {
-      finishExplicitOperation(operation);
-      return;
-    }
-    get.set(stateAtom, { status: "disconnected" });
-    finishExplicitOperation(operation);
+    const session = yield* ConnectorSession;
+    yield* session.disconnect(sessionSink(get));
   });
 
   const disconnectAtom = runtime.fn<void>()(disconnectConnector);
@@ -568,29 +260,29 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       const state = get(stateAtom);
       return Effect.gen(function* () {
         const progress = get.once(retryProgressAtom);
-        const lifecycle = deriveConnectorLifecycle(state, {
-          retryAttemptPort: progress?.port,
-        });
-        if (lifecycle.retry.active) {
-          const port = lifecycle.port;
-          if (port === undefined) {
+        const decision = deriveConnectorRetrySchedule(state, progress);
+        switch (decision.kind) {
+          case "retry": {
+            if (decision.initializeProgress) {
+              get.set(retryProgressAtom, {
+                attempts: 0,
+                port: decision.port,
+              });
+            }
+            yield* Effect.sleep(retryInterval);
+            const latest = get.once(retryProgressAtom);
+            get.set(
+              retryProgressAtom,
+              nextConnectorRetryProgress(latest, decision.port),
+            );
+            get.registry.set(revalidateAtom, decision.revalidateArg);
             return;
           }
-          if (progress === null || progress.port !== port) {
-            get.set(retryProgressAtom, { attempts: 0, port });
-          }
-          yield* Effect.sleep(retryInterval);
-          const latest = get.once(retryProgressAtom);
-          get.set(retryProgressAtom, {
-            attempts:
-              latest !== null && latest.port === port ? latest.attempts + 1 : 1,
-            port,
-          });
-          get.registry.set(revalidateAtom, lifecycle.retry.revalidateArg);
-          return;
-        }
-        if (progress !== null && lifecycle.retry.resetAttempts) {
-          get.set(retryProgressAtom, null);
+          case "reset-progress":
+            get.set(retryProgressAtom, null);
+            return;
+          case "idle":
+            return;
         }
       });
     })
@@ -600,19 +292,22 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   // in-flight request aborted when the port, connector state, or mount changes.
   const healthScheduleAtom = runtime
     .atom((get) => {
-      const lifecycle = deriveConnectorLifecycle(get(stateAtom), {
-        healthPort: get(healthPortAtom),
-      });
-      const port = lifecycle.health.probePort;
-      if (port === undefined) {
+      const decision = deriveConnectorHealthSchedule(
+        get(stateAtom),
+        get(healthPortAtom),
+      );
+      if (decision.kind === "none") {
         return Effect.void;
       }
-      return Effect.forever(
-        Effect.gen(function* () {
-          yield* probeConnectorHealth(port, get);
-          yield* Effect.sleep(healthInterval);
-        }),
-      ).pipe(Effect.asVoid);
+      return Effect.gen(function* () {
+        const session = yield* ConnectorSession;
+        yield* Effect.forever(
+          Effect.gen(function* () {
+            yield* session.probeHealth(decision.port, sessionSink(get));
+            yield* Effect.sleep(healthInterval);
+          }),
+        );
+      }).pipe(Effect.asVoid);
     })
     .pipe(Atom.withLabel("web:connector:health-schedule"));
 
@@ -621,8 +316,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   // controller's focus/visibility listeners trigger the same monitor atom.
   const monitorScheduleAtom = runtime
     .atom((get) => {
-      const snapshot = deriveConnectorLifecycle(get(stateAtom)).monitor
-        .revalidateArg;
+      const snapshot = deriveConnectorMonitorSchedule(get(stateAtom));
       if (snapshot === undefined) {
         return Effect.void;
       }

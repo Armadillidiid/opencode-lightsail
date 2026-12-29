@@ -13,10 +13,12 @@ import { cn } from "cn";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Spinner } from "#/components/ui/spinner.tsx";
-import type {
-  ConnectorHealthState,
-  ConnectorState,
-} from "#/lib/connector-state.ts";
+import {
+  ConnectorRetryIntervalMs,
+  deriveConnectorLifecycle,
+  type ConnectorHealthState,
+  type ConnectorState,
+} from "@opencode-bazook/client-runtime";
 import { defaultConnectorPort } from "./commands.ts";
 import {
   presentConnectorHealth,
@@ -28,10 +30,6 @@ import {
   type StatusGlyphKind,
   type StatusTone,
 } from "./presentation.ts";
-import {
-  ConnectorRetryIntervalMs,
-  deriveConnectorLifecycle,
-} from "#/lib/connector-lifecycle.ts";
 
 const toneClasses: Record<StatusTone, string> = {
   ok: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",

@@ -45,7 +45,9 @@ describe("connector credential codec", () => {
 
   it("parses canonical port and token strings", () => {
     expect(Option.getOrUndefined(parseConnectorPortString("1"))).toBe(1);
-    expect(Option.getOrUndefined(parseConnectorPortString("65535"))).toBe(65535);
+    expect(Option.getOrUndefined(parseConnectorPortString("65535"))).toBe(
+      65535,
+    );
     for (const invalid of ["", "0", "080", "65536", "-1", "12.5", " 80 "]) {
       expect(Option.isNone(parseConnectorPortString(invalid))).toBe(true);
     }

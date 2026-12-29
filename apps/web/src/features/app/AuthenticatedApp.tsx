@@ -43,7 +43,9 @@ export function AuthenticatedApp() {
               <p className="text-sm font-semibold tracking-tight">
                 OpenCode Bazook
               </p>
-              <p className="text-xs text-muted-foreground">Application console</p>
+              <p className="text-xs text-muted-foreground">
+                Application console
+              </p>
             </div>
           </div>
 

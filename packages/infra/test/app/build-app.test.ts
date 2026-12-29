@@ -9,36 +9,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  DescribeInstanceTypeOfferingsCommand,
-  DescribeNatGatewaysCommand,
-  DescribeRouteTablesCommand,
-  DescribeSubnetsCommand,
-  DescribeVpcsCommand,
-  type InstanceTypeOffering,
-  type RouteTable,
-  type Subnet,
-  type Vpc,
-} from "@aws-sdk/client-ec2";
+import { DescribeNatGatewaysCommand } from "@aws-sdk/client-ec2";
 import { Template } from "aws-cdk-lib/assertions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenCodeBazookApp } from "@opencode-bazook/infra";
 import { AMI_SSM_PARAMETER } from "../../lib/config/constants.ts";
 import { loadConfig } from "../../lib/config/load-config.ts";
-import type {
-  Ec2ClientLike,
-  Ec2Command,
-  Ec2Response,
-} from "../../lib/stack/network.ts";
 import { renderBootstrap } from "../../lib/user-data/render.ts";
+import { createNetworkFakeClient } from "../helpers/ec2-fake.ts";
 
 const TEST_ACCOUNT = "123456789012";
 const TEST_REGION = "eu-west-2";
 const VPC_ID = "vpc-0123456789abcdef0";
 const SUBNET_ID = "subnet-0123456789abcdef0";
 const AZ = "eu-west-2a";
-const IGW_ID = "igw-0123456789abcdef0";
-const NAT_GATEWAY_ID = "nat-0123456789abcdef0";
 const AMI_ID = "ami-0123456789abcdef0";
 const packageAssetsDir = fileURLToPath(
   new URL("../../assets", import.meta.url),
@@ -53,71 +37,6 @@ const snapshotEnv = (): Record<string, string> =>
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
-
-const createFakeClient = (
-  egressKind: "igw" | "nat" = "igw",
-): Ec2ClientLike & {
-  readonly commands: Ec2Command[];
-} => {
-  const commands: Ec2Command[] = [];
-  const vpcs: Vpc[] = [{ VpcId: VPC_ID, IsDefault: true }];
-  const subnets: Subnet[] = [
-    {
-      SubnetId: SUBNET_ID,
-      VpcId: VPC_ID,
-      AvailabilityZone: AZ,
-      State: "available",
-    },
-  ];
-  const routeTables: RouteTable[] = [
-    {
-      VpcId: VPC_ID,
-      Associations: [{ Main: true }],
-      Routes: [
-        egressKind === "igw"
-          ? {
-              DestinationCidrBlock: "0.0.0.0/0",
-              GatewayId: IGW_ID,
-              State: "active",
-            }
-          : {
-              DestinationCidrBlock: "0.0.0.0/0",
-              NatGatewayId: NAT_GATEWAY_ID,
-              State: "active",
-            },
-      ],
-    },
-  ];
-  const offerings: InstanceTypeOffering[] = [
-    { InstanceType: "t3.medium", Location: AZ },
-  ];
-  return {
-    commands,
-    async send(command: Ec2Command): Promise<Ec2Response> {
-      commands.push(command);
-      if (command instanceof DescribeVpcsCommand) return { Vpcs: vpcs };
-      if (command instanceof DescribeSubnetsCommand)
-        return { Subnets: subnets };
-      if (command instanceof DescribeRouteTablesCommand) {
-        return { RouteTables: routeTables };
-      }
-      if (command instanceof DescribeInstanceTypeOfferingsCommand) {
-        return { InstanceTypeOfferings: offerings };
-      }
-      if (command instanceof DescribeNatGatewaysCommand) {
-        return {
-          NatGateways: [
-            {
-              NatGatewayId: NAT_GATEWAY_ID,
-              SubnetId: SUBNET_ID,
-            },
-          ],
-        };
-      }
-      throw new Error("Unexpected EC2 command in fake client");
-    },
-  };
-};
 
 const tempDirs: string[] = [];
 const makeTempDir = (prefix: string): string => {
@@ -173,7 +92,7 @@ describe("buildOpenCodeBazookApp", () => {
     vi.stubEnv("CDK_DEFAULT_ACCOUNT", undefined);
     vi.stubEnv("CDK_DEFAULT_REGION", undefined);
     const before = snapshotEnv();
-    const client = createFakeClient();
+    const client = createNetworkFakeClient();
     const assetsDir = customAssetsDir();
     const outdir = makeTempDir("opencode-bazook-outdir-");
 
@@ -228,7 +147,7 @@ describe("buildOpenCodeBazookApp", () => {
       CDK_DEFAULT_ACCOUNT: environment.account,
       CDK_DEFAULT_REGION: environment.region,
     });
-    const client = createFakeClient();
+    const client = createNetworkFakeClient();
 
     const result = await buildOpenCodeBazookApp({
       config,
@@ -252,7 +171,7 @@ describe("buildOpenCodeBazookApp", () => {
   });
 
   it("builds a Tailscale NAT placement with no Elastic IP and empty PublicIp", async () => {
-    const client = createFakeClient("nat");
+    const client = createNetworkFakeClient({ egressKind: "nat" });
     const result = await buildOpenCodeBazookApp({
       context: {
         exposure: "tailscale",
@@ -289,7 +208,7 @@ describe("buildOpenCodeBazookApp", () => {
   });
 
   it("rejects Caddy exposure when only a NAT subnet is usable", async () => {
-    const client = createFakeClient("nat");
+    const client = createNetworkFakeClient({ egressKind: "nat" });
     await expect(
       buildOpenCodeBazookApp({
         context: {
@@ -305,7 +224,7 @@ describe("buildOpenCodeBazookApp", () => {
   });
 
   it("accepts an explicit NAT subnet pin with Tailscale exposure", async () => {
-    const client = createFakeClient("nat");
+    const client = createNetworkFakeClient({ egressKind: "nat" });
     const result = await buildOpenCodeBazookApp({
       context: {
         subnetId: SUBNET_ID,

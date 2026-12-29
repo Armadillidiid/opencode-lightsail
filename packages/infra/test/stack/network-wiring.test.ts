@@ -1,19 +1,17 @@
 import {
   DescribeInstanceTypeOfferingsCommand,
   DescribeNatGatewaysCommand,
-  DescribeRouteTablesCommand,
   DescribeSubnetsCommand,
   DescribeVpcsCommand,
   type Route,
   type Subnet,
 } from "@aws-sdk/client-ec2";
 import { describe, expect, it } from "vitest";
+import { resolveStackNetwork } from "../../lib/stack/network.ts";
 import {
-  resolveStackNetwork,
-  type Ec2ClientLike,
-  type Ec2Command,
-  type Ec2Response,
-} from "../../lib/stack/network.ts";
+  createFakeEc2Client,
+  type FakeEc2Client,
+} from "../helpers/ec2-fake.ts";
 
 const REGION = "eu-west-2";
 const INSTANCE_TYPE = "t3.medium";
@@ -24,56 +22,24 @@ const AZ = "eu-west-2a";
 const IGW_ID = "igw-0123456789abcdef0";
 const NAT_GATEWAY_ID = "nat-0123456789abcdef0";
 
-interface FakeClient extends Ec2ClientLike {
-  readonly commands: Ec2Command[];
-}
-
-const createClient = (subnets: readonly Subnet[], route: Route): FakeClient => {
-  const commands: Ec2Command[] = [];
-  return {
-    commands,
-    async send(command: Ec2Command): Promise<Ec2Response> {
-      commands.push(command);
-      if (command instanceof DescribeSubnetsCommand) {
-        const ids = command.input.SubnetIds ?? [];
-        return {
-          Subnets: subnets.filter(
-            (entry) =>
-              entry.SubnetId !== undefined && ids.includes(entry.SubnetId),
-          ),
-        };
-      }
-      if (command instanceof DescribeRouteTablesCommand) {
-        return {
-          RouteTables: [
-            {
-              VpcId: VPC_ID,
-              Associations: [{ SubnetId: SUBNET_ID, Main: false }],
-              Routes: [route],
-            },
-          ],
-        };
-      }
-      if (command instanceof DescribeNatGatewaysCommand) {
-        return {
-          NatGateways: [{ NatGatewayId: NAT_GATEWAY_ID, SubnetId: SUBNET_ID }],
-        };
-      }
-      if (command instanceof DescribeInstanceTypeOfferingsCommand) {
-        return {
-          InstanceTypeOfferings: [
-            { InstanceType: INSTANCE_TYPE, Location: AZ },
-          ],
-        };
-      }
-      throw new Error(
-        command instanceof DescribeVpcsCommand
-          ? "Unexpected DescribeVpcsCommand in explicit-subnet wiring test"
-          : "Unexpected EC2 command in fake client",
-      );
-    },
-  };
-};
+const createClient = (
+  subnets: readonly Subnet[],
+  route: Route,
+): FakeEc2Client =>
+  createFakeEc2Client({
+    vpcs: [],
+    subnets,
+    routeTables: [
+      {
+        RouteTableId: `rtb-${SUBNET_ID}`,
+        VpcId: VPC_ID,
+        Associations: [{ SubnetId: SUBNET_ID, Main: false }],
+        Routes: [route],
+      },
+    ],
+    offerings: [{ InstanceType: INSTANCE_TYPE, Location: AZ }],
+    natGateways: [{ NatGatewayId: NAT_GATEWAY_ID, SubnetId: SUBNET_ID }],
+  });
 
 const subnet: Subnet = {
   SubnetId: SUBNET_ID,

@@ -25,7 +25,7 @@ import { useConnector } from "./use-connector.ts";
 import { useManualTokenForm } from "./use-manual-token-form.ts";
 import { usePortInput } from "./use-port-input.ts";
 
-export function ConnectorConnectPage() {
+export function ConnectGate() {
   const [packageManager, setPackageManager] = useState<PackageManagerId>(
     defaultPackageManager,
   );

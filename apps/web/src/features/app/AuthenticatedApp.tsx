@@ -43,7 +43,7 @@ export function AuthenticatedApp() {
               <p className="text-sm font-semibold tracking-tight">
                 OpenCode Bazook
               </p>
-              <p className="text-xs text-muted-foreground">Workspace console</p>
+              <p className="text-xs text-muted-foreground">Application console</p>
             </div>
           </div>
 
@@ -88,7 +88,7 @@ export function AuthenticatedApp() {
               Authenticated app
             </p>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
-              Task workspace
+              Tasks
             </h1>
             <p className="mt-1.5 max-w-xl text-sm text-muted-foreground">
               Connected to your Local connector. Sessions and tasks managed by
@@ -151,7 +151,7 @@ export function AuthenticatedApp() {
             </div>
             <h2 className="text-lg font-medium">No tasks yet</h2>
             <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
-              This authenticated workspace is ready. Task creation, OpenCode
+              This authenticated application is ready. Task creation, OpenCode
               sessions, and connector-backed actions will appear here in
               upcoming slices.
             </p>

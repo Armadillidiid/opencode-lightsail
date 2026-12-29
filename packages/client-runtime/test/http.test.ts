@@ -288,6 +288,28 @@ it.effect("maps a transport failure to ConnectorUnreachable", () => {
   );
 });
 
+it.effect("maps an invalid base URL to ConnectorProtocolError", () => {
+  const mock = makeFetch(() =>
+    jsonResponse({ name: "opencode-bazook", version: "0.1.0" }),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ConnectorHttp;
+    const error = yield* Effect.flip(service.describe());
+
+    assert.instanceOf(error, ConnectorProtocolError);
+    assert.strictEqual(error.message, "Connector URL is invalid");
+    assertTokenNotLeaked(error, token);
+  }).pipe(
+    Effect.provide(
+      layerConnectorHttp({
+        baseUrl: "http://exa mple",
+        token: Redacted.make(token),
+        fetch: mock.fetch,
+      }),
+    ),
+  );
+});
+
 it.live("maps a stalled request to ConnectorTimeout", () => {
   const mock = makeFetch(
     (_request, init) =>

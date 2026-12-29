@@ -126,6 +126,37 @@ const protocolError = (
     cause: protocolErrorCause(error),
   });
 
+const contractErrorForStatus = (
+  status: number,
+): ConnectorContractError | undefined => {
+  switch (status) {
+    case 400:
+      return new ConnectorInvalidRequest({
+        message: "Connector rejected the request as invalid",
+      });
+    case 401:
+      return new ConnectorUnauthorized({
+        message: "Connector rejected the bearer token",
+        reason: "invalid_credential",
+      });
+    case 403:
+      return new ConnectorForbidden({
+        message: "Connector rejected the request",
+        reason: "origin_not_allowed",
+      });
+    case 404:
+      return new ConnectorNotFound({
+        message: "Connector resource was not found",
+      });
+    case 409:
+      return new ConnectorConflict({
+        message: "Connector reported a conflict",
+      });
+    default:
+      return undefined;
+  }
+};
+
 const classifyError = (error: unknown): ConnectorClientError => {
   if (isDeclaredContractError(error)) {
     return error;
@@ -149,32 +180,9 @@ const classifyError = (error: unknown): ConnectorClientError => {
         });
       case "StatusCodeError": {
         const status = reason.response.status;
-        if (status === 401) {
-          return new ConnectorUnauthorized({
-            message: "Connector rejected the bearer token",
-            reason: "invalid_credential",
-          });
-        }
-        if (status === 403) {
-          return new ConnectorForbidden({
-            message: "Connector rejected the request",
-            reason: "origin_not_allowed",
-          });
-        }
-        if (status === 400) {
-          return new ConnectorInvalidRequest({
-            message: "Connector rejected the request as invalid",
-          });
-        }
-        if (status === 404) {
-          return new ConnectorNotFound({
-            message: "Connector resource was not found",
-          });
-        }
-        if (status === 409) {
-          return new ConnectorConflict({
-            message: "Connector reported a conflict",
-          });
+        const contractError = contractErrorForStatus(status);
+        if (contractError !== undefined) {
+          return contractError;
         }
         return protocolError(
           `Connector returned unexpected status ${status}`,
@@ -184,13 +192,15 @@ const classifyError = (error: unknown): ConnectorClientError => {
       }
       case "DecodeError":
       case "EmptyBodyError":
-      case "EncodeError":
-      case "InvalidUrlError":
         return protocolError(
           "Connector response could not be decoded",
           reason,
           error.response?.status,
         );
+      case "EncodeError":
+        return protocolError("Connector request could not be encoded", reason);
+      case "InvalidUrlError":
+        return protocolError("Connector URL is invalid", reason);
     }
   }
   if (Schema.isSchemaError(error)) {

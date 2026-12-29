@@ -963,6 +963,150 @@ describe("web connector manual authentication", () => {
       },
     );
   });
+
+  it("retries an unreachable manual candidate without falling back to storage or disconnecting", () => {
+    let attempts = 0;
+    const handler: FetchHandler = () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new TypeError("fetch failed");
+      }
+      return descriptorResponse();
+    };
+    return withHarness(
+      { handler },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+        registry.mount(atoms.revalidateAtom);
+        const states = observeStates(registry, atoms.stateAtom);
+
+        const unreachable = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+        expect(unreachable).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+        expect(
+          requests.every(
+            (request) => request.authorization === "Bearer " + tokenB,
+          ),
+        ).toBe(true);
+        expect(requests[1]?.url).toContain("http://127.0.0.1:2222/connector");
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+        const unreachableIndex = states.findIndex(
+          (entry) => entry.status === "unreachable",
+        );
+        expect(
+          states
+            .slice(unreachableIndex + 1)
+            .some((entry) => entry.status === "disconnected"),
+        ).toBe(false);
+      },
+    );
+  });
+
+  it("retries an unreachable manual candidate instead of an older stored connection", () => {
+    let candidateAttempts = 0;
+    const handler: FetchHandler = (request) => {
+      if (request.authorization === "Bearer " + tokenB) {
+        candidateAttempts += 1;
+        if (candidateAttempts === 1) {
+          throw new TypeError("fetch failed");
+        }
+      }
+      return descriptorResponse();
+    };
+    return withHarness(
+      {
+        stored: { token: tokenA, port: 1111 },
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.authenticateAtom);
+        registry.mount(atoms.revalidateAtom);
+
+        const unreachable = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.set(atoms.authenticateAtom, {
+              token: tokenB,
+              port: 2222,
+            });
+          },
+        );
+        expect(unreachable).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+        expect(
+          requests.every(
+            (request) => request.authorization === "Bearer " + tokenB,
+          ),
+        ).toBe(true);
+        expect(requests[1]?.url).toContain("http://127.0.0.1:2222/connector");
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+      },
+    );
+  });
 });
 
 describe("web connector health probe", () => {
@@ -1292,4 +1436,83 @@ describe("web connector retry behavior", () => {
         });
       },
     ));
+
+  it("retries an unreachable fragment candidate without falling back to stored credentials", () => {
+    let candidateAttempts = 0;
+    const handler: FetchHandler = (request) => {
+      if (request.authorization === "Bearer " + tokenB) {
+        candidateAttempts += 1;
+        if (candidateAttempts === 1) {
+          throw new TypeError("fetch failed");
+        }
+      }
+      return descriptorResponse();
+    };
+    return withHarness(
+      {
+        hash: "#token=" + tokenB + "&port=2222",
+        stored: { token: tokenA, port: 1111 },
+        handler,
+      },
+      async ({ atoms, registry, storage, requests, storedCredentials }) => {
+        registry.mount(atoms.revalidateAtom);
+        const states = observeStates(registry, atoms.stateAtom);
+
+        const unreachable = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "unreachable",
+          () => {
+            registry.mount(atoms.initializeAtom);
+          },
+        );
+        expect(unreachable).toEqual({
+          status: "unreachable",
+          port: 2222,
+          reason: "unreachable",
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toBe("Bearer " + tokenB);
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+
+        const connected = await waitForState(
+          registry,
+          atoms.stateAtom,
+          (next) => next.status === "connected",
+          () => {
+            registry.set(atoms.revalidateAtom, null);
+          },
+        );
+        expect(connected).toEqual({
+          status: "connected",
+          port: 2222,
+          descriptor,
+        });
+        expect(requests).toHaveLength(2);
+        expect(
+          requests.every(
+            (request) => request.authorization === "Bearer " + tokenB,
+          ),
+        ).toBe(true);
+        expect(requests[1]?.url).toContain("http://127.0.0.1:2222/connector");
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenB, port: 2222 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenB),
+          port: 2222,
+        });
+        const unreachableIndex = states.findIndex(
+          (entry) => entry.status === "unreachable",
+        );
+        expect(
+          states
+            .slice(unreachableIndex + 1)
+            .some((entry) => entry.status === "disconnected"),
+        ).toBe(false);
+      },
+    );
+  });
 });

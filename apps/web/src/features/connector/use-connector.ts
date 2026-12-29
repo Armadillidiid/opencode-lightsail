@@ -66,7 +66,8 @@ export function useConnector(options: UseConnectorOptions = {}) {
     setRetryAttempts(null);
   }
 
-  // Auto-retry retryable stored/manual credentials about every two seconds.
+  // Auto-retry retryable stored, manual, or fragment credentials about every
+  // two seconds.
   useEffect(() => {
     if (!shouldAutoRetry(state)) {
       return;

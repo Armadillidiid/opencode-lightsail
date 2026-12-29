@@ -311,7 +311,7 @@ const natGatewaySubnet = async (
         (candidate) => candidate.SubnetId === gatewaySubnetId,
       );
     } catch {
-      // Treat a missing-subnet lookup failure the same as a denied
+      // Treat a gateway-subnet lookup failure the same as a denied
       // DescribeNatGateways call: unknown effective state is not cut off.
       gatewaySubnet = undefined;
     }
@@ -567,8 +567,9 @@ const errorMessage = (error: unknown): string =>
  * exposure. Effective per-subnet Block Public Access state blocks IGW
  * candidates only in block-ingress or block-bidirectional mode; NAT candidates
  * are blocked only when the NAT gateway's subnet is block-bidirectional, and
- * an unavailable NAT gateway lookup is treated as not cut off. Missing state
- * is treated as not blocked. IGW candidates are preferred over NAT candidates
+ * any failure to resolve the NAT gateway or its subnet's BPA state is treated
+ * as not cut off. Missing state is treated as not blocked. IGW candidates are
+ * preferred over NAT candidates
  * with subnet ID as the deterministic tie-break. Creates no VPC/subnet/IGW/NAT
  * resources.
  */

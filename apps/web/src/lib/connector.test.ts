@@ -854,7 +854,7 @@ describe("web connector manual authentication", () => {
       },
     ));
 
-  it("clears stored credentials when a manual attempt is rejected with 401", () =>
+  it("preserves a previously saved connection when a manual attempt is rejected with 401", () =>
     withHarness(
       {
         stored: { token: tokenA, port: 1111 },
@@ -880,8 +880,13 @@ describe("web connector manual authentication", () => {
         expect(requests[0]?.storedDuringRequest).toBe(
           JSON.stringify({ token: tokenA, port: 1111 }),
         );
-        expect(storage.data.has(ConnectorStorageKey)).toBe(false);
-        expect(storedCredentials()).toBeUndefined();
+        expect(storage.data.get(ConnectorStorageKey)).toBe(
+          JSON.stringify({ token: tokenA, port: 1111 }),
+        );
+        expect(storedCredentials()).toEqual({
+          token: Redacted.make(tokenA),
+          port: 1111,
+        });
         expect(JSON.stringify(state)).not.toContain(tokenB);
       },
     ));

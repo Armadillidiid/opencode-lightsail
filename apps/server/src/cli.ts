@@ -8,6 +8,7 @@ import {
 import {
   Cause,
   Effect,
+  Exit,
   Layer,
   type PlatformError,
   Redacted,
@@ -20,19 +21,32 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { type ConnectorConfigService, loadConnectorConfig } from "./config.ts";
 import {
   consentWarning,
+  createClackAuthSpinner,
   isInteractiveTerminal,
   normalizeAwsProfile,
   promptClackProfile,
   promptConsent,
+  showClackAuthenticated,
+  showClackConnectBox,
+  showClackConnectionStatus,
   showClackConsentIntro,
+  showClackLoginWarning,
   showClackStarting,
   showConsentDeclined,
+  type ClackSpinnerHandle,
 } from "./auth/consent.ts";
 import { generateToken } from "./auth/token.ts";
 import {
-  resolveAwsIdentity,
+  checkAwsCallerIdentity,
+  makeAwsIdentity,
+  recheckAwsCallerIdentity,
+  resolveAwsLoginPlan,
+  runAwsLogin,
   type AwsAuthError,
+  type AwsCallerIdentity,
   type AwsCliRunner,
+  type AwsLoginPlan,
+  type AwsProfilesLoader,
 } from "./aws/auth.ts";
 import { runAwsCliWithSpawner } from "./aws/cli.ts";
 import type { AwsIdentityService } from "./aws/identity.ts";
@@ -301,6 +315,9 @@ export interface CliAuthOptions {
   readonly interactive: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly stderr: Writable;
+  readonly runAwsCli?: AwsCliRunner;
+  readonly loadAwsProfiles?: AwsProfilesLoader;
+  readonly authSpinnerFactory?: (output: Writable) => ClackSpinnerHandle;
 }
 
 export type CliAuthenticate = (
@@ -327,6 +344,9 @@ export interface CliDeps {
   readonly confirm?: ConfirmConsent;
   readonly promptProfile?: PromptProfile;
   readonly authenticate?: CliAuthenticate;
+  readonly runAwsCli?: AwsCliRunner;
+  readonly loadAwsProfiles?: AwsProfilesLoader;
+  readonly authSpinnerFactory?: (output: Writable) => ClackSpinnerHandle;
   readonly openUrl?: (url: string) => Effect.Effect<void, unknown>;
   readonly startServer?: (
     options: StartServerOptions,
@@ -409,23 +429,112 @@ const defaultPromptProfile: PromptProfile = (options) =>
     promptClackProfile({ input: options.input, output: options.output }),
   );
 
-const defaultAuthenticate: CliAuthenticate = (options) => {
-  const runAwsCli: AwsCliRunner = (args, runOptions) =>
-    Effect.provide(
-      runAwsCliWithSpawner(args, {
-        ...runOptions,
-        env: options.env,
-      }),
-      NodeServices.layer,
+type PreAuthOutcome =
+  | { readonly kind: "authenticated"; readonly identity: AwsCallerIdentity }
+  | { readonly kind: "login"; readonly plan: AwsLoginPlan };
+
+const withAuthSpinner = <A, E>(
+  options: CliAuthOptions,
+  effect: Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.suspend(() => {
+    const spinner = createClackAuthSpinner({
+      output: options.stderr,
+      interactive: options.interactive,
+      spinnerFactory: options.authSpinnerFactory,
+    });
+    spinner.start();
+    return effect.pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) {
+            spinner.stop();
+          } else {
+            spinner.error();
+          }
+        }),
+      ),
     );
-  return resolveAwsIdentity({
-    profile: options.profile,
-    interactive: options.interactive,
-    env: options.env,
-    runAwsCli,
-    forwardOutputTo: options.stderr,
   });
-};
+
+const authenticateWithPhases = (
+  options: CliAuthOptions,
+): Effect.Effect<AwsIdentity, AwsAuthError> =>
+  Effect.gen(function* () {
+    const runAwsCli: AwsCliRunner =
+      options.runAwsCli ??
+      ((args, runOptions) =>
+        Effect.provide(
+          runAwsCliWithSpawner(args, {
+            ...runOptions,
+            env: options.env,
+          }),
+          NodeServices.layer,
+        ));
+
+    const preLoginResult = yield* Effect.result(
+      withAuthSpinner(
+        options,
+        Effect.gen(function* () {
+          const checked = yield* checkAwsCallerIdentity({
+            profile: options.profile,
+            runAwsCli,
+          });
+          if (checked !== undefined) {
+            return {
+              kind: "authenticated",
+              identity: checked,
+            } satisfies PreAuthOutcome;
+          }
+          const plan = yield* resolveAwsLoginPlan({
+            profile: options.profile,
+            interactive: options.interactive,
+            env: options.env,
+            loadAwsProfiles: options.loadAwsProfiles,
+          });
+          return { kind: "login", plan } satisfies PreAuthOutcome;
+        }),
+      ),
+    );
+
+    if (Result.isFailure(preLoginResult)) {
+      return yield* Effect.fail(preLoginResult.failure);
+    }
+
+    const outcome = preLoginResult.success;
+    if (outcome.kind === "authenticated") {
+      if (options.interactive) {
+        yield* Effect.sync(() =>
+          showClackAuthenticated(options.stderr, outcome.identity.arn),
+        );
+      }
+      return makeAwsIdentity(options.profile, outcome.identity, options.env);
+    }
+
+    if (options.interactive) {
+      yield* Effect.sync(() =>
+        showClackLoginWarning(options.stderr, options.env),
+      );
+    }
+    yield* runAwsLogin({
+      plan: outcome.plan,
+      runAwsCli,
+      forwardOutputTo: options.stderr,
+    });
+    const rechecked = yield* withAuthSpinner(
+      options,
+      recheckAwsCallerIdentity({ plan: outcome.plan, runAwsCli }),
+    );
+    if (options.interactive) {
+      yield* Effect.sync(() =>
+        showClackAuthenticated(options.stderr, rechecked.arn),
+      );
+    }
+    return makeAwsIdentity(options.profile, rechecked, options.env);
+  });
+
+const defaultAuthenticate: CliAuthenticate = (options) =>
+  authenticateWithPhases(options);
 
 const defaultOpenUrl = (
   url: string,
@@ -489,9 +598,11 @@ export const runCliProgram = Effect.fn("runCli")(function* (
   const config = configResult.success;
 
   if (interactive) {
-    yield* Effect.sync(() => showClackConsentIntro(stderr, config.webOrigin));
+    yield* Effect.sync(() =>
+      showClackConsentIntro(stderr, config.webOrigin, env),
+    );
   } else {
-    yield* writeTo(stderr, consentWarning(config.webOrigin));
+    yield* writeTo(stderr, consentWarning(config.webOrigin) + "\n");
   }
   if (!parsed.options.yes) {
     const accepted = yield* confirm({
@@ -522,6 +633,9 @@ export const runCliProgram = Effect.fn("runCli")(function* (
       interactive,
       env,
       stderr,
+      runAwsCli: deps.runAwsCli,
+      loadAwsProfiles: deps.loadAwsProfiles,
+      authSpinnerFactory: deps.authSpinnerFactory,
     }),
   );
   if (Result.isFailure(authResult)) {
@@ -557,10 +671,28 @@ export const runCliProgram = Effect.fn("runCli")(function* (
   }
 
   const tokenValue = Redacted.value(token);
-  yield* writeTo(
-    stdout,
-    formatHandoffOutput(config.webOrigin, tokenValue, config.port),
-  );
+  if (interactive) {
+    const handoffUrl = buildHandoffUrl(
+      config.webOrigin,
+      tokenValue,
+      config.port,
+    );
+    yield* Effect.sync(() => {
+      showClackConnectBox({
+        output: stderr,
+        handoffUrl,
+        token: tokenValue,
+        interactive,
+        env,
+      });
+      showClackConnectionStatus(stderr, config.port);
+    });
+  } else {
+    yield* writeTo(
+      stdout,
+      formatHandoffOutput(config.webOrigin, tokenValue, config.port),
+    );
+  }
 
   if (parsed.options.open) {
     const openResult = yield* Effect.result(openUrl(config.webOrigin));

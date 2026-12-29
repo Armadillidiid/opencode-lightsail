@@ -290,6 +290,9 @@ describe("CDK toolkit adapter", () => {
         });
         let capturedBuild: BuildOpenCodeBazookAppInput | undefined;
         let capturedEc2: AwsClientConfig | undefined;
+        let capturedEc2Client:
+          | BuildOpenCodeBazookAppInput["ec2Client"]
+          | undefined;
         let capturedCfnConfig: AwsClientConfig | undefined;
         let capturedToolkitOptions: ToolkitOptions | undefined;
         const cloudFormationCommands: Array<{
@@ -308,7 +311,9 @@ describe("CDK toolkit adapter", () => {
           }),
           createEc2Client: (clientConfig) => {
             capturedEc2 = clientConfig;
-            return fakeEc2Client();
+            const client = fakeEc2Client();
+            capturedEc2Client = client;
+            return client;
           },
           createCloudFormationClient: (clientConfig) => {
             capturedCfnConfig = clientConfig;
@@ -383,6 +388,7 @@ describe("CDK toolkit adapter", () => {
           "deploy",
         ]);
         const build = required(capturedBuild, "build input");
+        assert.strictEqual(build.ec2Client, capturedEc2Client);
         assert.deepStrictEqual(build.environment, {
           account: "123456789012",
           region: "us-east-1",
@@ -934,6 +940,27 @@ describe("CDK toolkit adapter", () => {
         "missing stack outputs: Hostname, InstanceName, OpenCodeUrl",
       );
     }
+  });
+
+  it("accepts an empty PublicIp output from a NAT deployment", async () => {
+    const natOutputs: DeploymentOutputs = {
+      PublicIp: "",
+      BucketName: outputs.BucketName,
+      Hostname: "box.tail1234.ts.net",
+      InstanceName: outputs.InstanceName,
+      OpenCodeUrl: "https://box.tail1234.ts.net",
+    };
+    const client = fakeCloudFormation(undefined, [
+      { OutputKey: "PublicIp", OutputValue: "" },
+      { OutputKey: "BucketName", OutputValue: natOutputs.BucketName },
+      { OutputKey: "Hostname", OutputValue: natOutputs.Hostname },
+      { OutputKey: "InstanceName", OutputValue: natOutputs.InstanceName },
+      { OutputKey: "OpenCodeUrl", OutputValue: natOutputs.OpenCodeUrl },
+    ]);
+    assert.deepStrictEqual(
+      await fetchStackOutputs(client, "OpenCodeBazook"),
+      natOutputs,
+    );
   });
 
   it("rejects a missing CloudFormation stack when fetching outputs", async () => {

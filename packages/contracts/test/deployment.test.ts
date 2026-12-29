@@ -113,6 +113,12 @@ describe("deployment contracts", () => {
       outputs,
     );
     expect(
+      Schema.decodeUnknownSync(DeploymentOutputs)({
+        ...outputs,
+        PublicIp: "",
+      }),
+    ).toEqual({ ...outputs, PublicIp: "" });
+    expect(
       Schema.decodeUnknownSync(DeploymentSnapshot)({
         id: "123e4567-e89b-12d3-a456-426614174000",
         stackId: "OpenCodeBazook",

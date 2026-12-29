@@ -1,19 +1,17 @@
 import {
   DescribeInstanceTypeOfferingsCommand,
+  DescribeNatGatewaysCommand,
   DescribeRouteTablesCommand,
   DescribeSubnetsCommand,
-  DescribeVpcBlockPublicAccessExclusionsCommand,
-  DescribeVpcBlockPublicAccessOptionsCommand,
   DescribeVpcsCommand,
-  EC2Client,
   type InstanceTypeOffering,
+  type NatGateway,
   type Route,
   type RouteTable,
   type Subnet,
   type Vpc,
-  type VpcBlockPublicAccessExclusion,
-  type VpcBlockPublicAccessOptions,
 } from "@aws-sdk/client-ec2";
+import type { ExposureMode } from "../config/types.ts";
 
 /** EC2 commands sent by the existing-network resolver. */
 export type Ec2Command =
@@ -21,8 +19,7 @@ export type Ec2Command =
   | DescribeSubnetsCommand
   | DescribeRouteTablesCommand
   | DescribeInstanceTypeOfferingsCommand
-  | DescribeVpcBlockPublicAccessOptionsCommand
-  | DescribeVpcBlockPublicAccessExclusionsCommand;
+  | DescribeNatGatewaysCommand;
 
 /** The subset of EC2 responses the resolver reads. */
 export interface Ec2Response {
@@ -30,12 +27,7 @@ export interface Ec2Response {
   readonly Subnets?: readonly Subnet[] | undefined;
   readonly RouteTables?: readonly RouteTable[] | undefined;
   readonly InstanceTypeOfferings?: readonly InstanceTypeOffering[] | undefined;
-  readonly VpcBlockPublicAccessOptions?:
-    | VpcBlockPublicAccessOptions
-    | undefined;
-  readonly VpcBlockPublicAccessExclusions?:
-    | readonly VpcBlockPublicAccessExclusion[]
-    | undefined;
+  readonly NatGateways?: readonly NatGateway[] | undefined;
   readonly NextToken?: string | undefined;
 }
 
@@ -48,32 +40,26 @@ export interface ResolveNetworkInput {
   readonly region: string;
   readonly subnetId?: string;
   readonly instanceType: string;
-  /** Injectable EC2 client; defaults to a regional EC2Client. */
-  readonly client?: Ec2ClientLike;
-  /** Alias for client for callers that name the dependency explicitly. */
-  readonly ec2Client?: Ec2ClientLike;
+  readonly exposure: ExposureMode;
 }
 
 export interface ResolveNetworkDeps {
-  readonly client?: Ec2ClientLike;
+  readonly client: Ec2ClientLike;
 }
 
-const isClientLike = (value: unknown): value is Ec2ClientLike =>
-  typeof value === "object" &&
-  value !== null &&
-  "send" in value &&
-  typeof value.send === "function";
+export type EgressKind = "igw" | "nat";
 
 export interface ResolvedNetwork {
   readonly vpcId: string;
   readonly subnetId: string;
   readonly availabilityZone: string;
+  readonly egressKind: EgressKind;
 }
 
 const AWS_AVAILABLE_STATE = "available";
 const DEFAULT_ROUTE_CIDR = "0.0.0.0/0";
 const INTERNET_GATEWAY_PREFIX = "igw-";
-const ACTIVE_EXCLUSION_STATES = new Set(["create-complete", "update-complete"]);
+const NAT_GATEWAY_PREFIX = "nat-";
 
 const normalizeRegion = (region: string): string => {
   const trimmed = region.trim();
@@ -81,16 +67,6 @@ const normalizeRegion = (region: string): string => {
     throw new Error('EC2 network resolution requires a non-empty "region"');
   }
   return trimmed;
-};
-
-const createDefaultClient = (region: string): Ec2ClientLike => {
-  const ec2 = new EC2Client({ region });
-  return {
-    send: async (command) => {
-      const response = await ec2.send(command);
-      return response;
-    },
-  };
 };
 
 const activeRouteTableFor = (
@@ -114,13 +90,97 @@ const activeRouteTableFor = (
   return candidates.length === 1 ? candidates[0] : undefined;
 };
 
-const validateDefaultRoute = (
+interface RouteTarget {
+  readonly kind: EgressKind | undefined;
+  readonly label: string;
+  readonly id: string;
+}
+
+interface ClassifiedRoute {
+  readonly kind: EgressKind;
+  readonly target: RouteTarget;
+}
+
+const nonEmptyString = (value: string | undefined): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+interface RouteTargetRule {
+  readonly field: (route: Route) => string | undefined;
+  readonly classify: (id: string) => RouteTarget;
+}
+
+const rejectedRouteTarget =
+  (label: string) =>
+  (id: string): RouteTarget => ({ kind: undefined, label, id });
+
+const ROUTE_TARGET_RULES: readonly RouteTargetRule[] = [
+  {
+    field: (route) => route.GatewayId,
+    classify: (id) =>
+      id.startsWith(INTERNET_GATEWAY_PREFIX)
+        ? { kind: "igw", label: "internet gateway", id }
+        : { kind: undefined, label: "gateway", id },
+  },
+  {
+    field: (route) => route.NatGatewayId,
+    classify: (id) =>
+      id.startsWith(NAT_GATEWAY_PREFIX)
+        ? { kind: "nat", label: "NAT gateway", id }
+        : { kind: undefined, label: "NAT gateway", id },
+  },
+  {
+    field: (route) => route.TransitGatewayId,
+    classify: rejectedRouteTarget("transit gateway"),
+  },
+  {
+    field: (route) => route.InstanceId,
+    classify: rejectedRouteTarget("instance"),
+  },
+  {
+    field: (route) => route.NetworkInterfaceId,
+    classify: rejectedRouteTarget("network interface"),
+  },
+  {
+    field: (route) => route.VpcPeeringConnectionId,
+    classify: rejectedRouteTarget("VPC peering connection"),
+  },
+  {
+    field: (route) => route.EgressOnlyInternetGatewayId,
+    classify: rejectedRouteTarget("egress-only internet gateway"),
+  },
+  {
+    field: (route) => route.CarrierGatewayId,
+    classify: rejectedRouteTarget("carrier gateway"),
+  },
+  {
+    field: (route) => route.LocalGatewayId,
+    classify: rejectedRouteTarget("local gateway"),
+  },
+  {
+    field: (route) => route.CoreNetworkArn,
+    classify: rejectedRouteTarget("core network"),
+  },
+];
+
+const describeRouteTarget = (route: Route): RouteTarget => {
+  for (const rule of ROUTE_TARGET_RULES) {
+    const id = nonEmptyString(rule.field(route));
+    if (id !== undefined) return rule.classify(id);
+  }
+  return { kind: undefined, label: "unknown target", id: "unknown" };
+};
+
+/**
+ * Validates the effective route table's IPv4 default routes and selects the
+ * active route, preferring an internet gateway over a NAT gateway.
+ */
+const selectDefaultRoute = (
   routeTable: RouteTable | undefined,
   subnetId: string,
-): void => {
+): ClassifiedRoute => {
   if (routeTable === undefined) {
     throw new Error(
-      `Subnet "${subnetId}" has no route table with an active IPv4 ${DEFAULT_ROUTE_CIDR} route to an internet gateway`,
+      `Subnet "${subnetId}" has no route table with an active IPv4 ${DEFAULT_ROUTE_CIDR} route to an internet gateway or NAT gateway`,
     );
   }
   const defaultRoutes = (routeTable.Routes ?? []).filter(
@@ -128,121 +188,164 @@ const validateDefaultRoute = (
   );
   if (defaultRoutes.length === 0) {
     throw new Error(
-      `Subnet "${subnetId}" has no IPv4 default route ${DEFAULT_ROUTE_CIDR} to an internet gateway`,
+      `Subnet "${subnetId}" has no IPv4 default route ${DEFAULT_ROUTE_CIDR} to an internet gateway or NAT gateway`,
     );
   }
 
-  const isActive = (route: Route): boolean =>
-    route.State === undefined || route.State === "active";
-  const isInternetGatewayRoute = (route: Route): boolean =>
-    typeof route.GatewayId === "string" &&
-    route.GatewayId.startsWith(INTERNET_GATEWAY_PREFIX);
-
-  if (
-    defaultRoutes.some(
-      (route) => isActive(route) && isInternetGatewayRoute(route),
-    )
-  ) {
-    return;
+  const inactiveRoutes: Array<{
+    readonly route: Route;
+    readonly target: RouteTarget;
+  }> = [];
+  const activeRoutes: ClassifiedRoute[] = [];
+  const unsupportedActiveRoutes: RouteTarget[] = [];
+  for (const route of defaultRoutes) {
+    const target = describeRouteTarget(route);
+    if (route.State !== "active") {
+      inactiveRoutes.push({ route, target });
+      continue;
+    }
+    if (target.kind === undefined) {
+      unsupportedActiveRoutes.push(target);
+      continue;
+    }
+    activeRoutes.push({ kind: target.kind, target });
   }
 
-  const inactiveInternetGateway = defaultRoutes.find(
-    (route) => isInternetGatewayRoute(route) && !isActive(route),
-  );
-  if (inactiveInternetGateway !== undefined) {
+  const activeIgw = activeRoutes.find((route) => route.kind === "igw");
+  if (activeIgw !== undefined) return activeIgw;
+  const activeNat = activeRoutes.find((route) => route.kind === "nat");
+  if (activeNat !== undefined) return activeNat;
+
+  const inactive = inactiveRoutes.at(0);
+  if (inactive !== undefined) {
     throw new Error(
-      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} to internet gateway "${
-        inactiveInternetGateway.GatewayId ?? "unknown"
-      }" is not active (state: ${inactiveInternetGateway.State ?? "unknown"})`,
+      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} to ${inactive.target.label} "${inactive.target.id}" is not active (state: ${inactive.route.State ?? "missing"})`,
     );
   }
 
-  const natRoute = defaultRoutes.find(
-    (route) =>
-      route.NatGatewayId !== undefined ||
-      route.InstanceId !== undefined ||
-      route.TransitGatewayId !== undefined,
-  );
-  if (natRoute !== undefined) {
+  const unsupported = unsupportedActiveRoutes.at(0);
+  if (unsupported !== undefined) {
     throw new Error(
-      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} targets a NAT or non-internet-gateway target instead of an internet gateway; a public subnet with an active IGW route is required`,
-    );
-  }
-
-  const inactiveRoute = defaultRoutes.find((route) => !isActive(route));
-  if (inactiveRoute !== undefined) {
-    throw new Error(
-      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} is not active (state: ${
-        inactiveRoute.State ?? "unknown"
-      })`,
+      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} targets unsupported ${unsupported.label} "${unsupported.id}"; only an active internet gateway ("igw-") or NAT gateway ("nat-") target is supported`,
     );
   }
 
   throw new Error(
-    `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} does not target an internet gateway; a public subnet with an active IGW route is required`,
+    `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} does not target an internet gateway or NAT gateway`,
   );
 };
 
-interface BlockPublicAccessState {
-  readonly mode: string;
-  readonly exclusions: readonly VpcBlockPublicAccessExclusion[];
+const validateExposureCompatibility = (
+  exposure: ExposureMode,
+  subnetId: string,
+  route: ClassifiedRoute,
+): void => {
+  if (exposure === "caddy" && route.kind === "nat") {
+    throw new Error(
+      `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} targets NAT gateway "${route.target.id}"; exposure "caddy" requires a public internet-gateway subnet. Use exposure "tailscale" to deploy in a NAT-routed subnet`,
+    );
+  }
+};
+
+const validateIgwBlockPublicAccess = (subnet: Subnet, vpcId: string): void => {
+  const subnetId = subnet.SubnetId ?? "unknown";
+  const mode = subnet.BlockPublicAccessStates?.InternetGatewayBlockMode;
+  if (mode !== "block-ingress" && mode !== "block-bidirectional") return;
+  throw new Error(
+    `VPC Block Public Access blocks internet-gateway subnet "${subnetId}" in VPC "${vpcId}" (mode: ${mode}); add an allow-bidirectional exclusion for the subnet or VPC, or disable VPC Block Public Access`,
+  );
+};
+
+interface NatCutoffState {
+  readonly subnetsById: Map<string, Subnet>;
+  readonly gatewaySubnetsById: Map<string, Subnet | null>;
 }
 
-const describeBlockPublicAccess = async (
-  client: Ec2ClientLike,
-  vpc: Vpc | undefined,
-): Promise<BlockPublicAccessState> => {
-  let mode = vpc?.BlockPublicAccessStates?.InternetGatewayBlockMode;
-  if (mode === undefined) {
-    const options = await client.send(
-      new DescribeVpcBlockPublicAccessOptionsCommand({}),
-    );
-    mode =
-      options.VpcBlockPublicAccessOptions?.InternetGatewayBlockMode ?? "off";
+const createNatCutoffState = (subnets: readonly Subnet[]): NatCutoffState => {
+  const subnetsById = new Map<string, Subnet>();
+  for (const subnet of subnets) {
+    if (subnet.SubnetId !== undefined) {
+      subnetsById.set(subnet.SubnetId, subnet);
+    }
   }
-  if (mode === "off") {
-    return { mode, exclusions: [] };
-  }
-  const exclusionsResponse = await client.send(
-    new DescribeVpcBlockPublicAccessExclusionsCommand({}),
-  );
-  return {
-    mode,
-    exclusions: exclusionsResponse.VpcBlockPublicAccessExclusions ?? [],
-  };
+  return { subnetsById, gatewaySubnetsById: new Map() };
 };
 
-const validateBlockPublicAccess = (
-  state: BlockPublicAccessState,
+const natGatewaySubnet = async (
+  client: Ec2ClientLike,
+  natGatewayId: string,
+  state: NatCutoffState,
+): Promise<Subnet | undefined> => {
+  const cached = state.gatewaySubnetsById.get(natGatewayId);
+  if (cached !== undefined) return cached ?? undefined;
+
+  let gateway: NatGateway | undefined;
+  try {
+    const response = await client.send(
+      new DescribeNatGatewaysCommand({ NatGatewayIds: [natGatewayId] }),
+    );
+    gateway = (response.NatGateways ?? []).find(
+      (candidate) => candidate.NatGatewayId === natGatewayId,
+    );
+  } catch {
+    // Shared-VPC participants or restricted IAM may be denied
+    // ec2:DescribeNatGateways. Match KiroCrew's compatibility behavior and
+    // treat the unknown NAT cut-off state as not cut off instead of rejecting
+    // an otherwise usable private subnet.
+    state.gatewaySubnetsById.set(natGatewayId, null);
+    return undefined;
+  }
+  const gatewaySubnetId = gateway?.SubnetId;
+  if (gatewaySubnetId === undefined || gatewaySubnetId.length === 0) {
+    state.gatewaySubnetsById.set(natGatewayId, null);
+    return undefined;
+  }
+
+  let gatewaySubnet = state.subnetsById.get(gatewaySubnetId);
+  if (gatewaySubnet === undefined) {
+    try {
+      const response = await client.send(
+        new DescribeSubnetsCommand({ SubnetIds: [gatewaySubnetId] }),
+      );
+      gatewaySubnet = (response.Subnets ?? []).find(
+        (candidate) => candidate.SubnetId === gatewaySubnetId,
+      );
+    } catch {
+      // Treat a gateway-subnet lookup failure the same as a denied
+      // DescribeNatGateways call: unknown effective state is not cut off.
+      gatewaySubnet = undefined;
+    }
+    if (gatewaySubnet !== undefined) {
+      state.subnetsById.set(gatewaySubnetId, gatewaySubnet);
+    }
+  }
+  state.gatewaySubnetsById.set(natGatewayId, gatewaySubnet ?? null);
+  return gatewaySubnet;
+};
+
+const validateNatCutoff = async (
+  client: Ec2ClientLike,
+  route: ClassifiedRoute,
   vpcId: string,
   subnetId: string,
-): void => {
-  if (state.mode === "off") return;
-  const allowed = state.exclusions.some((exclusion) => {
-    if (exclusion.InternetGatewayExclusionMode !== "allow-bidirectional") {
-      return false;
-    }
-    if (
-      exclusion.State !== undefined &&
-      !ACTIVE_EXCLUSION_STATES.has(exclusion.State)
-    ) {
-      return false;
-    }
-    const arn = exclusion.ResourceArn ?? "";
-    return arn.endsWith(`subnet/${subnetId}`) || arn.endsWith(`vpc/${vpcId}`);
-  });
-  if (!allowed) {
-    throw new Error(
-      `VPC Block Public Access blocks subnet "${subnetId}" in VPC "${vpcId}" (mode: ${state.mode}); add an allow-bidirectional exclusion for the subnet or VPC, or disable VPC Block Public Access`,
-    );
-  }
+  state: NatCutoffState,
+): Promise<void> => {
+  if (route.kind !== "nat") return;
+  const gatewaySubnet = await natGatewaySubnet(client, route.target.id, state);
+  if (gatewaySubnet === undefined) return;
+  const mode = gatewaySubnet.BlockPublicAccessStates?.InternetGatewayBlockMode;
+  if (mode !== "block-bidirectional") return;
+  const gatewaySubnetId = gatewaySubnet.SubnetId ?? "unknown";
+  throw new Error(
+    `Subnet "${subnetId}" default route ${DEFAULT_ROUTE_CIDR} targets NAT gateway "${route.target.id}" whose subnet "${gatewaySubnetId}" in VPC "${vpcId}" is blocked by VPC Block Public Access (mode: ${mode}); add an allow-bidirectional exclusion for the NAT gateway subnet or VPC, or disable VPC Block Public Access`,
+  );
 };
 
-const validateInstanceTypeOffering = async (
+const queryInstanceTypeOffering = async (
   client: Ec2ClientLike,
   availabilityZone: string,
   instanceType: string,
-): Promise<void> => {
+): Promise<boolean> => {
   const response = await client.send(
     new DescribeInstanceTypeOfferingsCommand({
       LocationType: "availability-zone",
@@ -252,13 +355,30 @@ const validateInstanceTypeOffering = async (
       ],
     }),
   );
-  const offered = (response.InstanceTypeOfferings ?? []).some(
+  return (response.InstanceTypeOfferings ?? []).some(
     (offering) =>
       (offering.InstanceType === undefined ||
         offering.InstanceType === instanceType) &&
       (offering.Location === undefined ||
         offering.Location === availabilityZone),
   );
+};
+
+const validateInstanceTypeOffering = async (
+  client: Ec2ClientLike,
+  availabilityZone: string,
+  instanceType: string,
+  cache: Map<string, boolean>,
+): Promise<void> => {
+  let offered = cache.get(availabilityZone);
+  if (offered === undefined) {
+    offered = await queryInstanceTypeOffering(
+      client,
+      availabilityZone,
+      instanceType,
+    );
+    cache.set(availabilityZone, offered);
+  }
   if (!offered) {
     throw new Error(
       `Availability Zone "${availabilityZone}" does not offer instance type "${instanceType}"`,
@@ -342,93 +462,139 @@ const resolveVpc = async (
   return onlyVpc;
 };
 
-const validateSubnetBasics = (subnet: Subnet, region: string): void => {
-  if (subnet.SubnetId === undefined || subnet.VpcId === undefined) {
+interface SubnetIdentity {
+  readonly subnet: Subnet;
+  readonly subnetId: string;
+  readonly vpcId: string;
+  readonly availabilityZone: string;
+}
+
+const readSubnetIdentity = (subnet: Subnet, region: string): SubnetIdentity => {
+  const {
+    SubnetId: subnetId,
+    VpcId: vpcId,
+    AvailabilityZone: availabilityZone,
+  } = subnet;
+  if (subnetId === undefined || vpcId === undefined) {
     throw new Error(
       `Subnet in region "${region}" is missing SubnetId or VpcId`,
     );
   }
   if (subnet.State !== undefined && subnet.State !== AWS_AVAILABLE_STATE) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" is not available (state: ${subnet.State})`,
+      `Subnet "${subnetId}" is not available (state: ${subnet.State})`,
     );
   }
-  if (
-    subnet.AvailabilityZone === undefined ||
-    subnet.AvailabilityZone.length === 0
-  ) {
+  if (availabilityZone === undefined || availabilityZone.length === 0) {
     throw new Error(
-      `Subnet "${subnet.SubnetId}" does not report an Availability Zone`,
+      `Subnet "${subnetId}" does not report an Availability Zone`,
     );
   }
+  return { subnet, subnetId, vpcId, availabilityZone };
 };
 
-const validateSubnet = async (
-  client: Ec2ClientLike,
-  subnet: Subnet,
+interface ClassifiedSubnetCandidate extends SubnetIdentity {
+  readonly route: ClassifiedRoute;
+}
+
+const classifySubnetCandidate = (
+  identity: SubnetIdentity,
   routeTables: readonly RouteTable[],
-  blockPublicAccess: BlockPublicAccessState,
-  instanceType: string,
-): Promise<ResolvedNetwork> => {
-  const {
-    SubnetId: subnetId,
-    VpcId: vpcId,
-    AvailabilityZone: availabilityZone,
-  } = subnet;
-  if (
-    subnetId === undefined ||
-    vpcId === undefined ||
-    availabilityZone === undefined
-  ) {
-    throw new Error("Subnet is missing required identifiers after validation");
-  }
-  const routeTable = activeRouteTableFor(routeTables, subnetId, vpcId);
-  validateDefaultRoute(routeTable, subnetId);
-  validateBlockPublicAccess(blockPublicAccess, vpcId, subnetId);
-  await validateInstanceTypeOffering(client, availabilityZone, instanceType);
-  return { vpcId, subnetId, availabilityZone };
+  exposure: ExposureMode,
+): ClassifiedSubnetCandidate => {
+  const routeTable = activeRouteTableFor(
+    routeTables,
+    identity.subnetId,
+    identity.vpcId,
+  );
+  const route = selectDefaultRoute(routeTable, identity.subnetId);
+  validateExposureCompatibility(exposure, identity.subnetId, route);
+  return { ...identity, route };
 };
+
+const egressRank = (kind: EgressKind): number => (kind === "igw" ? 0 : 1);
+
+const compareCandidates = (
+  left: ClassifiedSubnetCandidate,
+  right: ClassifiedSubnetCandidate,
+): number =>
+  egressRank(left.route.kind) - egressRank(right.route.kind) ||
+  left.subnetId.localeCompare(right.subnetId);
+
+const validateCandidate = async (
+  client: Ec2ClientLike,
+  candidate: ClassifiedSubnetCandidate,
+  natState: NatCutoffState,
+  instanceType: string,
+  offeringCache: Map<string, boolean>,
+): Promise<ResolvedNetwork> => {
+  if (candidate.route.kind === "igw") {
+    validateIgwBlockPublicAccess(candidate.subnet, candidate.vpcId);
+  } else {
+    await validateNatCutoff(
+      client,
+      candidate.route,
+      candidate.vpcId,
+      candidate.subnetId,
+      natState,
+    );
+  }
+  await validateInstanceTypeOffering(
+    client,
+    candidate.availabilityZone,
+    instanceType,
+    offeringCache,
+  );
+  return {
+    vpcId: candidate.vpcId,
+    subnetId: candidate.subnetId,
+    availabilityZone: candidate.availabilityZone,
+    egressKind: candidate.route.kind,
+  };
+};
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 /**
- * Resolves an existing public IPv4 subnet in the target region.
+ * Resolves an existing IPv4 subnet in the target region.
  *
  * Selection order: explicit subnetId, then the region's default VPC, then the
  * region's only VPC. Fails clearly for zero or ambiguous VPCs without subnetId.
  * Validates that the subnet exists and is available, has an active IPv4
- * 0.0.0.0/0 route to an internet gateway (NAT-only routes are rejected), its
- * Availability Zone offers instanceType, and VPC Block Public Access does not
- * block public traffic to it. Creates no VPC/subnet/IGW/NAT resources.
+ * 0.0.0.0/0 route to an internet gateway or NAT gateway, its Availability Zone
+ * offers instanceType, and its egress is compatible with the configured
+ * exposure. Effective per-subnet Block Public Access state blocks IGW
+ * candidates only in block-ingress or block-bidirectional mode; NAT candidates
+ * are blocked only when the NAT gateway's subnet is block-bidirectional, and
+ * any failure to resolve the NAT gateway or its subnet's BPA state is treated
+ * as not cut off. Missing state is treated as not blocked. IGW candidates are
+ * preferred over NAT candidates
+ * with subnet ID as the deterministic tie-break. Creates no VPC/subnet/IGW/NAT
+ * resources.
  */
 export const resolveNetwork = async (
   input: ResolveNetworkInput,
-  deps: ResolveNetworkDeps | Ec2ClientLike = {},
+  deps: ResolveNetworkDeps,
 ): Promise<ResolvedNetwork> => {
   const region = normalizeRegion(input.region);
-  const providedClient =
-    input.client ??
-    input.ec2Client ??
-    (isClientLike(deps) ? deps : deps.client);
-  const client = providedClient ?? createDefaultClient(region);
+  const { client } = deps;
 
   if (input.subnetId !== undefined) {
     const subnet = await describeExplicitSubnet(client, region, input.subnetId);
-    validateSubnetBasics(subnet, region);
-    const vpcId = subnet.VpcId;
-    if (vpcId === undefined) {
-      throw new Error(
-        `Subnet "${input.subnetId}" is missing VpcId in region "${region}"`,
-      );
-    }
-    const [routeTables, blockPublicAccess] = await Promise.all([
-      describeRouteTablesForVpc(client, vpcId),
-      describeBlockPublicAccess(client, undefined),
-    ]);
-    return validateSubnet(
-      client,
-      subnet,
+    const identity = readSubnetIdentity(subnet, region);
+    const routeTables = await describeRouteTablesForVpc(client, identity.vpcId);
+    const candidate = classifySubnetCandidate(
+      identity,
       routeTables,
-      blockPublicAccess,
+      input.exposure,
+    );
+    return validateCandidate(
+      client,
+      candidate,
+      createNatCutoffState([subnet]),
       input.instanceType,
+      new Map(),
     );
   }
 
@@ -445,31 +611,44 @@ export const resolveNetwork = async (
       `No subnets found in VPC "${vpcId}" in region "${region}"; specify "subnetId" to select an existing subnet`,
     );
   }
-  const [routeTables, blockPublicAccess] = await Promise.all([
-    describeRouteTablesForVpc(client, vpcId),
-    describeBlockPublicAccess(client, vpc),
-  ]);
+  const routeTables = await describeRouteTablesForVpc(client, vpcId);
   const failures: string[] = [];
   const sortedSubnets = [...subnets].sort((a, b) =>
     (a.SubnetId ?? "").localeCompare(b.SubnetId ?? ""),
   );
+  const candidates: ClassifiedSubnetCandidate[] = [];
   for (const subnet of sortedSubnets) {
     try {
-      validateSubnetBasics(subnet, region);
-      return await validateSubnet(
-        client,
-        subnet,
-        routeTables,
-        blockPublicAccess,
-        input.instanceType,
+      const identity = readSubnetIdentity(subnet, region);
+      candidates.push(
+        classifySubnetCandidate(identity, routeTables, input.exposure),
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(message);
+      failures.push(errorMessage(error));
     }
   }
+  candidates.sort(compareCandidates);
+  const natState = createNatCutoffState(subnets);
+  const offeringCache = new Map<string, boolean>();
+  for (const candidate of candidates) {
+    try {
+      return await validateCandidate(
+        client,
+        candidate,
+        natState,
+        input.instanceType,
+        offeringCache,
+      );
+    } catch (error) {
+      failures.push(errorMessage(error));
+    }
+  }
+  const label =
+    input.exposure === "caddy"
+      ? "No usable internet-gateway subnet found"
+      : "No usable subnet found";
   throw new Error(
-    `No usable public subnet found in VPC "${vpcId}" in region "${region}":\n${failures
+    `${label} in VPC "${vpcId}" in region "${region}":\n${failures
       .map((failure) => `- ${failure}`)
       .join("\n")}`,
   );

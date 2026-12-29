@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
 import { ConnectorConflict } from "@opencode-bazook/client-runtime";
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  alertDialog,
+  alertDialogButton,
+  alertDialogInput,
+  queryAlertDialog,
+} from "../../../test/alert-dialog.ts";
+import { findButtonByText, typeInto } from "../../../test/dom.ts";
+import { act, flush, render } from "../../../test/render.ts";
 import { DeploymentProgressScreen } from "./DeploymentProgressScreen.tsx";
-
-Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
 const mocks = vi.hoisted(() => {
   const snapshot = {
@@ -79,8 +84,6 @@ vi.mock("./hooks/use-delete-deployment.ts", () => ({
   useDeleteDeployment: () => mocks.deleteDeployment,
 }));
 
-const renderedCleanups: Array<() => Promise<void>> = [];
-
 beforeEach(() => {
   mocks.navigate.mockReset();
   mocks.refresh.mockReset();
@@ -88,112 +91,43 @@ beforeEach(() => {
   mocks.deleteDeployment.mockResolvedValue(mocks.snapshot);
 });
 
-afterEach(async () => {
-  while (renderedCleanups.length > 0) {
-    const cleanup = renderedCleanups.pop();
-    await cleanup?.();
-  }
+afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const renderScreen = async () => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(createElement(DeploymentProgressScreen, { id: "dep-1" }));
-  });
-  renderedCleanups.push(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-  });
-  return container;
-};
-
-const buttonByText = (
-  root: ParentNode,
-  label: string,
-  exact = false,
-): HTMLButtonElement => {
-  const button = [...root.querySelectorAll("button")].find((candidate) =>
-    exact
-      ? candidate.textContent.trim() === label
-      : candidate.textContent.includes(label),
-  );
-  if (button === undefined) {
-    throw new Error("Button not found: " + label);
-  }
-  return button;
-};
-
-const dialogInput = (): HTMLInputElement => {
-  const input = document.body.querySelector(
-    '[data-slot="alert-dialog-content"] input',
-  );
-  if (!(input instanceof HTMLInputElement)) {
-    throw new Error("Dialog input not found");
-  }
-  return input;
-};
-
-const typeInto = async (input: HTMLInputElement, value: string) => {
-  const descriptor = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    "value",
-  );
-  // oxlint-disable-next-line typescript/unbound-method
-  const setter = descriptor?.set;
-  if (setter === undefined) {
-    throw new Error("No native input value setter");
-  }
-  await act(async () => {
-    setter.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-};
-
-const flush = async () => {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-};
-
 const openDialogAndConfirm = async (container: HTMLElement) => {
   await act(async () => {
-    buttonByText(container, "Delete deployment").click();
+    findButtonByText(container, "Delete deployment").click();
   });
-  expect(document.body.textContent).toContain("Delete deployment?");
-  expect(document.body.textContent).toContain("CloudFormation stack deletion");
-  expect(document.body.textContent).toContain("backup bucket");
-  expect(document.body.textContent).toContain("backups");
-  expect(document.body.textContent).toContain("EBS snapshots");
-  expect(document.body.textContent).toContain("Secrets parameter");
+  const dialog = alertDialog();
+  expect(dialog.textContent).toContain("Delete deployment?");
+  expect(dialog.textContent).toContain("CloudFormation stack deletion");
+  expect(dialog.textContent).toContain("backup bucket");
+  expect(dialog.textContent).toContain("backups");
+  expect(dialog.textContent).toContain("EBS snapshots");
+  expect(dialog.textContent).toContain("Secrets parameter");
 
-  const confirmButton = buttonByText(document.body, "Delete", true);
+  const confirmButton = alertDialogButton("Delete");
   expect(confirmButton.disabled).toBe(true);
-  await typeInto(dialogInput(), "  confirm  ");
-  expect(buttonByText(document.body, "Delete", true).disabled).toBe(false);
+  await typeInto(alertDialogInput(), "  confirm  ");
+  expect(alertDialogButton("Delete").disabled).toBe(false);
   await act(async () => {
-    buttonByText(document.body, "Delete", true).click();
+    alertDialogButton("Delete").click();
   });
   await flush();
 };
 
 describe("deployment deletion details interactions", () => {
   it("confirms with trimmed lowercase text, deletes, refreshes the list, and navigates to /", async () => {
-    const container = await renderScreen();
-    await openDialogAndConfirm(container);
+    await using screen = await render(
+      createElement(DeploymentProgressScreen, { id: "dep-1" }),
+    );
+    await openDialogAndConfirm(screen.container);
 
     expect(mocks.deleteDeployment).toHaveBeenCalledWith("dep-1");
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).toHaveBeenCalledWith({ to: "/" });
-    expect(
-      document.body.querySelector('[data-slot="alert-dialog-content"]'),
-    ).toBeNull();
+    expect(queryAlertDialog()).toBeNull();
   });
 
   it("keeps the dialog open with an error and does not navigate on failure", async () => {
@@ -204,16 +138,16 @@ describe("deployment deletion details interactions", () => {
         kind: "active_operation",
       }),
     );
-    const container = await renderScreen();
-    await openDialogAndConfirm(container);
+    await using screen = await render(
+      createElement(DeploymentProgressScreen, { id: "dep-1" }),
+    );
+    await openDialogAndConfirm(screen.container);
 
     expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(
-      document.body.querySelector('[data-slot="alert-dialog-content"]'),
-    ).not.toBeNull();
-    expect(document.body.textContent).toContain(
+    expect(queryAlertDialog()).not.toBeNull();
+    expect(alertDialog().textContent).toContain(
       "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
     );
-    expect(dialogInput().value).toBe("  confirm  ");
+    expect(alertDialogInput().value).toBe("  confirm  ");
   });
 });

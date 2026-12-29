@@ -1,22 +1,32 @@
 // @vitest-environment happy-dom
 import { RegistryContext } from "@effect/atom-react";
-import {
-  makeConnectorStorage,
-  type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
 import type {
   DeploymentSnapshot,
   DeploymentSummary,
 } from "@opencode-bazook/contracts";
-import { Redacted } from "effect";
-import { AtomRegistry } from "effect/reactivity";
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createConnectorAtoms } from "#/lib/connector.ts";
+import {
+  alertDialog,
+  alertDialogButton,
+  alertDialogInput,
+  queryAlertDialog,
+} from "../../../test/alert-dialog.ts";
+import {
+  createConnectorTestHarness,
+  jsonResponse,
+  testConnectorToken as token,
+  type ConnectorTestHarness,
+} from "../../../test/connector-harness.ts";
+import { typeInto } from "../../../test/dom.ts";
+import {
+  act,
+  flush,
+  render,
+  waitFor,
+  waitForText,
+} from "../../../test/render.ts";
 import { DeploymentListScreen } from "./DeploymentListScreen.tsx";
-
-Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -26,7 +36,6 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
 }));
 
-const token = "A".repeat(43);
 const pollIntervalMs = 20;
 // Keep the deleting state observable long enough for assertions even when the
 // test runner is under load; each poll is only one pollIntervalMs.
@@ -89,70 +98,7 @@ const withDeletion = (
   deletion,
 });
 
-const jsonResponse = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-const makeFakeStorage = (): ConnectorKeyValueStorage => {
-  const data = new Map<string, string>();
-  return {
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-};
-
-interface RecordedRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly authorization: string | null;
-}
-
-const createHarness = (
-  handler: (request: RecordedRequest) => Response | Promise<Response>,
-) => {
-  const storage = makeFakeStorage();
-  makeConnectorStorage(storage).save({
-    token: Redacted.make(token),
-    port: 48456,
-  });
-  const requests: RecordedRequest[] = [];
-  const fetchImpl: typeof globalThis.fetch = async (input, init) => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    const request: RecordedRequest = {
-      method: init?.method ?? "GET",
-      url,
-      authorization: new Headers(init?.headers).get("authorization"),
-    };
-    requests.push(request);
-    return handler(request);
-  };
-  const atoms = createConnectorAtoms({
-    sessionStorage: storage,
-    fetch: fetchImpl,
-  });
-  const registry = AtomRegistry.make();
-  return { atoms, registry, requests };
-};
-
-const renderedCleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-  while (renderedCleanups.length > 0) {
-    const cleanup = renderedCleanups.pop();
-    await cleanup?.();
-  }
+afterEach(() => {
   mocks.navigate.mockReset();
   vi.restoreAllMocks();
 });
@@ -161,69 +107,18 @@ beforeEach(() => {
   mocks.navigate.mockReset();
 });
 
-const renderScreen = async (
-  harness: ReturnType<typeof createHarness>,
-): Promise<{
-  readonly container: HTMLElement;
-  readonly unmount: () => Promise<void>;
-}> => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      createElement(
-        RegistryContext.Provider,
-        { value: harness.registry },
-        createElement(DeploymentListScreen, {
-          atom: harness.atoms.listDeploymentsAtom,
-          deleteAtom: harness.atoms.deleteDeploymentAtom,
-          pollIntervalMs,
-        }),
-      ),
-    );
-  });
-  let unmounted = false;
-  const unmount = async () => {
-    if (unmounted) return;
-    unmounted = true;
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-  };
-  renderedCleanups.push(unmount);
-  return { container, unmount };
-};
-
-const flush = async () => {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-};
-
-const waitFor = async (
-  predicate: () => boolean,
-  message: string,
-  timeoutMs = 1000,
-): Promise<void> => {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate() && Date.now() < deadline) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-  }
-  if (!predicate()) {
-    throw new Error("Timed out waiting for: " + message);
-  }
-};
-
-const waitForText = (container: ParentNode, text: string) =>
-  waitFor(() => (container.textContent ?? "").includes(text), `text ${text}`);
+const renderScreen = async (harness: ConnectorTestHarness) =>
+  await render(
+    createElement(
+      RegistryContext.Provider,
+      { value: harness.registry },
+      createElement(DeploymentListScreen, {
+        atom: harness.atoms.listDeploymentsAtom,
+        deleteAtom: harness.atoms.deleteDeploymentAtom,
+        pollIntervalMs,
+      }),
+    ),
+  );
 
 const actionButton = (
   container: ParentNode,
@@ -269,55 +164,6 @@ const openDeleteMenu = async (
   return deleteMenuItem();
 };
 
-const dialog = (): HTMLElement | null =>
-  document.body.querySelector('[data-slot="alert-dialog-content"]');
-
-const dialogInput = (): HTMLInputElement => {
-  const input = document.body.querySelector(
-    '[data-slot="alert-dialog-content"] input',
-  );
-  if (!(input instanceof HTMLInputElement)) {
-    throw new Error("Dialog input not found");
-  }
-  return input;
-};
-
-const typeInto = async (input: HTMLInputElement, value: string) => {
-  const descriptor = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    "value",
-  );
-  // oxlint-disable-next-line typescript/unbound-method
-  const setter = descriptor?.set;
-  if (setter === undefined) {
-    throw new Error("No native input value setter");
-  }
-  await act(async () => {
-    setter.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-};
-
-const dialogButton = (label: string): HTMLButtonElement => {
-  const candidates = [...(dialog()?.querySelectorAll("button") ?? [])].filter(
-    (candidate): candidate is HTMLButtonElement =>
-      candidate instanceof HTMLButtonElement,
-  );
-  const match = candidates.find(
-    (candidate) => candidate.textContent.trim() === label,
-  );
-  if (match === undefined) {
-    throw new Error(
-      "Dialog button not found: " +
-        label +
-        " (found " +
-        candidates.map((c) => c.textContent.trim()).join(", ") +
-        ")",
-    );
-  }
-  return match;
-};
-
 const openDeleteDialog = async (
   container: ParentNode,
   deploymentId: string,
@@ -326,21 +172,25 @@ const openDeleteDialog = async (
   await act(async () => {
     item.click();
   });
-  await waitFor(() => dialog() !== null, "delete confirmation dialog");
+  await waitFor(
+    () => queryAlertDialog() !== null,
+    "delete confirmation dialog",
+  );
 };
 
 const confirmDelete = async (container: ParentNode, deploymentId: string) => {
   await openDeleteDialog(container, deploymentId);
-  expect(dialog()?.textContent).toContain("Delete deployment?");
-  expect(dialog()?.textContent).toContain("backup bucket");
-  expect(dialog()?.textContent).toContain("EBS snapshots");
-  expect(dialog()?.textContent).toContain("Secrets parameter");
-  const deleteButton = dialogButton("Delete");
+  const dialog = alertDialog();
+  expect(dialog.textContent).toContain("Delete deployment?");
+  expect(dialog.textContent).toContain("backup bucket");
+  expect(dialog.textContent).toContain("EBS snapshots");
+  expect(dialog.textContent).toContain("Secrets parameter");
+  const deleteButton = alertDialogButton("Delete");
   expect(deleteButton.disabled).toBe(true);
-  await typeInto(dialogInput(), "confirm");
-  expect(dialogButton("Delete").disabled).toBe(false);
+  await typeInto(alertDialogInput(), "confirm");
+  expect(alertDialogButton("Delete").disabled).toBe(false);
   await act(async () => {
-    dialogButton("Delete").click();
+    alertDialogButton("Delete").click();
   });
   await flush();
 };
@@ -379,11 +229,12 @@ describe("deployment list deletion interactions", () => {
         },
       },
     );
-    const harness = createHarness(() =>
+    const harness = createConnectorTestHarness(() =>
       jsonResponse([running, deletable, deleting, failedDeletion]),
     );
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, deletable.id);
 
       const runningItem = await openDeleteMenu(container, running.id);
@@ -419,7 +270,7 @@ describe("deployment list deletion interactions", () => {
       "2026-05-01T00:00:00.000Z",
     );
     let deletes = 0;
-    const harness = createHarness((request) => {
+    const harness = createConnectorTestHarness((request) => {
       if (request.method === "DELETE") {
         deletes += 1;
         return jsonResponse(snapshot(target), 202);
@@ -427,27 +278,34 @@ describe("deployment list deletion interactions", () => {
       return jsonResponse([target]);
     });
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, target.id);
 
       await openDeleteDialog(container, target.id);
-      await typeInto(dialogInput(), "wrong");
-      expect(dialogButton("Delete").disabled).toBe(true);
+      await typeInto(alertDialogInput(), "wrong");
+      expect(alertDialogButton("Delete").disabled).toBe(true);
       await act(async () => {
-        dialogButton("Cancel").click();
+        alertDialogButton("Cancel").click();
       });
-      await waitFor(() => dialog() === null, "dialog closed by cancel");
+      await waitFor(
+        () => queryAlertDialog() === null,
+        "dialog closed by cancel",
+      );
       expect(deletes).toBe(0);
 
       await openDeleteDialog(container, target.id);
-      await typeInto(dialogInput(), "confirm");
-      expect(dialogButton("Delete").disabled).toBe(false);
+      await typeInto(alertDialogInput(), "confirm");
+      expect(alertDialogButton("Delete").disabled).toBe(false);
       await act(async () => {
-        dialogInput().dispatchEvent(
+        alertDialogInput().dispatchEvent(
           new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
         );
       });
-      await waitFor(() => dialog() === null, "dialog closed by Escape");
+      await waitFor(
+        () => queryAlertDialog() === null,
+        "dialog closed by Escape",
+      );
       expect(deletes).toBe(0);
       await unmount();
     } finally {
@@ -472,7 +330,7 @@ describe("deployment list deletion interactions", () => {
     let rows: DeploymentSummary[] = [target, other];
     let deleteStarted = false;
     let pollsAfterDelete = 0;
-    const harness = createHarness((request) => {
+    const harness = createConnectorTestHarness((request) => {
       if (request.method === "DELETE") {
         deleteStarted = true;
         rows = [deletingTarget, other];
@@ -487,7 +345,8 @@ describe("deployment list deletion interactions", () => {
       return jsonResponse(rows);
     });
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, target.id);
 
       await confirmDelete(container, target.id);
@@ -526,7 +385,7 @@ describe("deployment list deletion interactions", () => {
         "deleted row removal",
       );
       expect(container.textContent).toContain(other.id);
-      expect(dialog()).toBeNull();
+      expect(queryAlertDialog()).toBeNull();
       const requestsAfterRemoval = harness.requests.length;
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, pollIntervalMs * 3));
@@ -562,7 +421,7 @@ describe("deployment list deletion interactions", () => {
     let rows: DeploymentSummary[] = [target];
     let deletionCount = 0;
     let pollsSinceDelete = 0;
-    const harness = createHarness((request) => {
+    const harness = createConnectorTestHarness((request) => {
       if (request.method === "DELETE") {
         deletionCount += 1;
         pollsSinceDelete = 0;
@@ -586,7 +445,8 @@ describe("deployment list deletion interactions", () => {
       return jsonResponse(rows);
     });
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, target.id);
       await confirmDelete(container, target.id);
 
@@ -605,10 +465,10 @@ describe("deployment list deletion interactions", () => {
       await act(async () => {
         retryItem.click();
       });
-      await waitFor(() => dialog() !== null, "retry dialog");
-      await typeInto(dialogInput(), "confirm");
+      await waitFor(() => queryAlertDialog() !== null, "retry dialog");
+      await typeInto(alertDialogInput(), "confirm");
       await act(async () => {
-        dialogButton("Delete").click();
+        alertDialogButton("Delete").click();
       });
       await waitFor(
         () =>
@@ -632,7 +492,7 @@ describe("deployment list deletion interactions", () => {
       "99999999-9999-9999-9999-999999999999",
       "2026-09-01T00:00:00.000Z",
     );
-    const harness = createHarness((request) => {
+    const harness = createConnectorTestHarness((request) => {
       if (request.method === "DELETE") {
         return jsonResponse(
           {
@@ -647,7 +507,8 @@ describe("deployment list deletion interactions", () => {
       return jsonResponse([target]);
     });
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, target.id);
       await confirmDelete(container, target.id);
 
@@ -655,9 +516,9 @@ describe("deployment list deletion interactions", () => {
         document.body,
         "Another deployment or deletion is active. Wait for it to finish, then retry deletion.",
       );
-      expect(dialog()).not.toBeNull();
+      expect(queryAlertDialog()).not.toBeNull();
       expect(container.textContent).toContain(target.id);
-      expect(dialogInput().value).toBe("confirm");
+      expect(alertDialogInput().value).toBe("confirm");
       await unmount();
     } finally {
       harness.registry.dispose();
@@ -669,7 +530,7 @@ describe("deployment list deletion interactions", () => {
       "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
       "2026-11-01T00:00:00.000Z",
     );
-    const harness = createHarness((request) => {
+    const harness = createConnectorTestHarness((request) => {
       if (request.method === "DELETE") {
         return jsonResponse(
           {
@@ -683,14 +544,15 @@ describe("deployment list deletion interactions", () => {
       return jsonResponse([target]);
     });
     try {
-      const { container, unmount } = await renderScreen(harness);
+      await using screen = await renderScreen(harness);
+      const { container, unmount } = screen;
       await waitForText(container, target.id);
       await confirmDelete(container, target.id);
 
       await waitForText(document.body, "Deletion is already in progress.");
-      expect(dialog()).not.toBeNull();
+      expect(queryAlertDialog()).not.toBeNull();
       expect(container.textContent).toContain(target.id);
-      expect(dialogInput().value).toBe("confirm");
+      expect(alertDialogInput().value).toBe("confirm");
       expect(document.body.textContent).not.toContain(
         "Connector reported a conflict",
       );
@@ -712,9 +574,11 @@ describe("deployment list deletion interactions", () => {
         },
       },
     );
-    const harness = createHarness(() => jsonResponse([deletingTarget]));
+    const harness = createConnectorTestHarness(() =>
+      jsonResponse([deletingTarget]),
+    );
     try {
-      const first = await renderScreen(harness);
+      await using first = await renderScreen(harness);
       await waitForText(first.container, "Deleting");
       const requestsBeforeUnmount = harness.requests.length;
       await first.unmount();
@@ -723,7 +587,7 @@ describe("deployment list deletion interactions", () => {
       });
       expect(harness.requests.length).toBe(requestsBeforeUnmount);
 
-      const second = await renderScreen(harness);
+      await using second = await renderScreen(harness);
       await waitForText(second.container, "Deleting");
       const requestsOnRemount = harness.requests.length;
       await waitFor(

@@ -2,8 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import {
   BaseCredentials,
+  BootstrapEnvironments,
   StackSelectionStrategy,
   type AssemblyBuilderProps,
+  type BootstrapOptions,
   type DeployOptions,
   type FromAssemblyBuilderOptions,
   type ICloudAssemblySource,
@@ -103,6 +105,11 @@ const trackedInput = (overrides: Partial<CdkToolkitDeploymentInput> = {}) => {
 interface FakeToolkitState {
   deployed: number;
   disposed: number;
+  bootstrapCalls: Array<{
+    readonly environments: BootstrapEnvironments;
+    readonly options: BootstrapOptions | undefined;
+  }>;
+  callOrder: string[];
   builderProps: FromAssemblyBuilderOptions | undefined;
   synthOptions: SynthOptions | undefined;
   deployOptions: DeployOptions | undefined;
@@ -112,6 +119,7 @@ interface FakeToolkitState {
 
 const makeFakeToolkit = (
   options: {
+    readonly onBootstrap?: () => Promise<void>;
     readonly onSynth?: (
       toolkitOptions: ToolkitOptions | undefined,
     ) => Promise<void>;
@@ -121,6 +129,8 @@ const makeFakeToolkit = (
   const state: FakeToolkitState = {
     deployed: 0,
     disposed: 0,
+    bootstrapCalls: [],
+    callOrder: [],
     builderProps: undefined,
     synthOptions: undefined,
     deployOptions: undefined,
@@ -131,7 +141,19 @@ const makeFakeToolkit = (
     produce: () => Promise.reject(new Error("not used")),
   };
   const toolkit: ToolkitClient = {
+    bootstrap: async (environments, bootstrapOptions) => {
+      state.callOrder.push("bootstrap");
+      state.bootstrapCalls.push({
+        environments,
+        options: bootstrapOptions,
+      });
+      if (options.onBootstrap !== undefined) {
+        await options.onBootstrap();
+      }
+      return { environments: [], duration: 0 };
+    },
     fromAssemblyBuilder: async (builder, props) => {
+      state.callOrder.push("fromAssemblyBuilder");
       state.builderProps = props;
       const builderProps: AssemblyBuilderProps = {
         outdir: "/fake/outdir",
@@ -142,6 +164,7 @@ const makeFakeToolkit = (
       return source;
     },
     synth: async (_cx, synthOptions) => {
+      state.callOrder.push("synth");
       state.synthOptions = synthOptions;
       if (options.onSynth !== undefined) {
         await options.onSynth(state.toolkitOptions);
@@ -154,6 +177,7 @@ const makeFakeToolkit = (
       };
     },
     deploy: async (_cx, deployOptions) => {
+      state.callOrder.push("deploy");
       state.deployed += 1;
       state.deployOptions = deployOptions;
       if (options.onDeploy !== undefined) {
@@ -325,6 +349,12 @@ describe("CDK toolkit adapter", () => {
         });
         assert.strictEqual(state.deployed, 1);
         assert.strictEqual(state.disposed, 1);
+        assert.strictEqual(state.bootstrapCalls.length, 0);
+        assert.deepStrictEqual(state.callOrder, [
+          "fromAssemblyBuilder",
+          "synth",
+          "deploy",
+        ]);
         const build = required(capturedBuild, "build input");
         assert.deepStrictEqual(build.environment, {
           account: "123456789012",
@@ -337,11 +367,161 @@ describe("CDK toolkit adapter", () => {
         assert.strictEqual(build.assetsDir, "/packaged/infra/assets");
         assert.strictEqual(build.stackId, "OpenCodeBazook");
         assert.strictEqual(build.outdir, "/fake/outdir");
-        const cfnCommand = required(
-          cloudFormationCommands[0],
-          "cloudformation command",
+        assert.deepStrictEqual(
+          cloudFormationCommands.map((command) => command.input.StackName),
+          ["CDKToolkit", "OpenCodeBazook"],
         );
-        assert.strictEqual(cfnCommand.input.StackName, "OpenCodeBazook");
+      }),
+  );
+
+  it.effect(
+    "auto-bootstraps a missing CDKToolkit stack then synthesizes and deploys",
+    () =>
+      Effect.gen(function* () {
+        const bootstrapEnvCalls: Array<{
+          readonly account: string;
+          readonly region: string;
+        }> = [];
+        const { toolkit, state } = makeFakeToolkit();
+        let built = 0;
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(() => {
+            built += 1;
+          }),
+          createEc2Client: () => fakeEc2Client(),
+          createBootstrapEnvironments: (account, region) => {
+            bootstrapEnvCalls.push({ account, region });
+            return BootstrapEnvironments.fromList([
+              "aws://" + account + "/" + region,
+            ]);
+          },
+          createCloudFormationClient: () => ({
+            send: async (command) => {
+              if (command.input.StackName === "CDKToolkit") {
+                const missing = new Error(
+                  "Stack with id CDKToolkit does not exist",
+                );
+                missing.name = "ValidationError";
+                throw missing;
+              }
+              return { Stacks: [{ Outputs: outputList }] };
+            },
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const result = yield* adapter.deploy(input);
+        assert.deepStrictEqual(result, outputs);
+        assert.deepStrictEqual(phases, [
+          "bootstrapping",
+          "synthesizing",
+          "deploying",
+          "finalizing",
+        ]);
+        assert.deepStrictEqual(bootstrapEnvCalls, [
+          { account: "123456789012", region: "us-east-1" },
+        ]);
+        assert.strictEqual(state.bootstrapCalls.length, 1);
+        const bootstrapCall = required(
+          state.bootstrapCalls[0],
+          "bootstrap call",
+        );
+        assert.isDefined(bootstrapCall.environments);
+        assert.isUndefined(bootstrapCall.options);
+        assert.deepStrictEqual(state.callOrder, [
+          "bootstrap",
+          "fromAssemblyBuilder",
+          "synth",
+          "deploy",
+        ]);
+        assert.strictEqual(built, 1);
+      }),
+  );
+
+  it.effect(
+    "fails in the bootstrapping phase when checking CDKToolkit is denied",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit();
+        let built = 0;
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(() => {
+            built += 1;
+          }),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => ({
+            send: async () => {
+              const denied = new Error(
+                "User is not authorized to perform: cloudformation:DescribeStacks",
+              );
+              denied.name = "AccessDeniedException";
+              throw denied;
+            },
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const error = yield* adapter.deploy(input).pipe(Effect.flip);
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "bootstrap");
+        assert.include(error.message, "Unable to check CDK bootstrap stack");
+        assert.include(error.message, "cloudformation:DescribeStacks");
+        assert.deepStrictEqual(phases, ["bootstrapping"]);
+        assert.strictEqual(state.bootstrapCalls.length, 0);
+        assert.strictEqual(state.deployed, 0);
+        assert.strictEqual(state.disposed, 0);
+        assert.deepStrictEqual(state.callOrder, []);
+        assert.strictEqual(built, 0);
+      }),
+  );
+
+  it.effect(
+    "fails in the bootstrapping phase when Toolkit bootstrap fails",
+    () =>
+      Effect.gen(function* () {
+        const { toolkit, state } = makeFakeToolkit({
+          onBootstrap: async () => {
+            throw new Error("bootstrap denied");
+          },
+        });
+        let built = 0;
+        const adapter = createCdkToolkitAdapter({
+          baseCredentials: createFakeBaseCredentials([]),
+          createToolkit: () => toolkit,
+          buildApp: fakeBuildApp(() => {
+            built += 1;
+          }),
+          createEc2Client: () => fakeEc2Client(),
+          createCloudFormationClient: () => ({
+            send: async (command) => {
+              if (command.input.StackName === "CDKToolkit") {
+                const missing = new Error(
+                  "Stack with id CDKToolkit does not exist",
+                );
+                missing.name = "ValidationError";
+                throw missing;
+              }
+              return { Stacks: [{ Outputs: outputList }] };
+            },
+          }),
+          resolveAssetsDir: () => "/assets",
+        });
+        const { input, phases } = trackedInput();
+        const error = yield* adapter.deploy(input).pipe(Effect.flip);
+        assert.instanceOf(error, CdkToolkitError);
+        assert.strictEqual(error.kind, "bootstrap");
+        assert.include(error.message, "CDK bootstrap failed");
+        assert.include(error.message, "bootstrap denied");
+        assert.deepStrictEqual(phases, ["bootstrapping"]);
+        assert.strictEqual(state.bootstrapCalls.length, 1);
+        assert.strictEqual(state.deployed, 0);
+        assert.strictEqual(state.disposed, 0);
+        assert.deepStrictEqual(state.callOrder, ["bootstrap"]);
+        assert.strictEqual(built, 0);
       }),
   );
 
@@ -402,15 +582,15 @@ describe("CDK toolkit adapter", () => {
             throw new Error("rollback trigger");
           },
         });
-        let cfnCalls = 0;
+        const cfnStacks: Array<string | undefined> = [];
         const adapter = createCdkToolkitAdapter({
           baseCredentials: createFakeBaseCredentials([]),
           createToolkit: () => toolkit,
           buildApp: fakeBuildApp(),
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
-            send: async () => {
-              cfnCalls += 1;
+            send: async (command) => {
+              cfnStacks.push(command.input.StackName);
               return { Stacks: [{ Outputs: outputList }] };
             },
           }),
@@ -423,7 +603,7 @@ describe("CDK toolkit adapter", () => {
         assert.include(error.message, "Deployment failed: rollback trigger");
         assert.deepStrictEqual(phases, ["synthesizing", "deploying"]);
         assert.strictEqual(state.disposed, 1);
-        assert.strictEqual(cfnCalls, 0);
+        assert.deepStrictEqual(cfnStacks, ["CDKToolkit"]);
       }),
   );
 

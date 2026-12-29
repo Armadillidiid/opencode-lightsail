@@ -97,18 +97,49 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     return yield* http.describe();
   });
 
+  let latestOperation = 0;
+  let activeExplicitOperation: number | undefined;
+  const beginExplicitOperation = () => {
+    const operation = ++latestOperation;
+    activeExplicitOperation = operation;
+    return operation;
+  };
+  const beginRevalidateOperation = (): number | undefined => {
+    // Background retries (the auto-retry timer and Retry now/Check actions
+    // share this path) must not supersede an in-flight explicit initialize,
+    // manual authentication, or disconnect.
+    if (activeExplicitOperation !== undefined) {
+      return undefined;
+    }
+    return ++latestOperation;
+  };
+  const finishExplicitOperation = (operation: number) => {
+    if (activeExplicitOperation === operation) {
+      activeExplicitOperation = undefined;
+    }
+  };
+  const isCurrentOperation = (operation: number) =>
+    operation === latestOperation;
+
   const validateCredentials = Effect.fn("validateCredentials")(function* (
+    operation: number,
     credentials: ConnectorCredentials,
     origin: CredentialOrigin,
     previous?: ConnectorConnectedSnapshot,
   ): Effect.fn.Return<
-    ConnectorState,
+    ConnectorState | undefined,
     never,
     ConnectorConnection | ConnectorHttpCache
   > {
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
     const result = yield* Effect.result(requestDescriptor(credentials));
+    // A newer initialize, authenticate, revalidate, or disconnect supersedes
+    // this operation. Stale completions must not publish state, save
+    // credentials, clear a newer session, or invalidate its cache.
+    if (!isCurrentOperation(operation)) {
+      return undefined;
+    }
     if (Result.isSuccess(result)) {
       if (origin === "fragment" || origin === "manual") {
         // Candidate credentials stay in memory until the connector confirms
@@ -155,21 +186,26 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   let pendingCandidate: ConnectorCandidate | undefined;
 
   const attemptCandidate = Effect.fn("attemptCandidate")(function* (
+    operation: number,
     candidate: ConnectorCandidate,
     previous?: ConnectorConnectedSnapshot,
   ): Effect.fn.Return<
-    ConnectorState,
+    ConnectorState | undefined,
     never,
     ConnectorConnection | ConnectorHttpCache
   > {
-    if (candidate.origin !== "stored") {
+    if (candidate.origin !== "stored" && isCurrentOperation(operation)) {
       pendingCandidate = candidate;
     }
     const next = yield* validateCredentials(
+      operation,
       candidate.credentials,
       candidate.origin,
       previous,
     );
+    if (next === undefined) {
+      return undefined;
+    }
     if (!isConnectorRetryable(next)) {
       pendingCandidate = undefined;
     }
@@ -179,14 +215,20 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
   const initializeConnector = Effect.fn("initializeConnector")(function* (
     get: Atom.AtomContext,
   ): Effect.fn.Return<
-    ConnectorState,
+    ConnectorState | undefined,
     never,
     ConnectorConnection | ConnectorHttpCache
   > {
+    const operation = beginExplicitOperation();
+    pendingCandidate = undefined;
     get.set(stateAtom, { status: "initializing" });
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
     const fragment = yield* Effect.result(connection.takeFragment());
+    if (!isCurrentOperation(operation)) {
+      finishExplicitOperation(operation);
+      return undefined;
+    }
 
     let candidate: ConnectorCandidate | undefined;
     let notice: DisconnectedNotice | undefined;
@@ -194,6 +236,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       candidate = { origin: "fragment", credentials: fragment.success };
     } else if (fragment.failure.reason === "missing-fragment") {
       const stored = yield* connection.load();
+      if (!isCurrentOperation(operation)) {
+        finishExplicitOperation(operation);
+        return undefined;
+      }
       if (Option.isSome(stored)) {
         candidate = { origin: "stored", credentials: stored.value };
       }
@@ -212,6 +258,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
           ? { status: "disconnected" }
           : { status: "disconnected", notice };
       get.set(stateAtom, next);
+      finishExplicitOperation(operation);
       return next;
     }
 
@@ -219,8 +266,13 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       status: "connecting",
       port: candidate.credentials.port,
     });
-    const next = yield* attemptCandidate(candidate);
+    const next = yield* attemptCandidate(operation, candidate);
+    if (next === undefined) {
+      finishExplicitOperation(operation);
+      return undefined;
+    }
     get.set(stateAtom, next);
+    finishExplicitOperation(operation);
     return next;
   });
 
@@ -256,6 +308,7 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       });
       return;
     }
+    const operation = beginExplicitOperation();
     get.set(authErrorAtom, undefined);
     const previous = connectorConnectedSnapshot(get(stateAtom));
     const credentials: ConnectorCredentials = {
@@ -268,10 +321,14 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       ...(previous === undefined ? {} : { previous }),
     });
     const next = yield* attemptCandidate(
+      operation,
       { origin: "manual", credentials },
       previous,
     );
-    get.set(stateAtom, next);
+    if (next !== undefined) {
+      get.set(stateAtom, next);
+    }
+    finishExplicitOperation(operation);
   });
 
   const authenticateAtom = runtime.fn<AuthenticateConnectorArg>()(
@@ -325,6 +382,10 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     previous: RevalidateConnectorArg,
     get: Atom.FnContext,
   ) {
+    const operation = beginRevalidateOperation();
+    if (operation === undefined) {
+      return;
+    }
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
     let candidate: ConnectorCandidate;
@@ -332,6 +393,9 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       candidate = pendingCandidate;
     } else {
       const stored = yield* connection.load();
+      if (!isCurrentOperation(operation)) {
+        return;
+      }
       if (Option.isNone(stored)) {
         yield* httpCache.invalidate();
         get.set(stateAtom, { status: "disconnected" });
@@ -339,14 +403,19 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
       }
       candidate = { origin: "stored", credentials: stored.value };
     }
+    if (!isCurrentOperation(operation)) {
+      return;
+    }
     const snapshot = previous ?? connectorConnectedSnapshot(get(stateAtom));
     get.set(stateAtom, {
       status: "connecting",
       port: candidate.credentials.port,
       ...(snapshot === undefined ? {} : { previous: snapshot }),
     });
-    const next = yield* attemptCandidate(candidate, snapshot);
-    get.set(stateAtom, next);
+    const next = yield* attemptCandidate(operation, candidate, snapshot);
+    if (next !== undefined) {
+      get.set(stateAtom, next);
+    }
   });
 
   const revalidateAtom =
@@ -356,12 +425,22 @@ export const createConnectorAtoms = (options: ConnectorAtomsOptions = {}) => {
     _arg: void,
     get: Atom.FnContext,
   ) {
+    const operation = beginExplicitOperation();
     const connection = yield* ConnectorConnection;
     const httpCache = yield* ConnectorHttpCache;
+    if (!isCurrentOperation(operation)) {
+      finishExplicitOperation(operation);
+      return;
+    }
     pendingCandidate = undefined;
     yield* connection.clear();
     yield* httpCache.invalidate();
+    if (!isCurrentOperation(operation)) {
+      finishExplicitOperation(operation);
+      return;
+    }
     get.set(stateAtom, { status: "disconnected" });
+    finishExplicitOperation(operation);
   });
 
   const disconnectAtom = runtime.fn<void>()(disconnectConnector);

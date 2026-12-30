@@ -31,7 +31,7 @@ describe("deployment presentation", () => {
     ] as const;
 
     for (const [status, phase, label, variant] of cases) {
-      expect(deploymentProgressPresentation(status, phase)).toEqual({
+      expect(deploymentProgressPresentation({ status, phase })).toEqual({
         label,
         variant,
       });

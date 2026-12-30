@@ -129,10 +129,10 @@ export function DeploymentListView({
           {deployments.map((deployment) => {
             const deletable = canDeleteDeploymentSummary(deployment);
             const deletion = deployment.deletion;
-            const progress = deploymentProgressPresentation(
-              deployment.status,
-              deployment.phase,
-            );
+            const progress = deploymentProgressPresentation({
+              status: deployment.status,
+              phase: deployment.phase,
+            });
             return (
               <li key={deployment.id}>
                 <div className="rounded-xl bg-card p-4 text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring/50">

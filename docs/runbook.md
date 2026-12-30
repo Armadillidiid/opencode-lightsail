@@ -49,7 +49,7 @@ Browser navigation requests with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Site:
 
 ### Deployment list, details, and deletion
 
-After connecting, `/` is the Deployment list: recent Deployments newest first with status, phase, stack and Deployment ids, creation time, and deletion state. `New deployment` opens the form at `/new`; selecting a row opens details at `/deployments/$id`, which shows live phase and events, outputs or failure, one-time password reveal state, and deletion state, with Back to list and New deployment actions.
+After connecting, `/` is the Deployment list: recent Deployments newest first with a user-facing progress label derived from `status` and `phase`, stack and Deployment ids, creation time, and deletion state. Raw `status` and `phase` remain Connector API fields; the primary UI does not show raw phase names. `New deployment` opens the form at `/new`; selecting a row opens details at `/deployments/$id`, which shows the same derived progress label, live events, outputs or failure with friendly failure context, one-time password reveal state, and deletion state, with Back to list and New deployment actions.
 
 The list row menu and details page expose Delete only for a terminal Deployment (`succeeded` or `failed`) whose deletion state is `none` or `failed`. Both require typing `confirm` in a confirmation dialog and warn that retained resources remain: the backup bucket and its backups, EBS snapshots, and the Secrets parameter. Starting deletion from details refreshes the list and returns to `/`; a direct or reloaded details page while deletion runs keeps polling and shows deletion state, timestamps, and any failure.
 

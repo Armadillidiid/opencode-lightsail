@@ -1,96 +1,43 @@
-// @vitest-environment happy-dom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  alertDialogButton,
+  alertDialogInput,
+} from "../../test/alert-dialog.ts";
+import { typeInto } from "../../test/dom.ts";
+import { act, flush, render } from "../../test/render.ts";
 import {
   TypedConfirmDialog,
   isConfirmPhraseValid,
 } from "./typed-confirm-dialog.tsx";
 
-Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-
-const renderedCleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-  while (renderedCleanups.length > 0) {
-    const cleanup = renderedCleanups.pop();
-    await cleanup?.();
-  }
+afterEach(() => {
   vi.restoreAllMocks();
 });
 
 const renderDialog = async (
   props: Partial<Parameters<typeof TypedConfirmDialog>[0]> = {},
 ) => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
   const onOpenChange = vi.fn();
   const onConfirm = vi.fn(async () => {});
-  await act(async () => {
-    root.render(
-      createElement(TypedConfirmDialog, {
-        open: true,
-        onOpenChange,
-        title: "Delete resource?",
-        description: "This cannot be undone.",
-        warning: createElement("p", null, "Retained resources remain."),
-        onConfirm,
-        ...props,
-      }),
-    );
-  });
-  renderedCleanups.push(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-  });
-  return { onOpenChange, onConfirm };
-};
-
-const dialogButton = (label: string): HTMLButtonElement => {
-  const button = [...document.body.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent.trim() === label,
+  const screen = await render(
+    createElement(TypedConfirmDialog, {
+      open: true,
+      onOpenChange,
+      title: "Delete resource?",
+      description: "This cannot be undone.",
+      warning: createElement("p", null, "Retained resources remain."),
+      onConfirm,
+      ...props,
+    }),
   );
-  if (button === undefined) {
-    throw new Error("Dialog button not found: " + label);
-  }
-  return button;
-};
-
-const dialogInput = (): HTMLInputElement => {
-  const input = document.body.querySelector(
-    '[data-slot="alert-dialog-content"] input',
-  );
-  if (!(input instanceof HTMLInputElement)) {
-    throw new Error("Dialog input not found");
-  }
-  return input;
-};
-
-const typeInto = async (input: HTMLInputElement, value: string) => {
-  const descriptor = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    "value",
-  );
-  // oxlint-disable-next-line typescript/unbound-method
-  const setter = descriptor?.set;
-  if (setter === undefined) {
-    throw new Error("No native input value setter");
-  }
-  await act(async () => {
-    setter.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-};
-
-const flush = async () => {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+  return {
+    onOpenChange,
+    onConfirm,
+    async [Symbol.asyncDispose]() {
+      await screen.unmount();
+    },
+  };
 };
 
 describe("TypedConfirmDialog", () => {
@@ -103,22 +50,22 @@ describe("TypedConfirmDialog", () => {
   });
 
   it("keeps Delete disabled until the exact trimmed phrase is typed", async () => {
-    const { onConfirm, onOpenChange } = await renderDialog();
-    const button = dialogButton("Delete");
+    await using dialog = await renderDialog();
+    const button = alertDialogButton("Delete");
     expect(button.disabled).toBe(true);
 
-    await typeInto(dialogInput(), "Confirm");
-    expect(dialogButton("Delete").disabled).toBe(true);
+    await typeInto(alertDialogInput(), "Confirm");
+    expect(alertDialogButton("Delete").disabled).toBe(true);
 
-    await typeInto(dialogInput(), "  confirm  ");
-    expect(dialogButton("Delete").disabled).toBe(false);
+    await typeInto(alertDialogInput(), "  confirm  ");
+    expect(alertDialogButton("Delete").disabled).toBe(false);
 
     await act(async () => {
-      dialogButton("Delete").click();
+      alertDialogButton("Delete").click();
     });
     await flush();
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(dialog.onConfirm).toHaveBeenCalledTimes(1);
+    expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("keeps the dialog open with an error after failure and allows retry", async () => {
@@ -129,25 +76,25 @@ describe("TypedConfirmDialog", () => {
         throw new Error("Could not delete the stack.");
       }
     });
-    const { onOpenChange } = await renderDialog({ onConfirm });
+    await using dialog = await renderDialog({ onConfirm });
 
-    await typeInto(dialogInput(), "confirm");
+    await typeInto(alertDialogInput(), "confirm");
     await act(async () => {
-      dialogButton("Delete").click();
+      alertDialogButton("Delete").click();
     });
     await flush();
     expect(document.body.textContent).toContain("Could not delete the stack.");
     expect(document.body.textContent).toContain("Type confirm to confirm");
-    expect(dialogInput().value).toBe("confirm");
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(dialogButton("Delete").disabled).toBe(false);
+    expect(alertDialogInput().value).toBe("confirm");
+    expect(dialog.onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(alertDialogButton("Delete").disabled).toBe(false);
 
     await act(async () => {
-      dialogButton("Delete").click();
+      alertDialogButton("Delete").click();
     });
     await flush();
     expect(onConfirm).toHaveBeenCalledTimes(2);
     await flush();
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
   });
 });

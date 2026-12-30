@@ -6,7 +6,7 @@ import {
   ShieldAlert,
   Terminal,
 } from "lucide-react";
-import { ConnectorOrigin } from "@opencode-bazook/client-runtime";
+import { ConnectorOrigin } from "@opencode-bazook/client-runtime/connector/credentials";
 import {
   Card,
   CardContent,

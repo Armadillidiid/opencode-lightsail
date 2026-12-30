@@ -1,7 +1,6 @@
 import {
-  ConnectorCredentialsSchema,
+  ConnectorCredentials,
   InvalidConnectorCredentials,
-  type ConnectorCredentials,
 } from "@opencode-bazook/contracts";
 import { Context, Layer, Option, Result, Redacted, Schema } from "effect";
 import { readGlobal } from "./browser.ts";
@@ -54,9 +53,7 @@ export const browserSessionStorage = ():
   return isKeyValueStorage(storage) ? storage : undefined;
 };
 
-const StoredConnectionJsonSchema = Schema.fromJsonString(
-  ConnectorCredentialsSchema,
-);
+const StoredConnectionJsonSchema = Schema.fromJsonString(ConnectorCredentials);
 
 const decodeStoredConnection = (
   raw: string,
@@ -108,7 +105,7 @@ export const makeConnectorStorage = (
       return memory;
     },
     save: (credentials) => {
-      const decoded = Schema.decodeUnknownResult(ConnectorCredentialsSchema)({
+      const decoded = Schema.decodeUnknownResult(ConnectorCredentials)({
         token: Redacted.value(credentials.token),
         port: credentials.port,
       });

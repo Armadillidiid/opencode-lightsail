@@ -1,4 +1,5 @@
 import { Schema, SchemaGetter } from "effect";
+import { HttpApiSchema } from "effect/http-api";
 
 const HostnamePattern =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -16,15 +17,15 @@ const TailscaleAuthKeyParameterNamePattern =
 export const RegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 
 /** Shared deployment field schemas reused by the web form and API contract. */
-export const HostnameSchema = Schema.String.check(
+export const DeploymentHostname = Schema.String.check(
   Schema.isPattern(HostnamePattern),
-);
-export const HostedZoneIdSchema = Schema.String.check(
+).annotate({ identifier: "Connector.DeploymentHostname" });
+export const DeploymentHostedZoneId = Schema.String.check(
   Schema.isPattern(HostedZoneIdPattern),
-);
-export const RegionSchema = Schema.String.check(
+).annotate({ identifier: "Connector.DeploymentHostedZoneId" });
+export const DeploymentRegion = Schema.String.check(
   Schema.isPattern(RegionPattern),
-);
+).annotate({ identifier: "Connector.DeploymentRegion" });
 
 const DigitStringPattern = /^[0-9]+$/;
 
@@ -58,7 +59,7 @@ const TailscaleHttpsPortSchema = Schema.Union([
 );
 
 export const DeploymentRequest = Schema.Struct({
-  hostname: Schema.optional(HostnameSchema),
+  hostname: Schema.optional(DeploymentHostname),
   instanceName: Schema.optional(
     Schema.String.check(Schema.isPattern(InstanceNamePattern)),
   ),
@@ -77,9 +78,9 @@ export const DeploymentRequest = Schema.Struct({
       "Deprecated: ignored by the Deployment form; removal and always-latest OpenCode bootstrap behavior are future work.",
   }),
   dnsMode: Schema.optional(Schema.Literals(["manual", "route53"])),
-  hostedZoneId: Schema.optional(HostedZoneIdSchema),
+  hostedZoneId: Schema.optional(DeploymentHostedZoneId),
   tlsMode: Schema.optional(Schema.Literals(["auto", "http"])),
-  recordName: Schema.optional(HostnameSchema),
+  recordName: Schema.optional(DeploymentHostname),
   /**
    * Deprecated: ignored by the Deployment form; the bucket name is derived by
    * default. Removal is future work.
@@ -112,7 +113,7 @@ export const DeploymentRequest = Schema.Struct({
   subnetId: Schema.optional(
     Schema.String.check(Schema.isPattern(SubnetIdPattern)),
   ),
-  region: Schema.optional(RegionSchema),
+  region: Schema.optional(DeploymentRegion),
 }).annotate({ identifier: "Connector.DeploymentRequest" });
 export interface DeploymentRequest extends Schema.Schema.Type<
   typeof DeploymentRequest
@@ -251,6 +252,16 @@ export const DeploymentPasswordRevealResponse = Schema.Struct({
 }).annotate({ identifier: "Connector.DeploymentPasswordRevealResponse" });
 export interface DeploymentPasswordRevealResponse extends Schema.Schema.Type<
   typeof DeploymentPasswordRevealResponse
+> {}
+
+export const RevealDeploymentPasswordSuccess = HttpApiSchema.WithHeaders(
+  DeploymentPasswordRevealResponse,
+  {
+    "cache-control": Schema.Literal("no-store"),
+  },
+).annotate({ identifier: "Connector.RevealDeploymentPasswordSuccess" });
+export interface RevealDeploymentPasswordSuccess extends Schema.Schema.Type<
+  typeof RevealDeploymentPasswordSuccess
 > {}
 
 export const DeploymentSnapshot = Schema.Struct({

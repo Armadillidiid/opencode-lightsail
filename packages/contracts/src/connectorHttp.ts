@@ -11,13 +11,14 @@ import {
   ConnectorUnauthorized,
 } from "./auth.ts";
 import { AwsIdentity } from "./aws.ts";
+import { ConnectorDescriptor, Health } from "./connector.ts";
 import {
   DeploymentCreated,
-  DeploymentPasswordRevealResponse,
   DeploymentQuery,
   DeploymentRequest,
   DeploymentSnapshot,
   DeploymentSummary,
+  RevealDeploymentPasswordSuccess,
 } from "./deployment.ts";
 import {
   ConnectorConflict,
@@ -27,34 +28,11 @@ import {
   ConnectorSchemaError,
 } from "./errors.ts";
 
-export interface Health extends Schema.Schema.Type<typeof Health> {}
-export const Health = Schema.Struct({
-  status: Schema.Literal("ok"),
-}).annotate({ identifier: "Connector.Health" });
-
-export interface ConnectorDescriptor extends Schema.Schema.Type<
-  typeof ConnectorDescriptor
-> {}
-export const ConnectorDescriptor = Schema.Struct({
-  name: Schema.String,
-  version: Schema.String,
-}).annotate({ identifier: "Connector.Descriptor" });
-
 export const SystemApi = HttpApiGroup.make("system", { topLevel: true }).add(
   HttpApiEndpoint.get("health", "/health", {
     success: Health,
   }),
 );
-
-export const RevealDeploymentPasswordSuccess = HttpApiSchema.WithHeaders(
-  DeploymentPasswordRevealResponse,
-  {
-    "cache-control": Schema.Literal("no-store"),
-  },
-);
-export interface RevealDeploymentPasswordSuccess extends Schema.Schema.Type<
-  typeof RevealDeploymentPasswordSuccess
-> {}
 
 export const ConnectorApiGroup = HttpApiGroup.make("connector")
   .add(
@@ -134,5 +112,3 @@ export const Api = HttpApi.make("connector")
   .add(SystemApi)
   .add(ConnectorApiGroup)
   .middleware(ConnectorSchemaError);
-
-export const ConnectorApi = Api;

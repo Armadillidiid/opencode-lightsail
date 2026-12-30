@@ -14,7 +14,7 @@ import {
   PasswordRevealButtonLabel,
   PasswordRevealWarning,
   passwordRevealUnavailableCopy,
-  type PasswordRevealView,
+  type PasswordRevealState,
 } from "../password-reveal.ts";
 
 export interface DeploymentPasswordRevealSectionProps {
@@ -26,21 +26,21 @@ export interface DeploymentPasswordRevealSectionProps {
 }
 
 export interface DeploymentPasswordRevealPanelProps {
-  readonly view: PasswordRevealView;
+  readonly state: PasswordRevealState;
   readonly onReveal: () => void;
   readonly onCopy: () => void;
   readonly onHide: () => void;
 }
 
 export function DeploymentPasswordRevealPanel({
-  view,
+  state,
   onReveal,
   onCopy,
   onHide,
 }: DeploymentPasswordRevealPanelProps) {
   const unavailableCopy =
-    view.kind === "unavailable"
-      ? passwordRevealUnavailableCopy(view.reason)
+    state.kind === "unavailable"
+      ? passwordRevealUnavailableCopy(state.reason)
       : undefined;
   return (
     <section aria-labelledby="deployment-password-title" className="space-y-3">
@@ -52,12 +52,12 @@ export function DeploymentPasswordRevealPanel({
           One-time reveal for a newly generated OpenCode password.
         </p>
       </div>
-      {view.kind === "offer" && (
+      {state.kind === "offer" && (
         <div className="space-y-3">
           <Alert>
             <KeyRound className="size-4" aria-hidden="true" />
             <AlertTitle>Reveal at most once</AlertTitle>
-            <AlertDescription>{view.warning}</AlertDescription>
+            <AlertDescription>{PasswordRevealWarning}</AlertDescription>
           </Alert>
           <Button type="button" size="sm" onClick={onReveal}>
             <KeyRound className="size-3.5" aria-hidden="true" />
@@ -65,7 +65,7 @@ export function DeploymentPasswordRevealPanel({
           </Button>
         </div>
       )}
-      {view.kind === "pending" && (
+      {state.kind === "pending" && (
         <div className="space-y-2">
           <Button type="button" size="sm" disabled>
             <Spinner className="size-3" aria-hidden="true" />
@@ -76,7 +76,7 @@ export function DeploymentPasswordRevealPanel({
           </p>
         </div>
       )}
-      {view.kind === "password" && (
+      {state.kind === "password" && (
         <div className="space-y-3">
           <Alert>
             <KeyRound className="size-4" aria-hidden="true" />
@@ -87,22 +87,22 @@ export function DeploymentPasswordRevealPanel({
             <Input
               readOnly
               aria-label="OpenCode password"
-              value={view.password}
+              value={state.password}
               className="min-w-0 flex-1 font-mono"
               onFocus={(event) => event.currentTarget.select()}
             />
             <Button
               type="button"
-              variant={view.copyOutcome === "copied" ? "secondary" : "outline"}
+              variant={state.copyOutcome === "copied" ? "secondary" : "outline"}
               size="sm"
               onClick={onCopy}
             >
-              {view.copyOutcome === "copied" ? (
+              {state.copyOutcome === "copied" ? (
                 <Check className="size-3.5" aria-hidden="true" />
               ) : (
                 <Copy className="size-3.5" aria-hidden="true" />
               )}
-              {copyButtonLabel(view.copyOutcome)}
+              {copyButtonLabel(state.copyOutcome)}
             </Button>
             <Button type="button" variant="ghost" size="sm" onClick={onHide}>
               Hide password
@@ -111,16 +111,16 @@ export function DeploymentPasswordRevealPanel({
           <p
             aria-live="polite"
             className={
-              view.copyOutcome === "failed"
+              state.copyOutcome === "failed"
                 ? "text-xs text-destructive"
                 : "text-xs text-muted-foreground"
             }
           >
-            {copyMessage(view.copyOutcome)}
+            {copyMessage(state.copyOutcome)}
           </p>
         </div>
       )}
-      {view.kind === "hidden" && (
+      {state.kind === "hidden" && (
         <Alert>
           <AlertTitle>Password hidden</AlertTitle>
           <AlertDescription>
@@ -141,12 +141,12 @@ export function DeploymentPasswordRevealPanel({
           </AlertDescription>
         </Alert>
       )}
-      {view.kind === "error" && (
+      {state.kind === "error" && (
         <Alert variant="destructive">
           <AlertTitle>Could not reveal password</AlertTitle>
           <AlertDescription className="space-y-2">
-            <p>{view.message}</p>
-            {view.canRetry && (
+            <p>{state.message}</p>
+            {state.canRetry && (
               <Button
                 type="button"
                 variant="outline"
@@ -169,7 +169,7 @@ export function DeploymentPasswordRevealSection({
   reveal,
   onRevealPassword,
 }: DeploymentPasswordRevealSectionProps) {
-  const { view, onReveal, onCopy, onHide } = usePasswordReveal({
+  const { state, onReveal, onCopy, onHide } = usePasswordReveal({
     id,
     reveal,
     onRevealPassword,
@@ -177,7 +177,7 @@ export function DeploymentPasswordRevealSection({
 
   return (
     <DeploymentPasswordRevealPanel
-      view={view}
+      state={state}
       onReveal={onReveal}
       onCopy={onCopy}
       onHide={onHide}

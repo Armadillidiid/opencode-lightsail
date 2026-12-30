@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { deriveConnectorLifecycle } from "@opencode-bazook/client-runtime/connector/lifecycle";
+import type { ConnectorState } from "@opencode-bazook/client-runtime/connector/session-state";
 import {
-  connectorStatusGlyph,
-  connectorStatusTone,
   presentConnectorHealth,
   presentConnectorStatus,
   retryAttemptLabel,
@@ -118,6 +118,44 @@ describe("presentConnectorStatus", () => {
   });
 });
 
+describe("presentation and lifecycle action drift", () => {
+  it("presents exactly the action kinds derived by the lifecycle for every state shape", () => {
+    const stateShapes = [
+      { status: "initializing" },
+      { status: "connecting", port: 48456 },
+      {
+        status: "connecting",
+        port: 48456,
+        previous: { descriptor, port: 48456 },
+      },
+      { status: "connected", port: 48456, descriptor },
+      { status: "unreachable", port: 48456, reason: "unreachable" },
+      { status: "unreachable", port: 48456, reason: "timeout" },
+      { status: "invalid-token", port: 48456 },
+      { status: "forbidden", port: 48456 },
+      { status: "protocol-error", port: 48456 },
+      { status: "connection-lost", port: 48456, descriptor },
+      { status: "disconnected" },
+      { status: "disconnected", notice: "malformed-fragment" },
+      { status: "disconnected", notice: "invalid-token-fragment" },
+      { status: "disconnected", notice: "invalid-port-fragment" },
+    ] satisfies readonly ConnectorState[];
+
+    for (const state of stateShapes) {
+      const lifecycle = deriveConnectorLifecycle(state);
+      const presentation = presentConnectorStatus(state);
+      expect(
+        presentation.actions.map((action) => action.kind),
+        state.status,
+      ).toEqual(lifecycle.actions);
+      for (const action of presentation.actions) {
+        expect(action.label.length, state.status).toBeGreaterThan(0);
+        expect(["default", "outline"], state.status).toContain(action.variant);
+      }
+    }
+  });
+});
+
 describe("retryAttemptLabel", () => {
   it("shows a human attempt count starting at one", () => {
     expect(retryAttemptLabel(0)).toBe("Still trying, attempt 1");
@@ -152,15 +190,18 @@ describe("presentConnectorHealth", () => {
   });
 });
 
-describe("connectorStatusTone", () => {
+describe("presentConnectorStatus tone", () => {
   it("maps connector states to status tones", () => {
     expect(
-      connectorStatusTone({ status: "connected", port: 48456, descriptor }),
+      presentConnectorStatus({ status: "connected", port: 48456, descriptor })
+        .tone,
     ).toBe("ok");
-    expect(connectorStatusTone({ status: "initializing" })).toBe("busy");
-    expect(connectorStatusTone({ status: "connecting", port: 48456 })).toBe(
+    expect(presentConnectorStatus({ status: "initializing" }).tone).toBe(
       "busy",
     );
+    expect(
+      presentConnectorStatus({ status: "connecting", port: 48456 }).tone,
+    ).toBe("busy");
     for (const state of [
       { status: "unreachable", port: 48456, reason: "unreachable" },
       { status: "invalid-token", port: 48456 },
@@ -168,56 +209,63 @@ describe("connectorStatusTone", () => {
       { status: "protocol-error", port: 48456 },
       { status: "connection-lost", port: 48456, descriptor },
     ] as const) {
-      expect(connectorStatusTone(state)).toBe("error");
+      expect(presentConnectorStatus(state).tone).toBe("error");
     }
-    expect(connectorStatusTone({ status: "disconnected" })).toBe("neutral");
+    expect(presentConnectorStatus({ status: "disconnected" }).tone).toBe(
+      "neutral",
+    );
     expect(
-      connectorStatusTone({
+      presentConnectorStatus({
         status: "disconnected",
         notice: "malformed-fragment",
-      }),
+      }).tone,
     ).toBe("error");
   });
 });
 
-describe("connectorStatusGlyph", () => {
+describe("presentConnectorStatus glyph", () => {
   it("maps connector states to semantic glyphs", () => {
-    expect(connectorStatusGlyph({ status: "initializing" })).toBe("spinner");
-    expect(connectorStatusGlyph({ status: "connecting", port: 48456 })).toBe(
+    expect(presentConnectorStatus({ status: "initializing" }).glyph).toBe(
       "spinner",
     );
     expect(
-      connectorStatusGlyph({ status: "connected", port: 48456, descriptor }),
+      presentConnectorStatus({ status: "connecting", port: 48456 }).glyph,
+    ).toBe("spinner");
+    expect(
+      presentConnectorStatus({ status: "connected", port: 48456, descriptor })
+        .glyph,
     ).toBe("check");
     expect(
-      connectorStatusGlyph({
+      presentConnectorStatus({
         status: "unreachable",
         port: 48456,
         reason: "timeout",
-      }),
+      }).glyph,
     ).toBe("offline");
-    expect(connectorStatusGlyph({ status: "invalid-token", port: 48456 })).toBe(
-      "key",
-    );
-    expect(connectorStatusGlyph({ status: "forbidden", port: 48456 })).toBe(
-      "shield-alert",
-    );
     expect(
-      connectorStatusGlyph({ status: "protocol-error", port: 48456 }),
+      presentConnectorStatus({ status: "invalid-token", port: 48456 }).glyph,
+    ).toBe("key");
+    expect(
+      presentConnectorStatus({ status: "forbidden", port: 48456 }).glyph,
+    ).toBe("shield-alert");
+    expect(
+      presentConnectorStatus({ status: "protocol-error", port: 48456 }).glyph,
     ).toBe("alert");
     expect(
-      connectorStatusGlyph({
+      presentConnectorStatus({
         status: "connection-lost",
         port: 48456,
         descriptor,
-      }),
+      }).glyph,
     ).toBe("unplug");
-    expect(connectorStatusGlyph({ status: "disconnected" })).toBe("terminal");
+    expect(presentConnectorStatus({ status: "disconnected" }).glyph).toBe(
+      "terminal",
+    );
     expect(
-      connectorStatusGlyph({
+      presentConnectorStatus({
         status: "disconnected",
         notice: "invalid-token-fragment",
-      }),
+      }).glyph,
     ).toBe("alert");
   });
 });

@@ -5,12 +5,12 @@ import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 
+import { deriveConnectorLifecycle } from "@opencode-bazook/client-runtime/connector/lifecycle";
 import {
   connectorControllerAtom,
   connectorStateAtom,
   monitorConnectorAtom,
 } from "#/lib/connector.ts";
-import { monitorRevalidateArg } from "#/lib/connector-policy.ts";
 
 import "../styles.css";
 
@@ -23,7 +23,7 @@ function ConnectorMonitorEvents() {
   const monitorConnector = useAtomSet(monitorConnectorAtom);
 
   useEffect(() => {
-    const snapshot = monitorRevalidateArg(state);
+    const snapshot = deriveConnectorLifecycle(state).monitor.revalidateArg;
     if (snapshot === undefined) {
       return;
     }

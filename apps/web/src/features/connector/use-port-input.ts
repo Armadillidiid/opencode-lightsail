@@ -8,7 +8,7 @@ import {
   syncPortInputWithActivePort,
   type PortInputState,
 } from "./port-input-state.ts";
-import type { ConnectorPortInputResult } from "@opencode-bazook/client-runtime";
+import type { ConnectorPortInputResult } from "@opencode-bazook/client-runtime/connector/credentials";
 import { parseConnectorPortInput } from "./commands.ts";
 
 export type PortInputResult = ConnectorPortInputResult;

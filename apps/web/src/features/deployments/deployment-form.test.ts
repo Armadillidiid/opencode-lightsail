@@ -4,75 +4,143 @@ import {
   ConnectorInvalidRequest,
   ConnectorTimeout,
   ConnectorUnreachable,
-} from "@opencode-bazook/client-runtime";
+} from "@opencode-bazook/client-runtime/connector/failure";
+import type { DeploymentRequest } from "@opencode-bazook/contracts";
 import { Result } from "effect";
 import {
   AccessModes,
   accessModeOf,
-  advanceDeploymentForm,
-  buildDeploymentRequest,
-  createDeploymentSubmitter,
+  createDeploymentForm,
   DefaultInstancePreset,
   DefaultInstanceType,
+  deploymentFormView,
   DeploymentSteps,
   describeDeploymentError,
   describeDeploymentFailure,
-  fieldErrorFor,
   formatInstanceHourlyPrice,
   formatInstanceMonthlyPrice,
   initialDeploymentFormState,
   initialDeploymentSubmitState,
   InstancePricingNote,
   InstancePresets,
-  nextDeploymentStep,
-  previousDeploymentStep,
   resolveInstancePreset,
-  retreatDeploymentForm,
-  selectAccessMode,
-  selectInstanceType,
-  setAccessDnsMode,
-  setAccessHostedZoneId,
-  setAccessHostname,
-  setDeploymentRegion,
   summarizeDeploymentAccess,
   summarizeDeploymentRegion,
-  validateDeploymentRequestForSubmit,
-  validateDeploymentStep,
-  validateDeploymentStepFields,
-  validateRegionFields,
-  type DeploymentFieldError,
+  type DeploymentFormController,
   type DeploymentFormState,
-  type DeploymentSubmitState,
+  type DeploymentFormSubmitEffects,
+  type DeploymentStep,
 } from "./deployment-form.ts";
 import { deploymentProgressTarget } from "./deployment-routes.ts";
 
-const expectSuccess = <A, E>(result: Result.Result<A, E>): A => {
-  if (Result.isFailure(result)) {
-    throw new Error(
-      "Expected success, received failure: " + String(result.failure),
-    );
+const missingHostnameMessage =
+  "Enter a hostname for Caddy Domain, such as opencode.example.com.";
+const invalidHostnameMessage =
+  "Use a bare lowercase hostname without a scheme, such as opencode.example.com.";
+const missingHostedZoneIdMessage =
+  "Enter a Route 53 hosted zone ID, such as Z1234567890ABC.";
+const invalidHostedZoneIdMessage =
+  "Use a Route 53 hosted zone ID like Z1234567890ABC.";
+const invalidRegionMessage =
+  "Use an AWS region code such as us-east-1 (lowercase letters, hyphens, and a trailing number).";
+const invalidInstanceTypeMessage =
+  "Choose a supported instance type such as t3.medium.";
+
+const withFormState = (
+  changes: Partial<DeploymentFormState>,
+): DeploymentFormState => ({
+  ...initialDeploymentFormState,
+  ...changes,
+});
+
+const advanceToStep = (
+  controller: DeploymentFormController,
+  target: DeploymentStep,
+): void => {
+  let guard: number = DeploymentSteps.length;
+  while (controller.getSnapshot().state.step !== target && guard > 0) {
+    controller.next();
+    guard -= 1;
   }
-  return result.success;
+  if (controller.getSnapshot().state.step !== target) {
+    throw new Error(`Could not advance to the ${target} step`);
+  }
 };
 
-const expectFailure = <A, E>(result: Result.Result<A, E>): E => {
-  if (Result.isSuccess(result)) {
-    throw new Error("Expected failure, received success");
-  }
-  return result.failure;
+const submitCapturingRequest = async (
+  controller: DeploymentFormController,
+  id = "dep-1",
+): Promise<{ requests: DeploymentRequest[]; created: string[] }> => {
+  const requests: DeploymentRequest[] = [];
+  const created: string[] = [];
+  await controller.submit({
+    createDeployment: async (request) => {
+      requests.push(request);
+      return Result.succeed({ id });
+    },
+    onCreated: (createdId) => {
+      created.push(createdId);
+    },
+  });
+  return { requests, created };
 };
+
+const controllerWithAccessErrors = (): DeploymentFormController => {
+  const controller = createDeploymentForm();
+  advanceToStep(controller, "access");
+  controller.selectAccessMode("domain");
+  controller.setDnsMode("route53");
+  controller.next();
+  return controller;
+};
+
+const deferred = <A>() => {
+  let resolve: (value: A) => void = () => {};
+  const promise = new Promise<A>((settleResolve) => {
+    resolve = settleResolve;
+  });
+  return { promise, resolve };
+};
+
+const invalidHostnameCases: ReadonlyArray<readonly [string, string]> = [
+  ["a scheme", "https://opencode.example.com"],
+  ["uppercase letters", "OpenCode.example.com"],
+  ["an underscore", "opencode_example.com"],
+];
+
+const thrownCreateDeploymentCases: ReadonlyArray<
+  readonly [string, DeploymentFormSubmitEffects["createDeployment"]]
+> = [
+  [
+    "throws synchronously",
+    () => {
+      throw new Error("boom");
+    },
+  ],
+  [
+    "rejects",
+    async () => {
+      throw new Error("boom");
+    },
+  ],
+];
 
 describe("deployment form request building", () => {
-  it("builds the default credential-free Caddy HTTP request", () => {
-    const request = expectSuccess(
-      buildDeploymentRequest(initialDeploymentFormState),
-    );
+  it("builds the default credential-free Caddy HTTP request", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
 
-    expect(request).toEqual({
-      instanceType: DefaultInstanceType,
-      exposure: "caddy",
-      tlsMode: "http",
-    });
+    const { requests, created } = await submitCapturingRequest(controller);
+
+    expect(requests).toEqual([
+      {
+        instanceType: DefaultInstanceType,
+        exposure: "caddy",
+        tlsMode: "http",
+      },
+    ]);
+    expect(created).toEqual(["dep-1"]);
+    const request = requests[0];
     expect(request).not.toHaveProperty("stackId");
     expect(DefaultInstanceType).toBe("t3.medium");
     for (const forbidden of [
@@ -96,36 +164,6 @@ describe("deployment form request building", () => {
     ]) {
       expect(request).not.toHaveProperty(forbidden);
     }
-  });
-
-  it("rejects invalid instance types and regions", () => {
-    const invalidSize: DeploymentFormState = {
-      ...initialDeploymentFormState,
-      instanceType: "not an instance",
-    };
-    expect(expectFailure(buildDeploymentRequest(invalidSize))).toContain(
-      "instanceType",
-    );
-    expect(
-      expectFailure(validateDeploymentStep(invalidSize, "size")),
-    ).toContain("instanceType");
-    const sizeFieldErrors = expectFailure(
-      validateDeploymentStepFields(invalidSize, "size"),
-    );
-    expect(fieldErrorFor(sizeFieldErrors, "instanceType")).toContain(
-      "instanceType",
-    );
-
-    const invalidRegion: DeploymentFormState = {
-      ...initialDeploymentFormState,
-      region: "not-a-region",
-    };
-    expect(expectFailure(buildDeploymentRequest(invalidRegion))).toContain(
-      "region",
-    );
-    expect(
-      expectFailure(validateDeploymentStep(invalidRegion, "region")),
-    ).toContain("region");
   });
 });
 
@@ -199,21 +237,17 @@ describe("instance size presets", () => {
     );
   });
 
-  it("selects a preset that drives the review summary and submitted instanceType", () => {
+  it("selects a preset that drives the review summary and submitted instanceType", async () => {
     const large = resolveInstancePreset("t3.large");
-    const selected = selectInstanceType(
-      initialDeploymentFormState,
-      large.instanceType,
-    );
+    const controller = createDeploymentForm();
+    controller.selectInstanceType(large.instanceType);
 
-    expect(resolveInstancePreset(selected.instanceType).name).toBe("Large");
     expect(
-      Result.isSuccess(validateDeploymentStep({ ...selected, step: "review" })),
-    ).toBe(true);
-    expect(
-      expectSuccess(buildDeploymentRequest({ ...selected, step: "review" }))
-        .instanceType,
-    ).toBe("t3.large");
+      resolveInstancePreset(controller.getSnapshot().state.instanceType).name,
+    ).toBe("Large");
+    advanceToStep(controller, "review");
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]?.instanceType).toBe("t3.large");
   });
 
   it("formats approximate hourly and monthly us-east-1 pricing with a variance note", () => {
@@ -228,159 +262,293 @@ describe("instance size presets", () => {
   });
 });
 
-const withFormState = (
-  changes: Partial<DeploymentFormState>,
-): DeploymentFormState => ({
-  ...initialDeploymentFormState,
-  ...changes,
-});
+describe("deployment form transitions", () => {
+  it("starts on the size step with defaults, idle submit state, and no errors", () => {
+    const controller = createDeploymentForm();
+    const snapshot = controller.getSnapshot();
 
-describe("deployment form validation", () => {
-  it("accepts the default state for every step", () => {
-    for (const step of DeploymentSteps) {
-      expect(
-        Result.isSuccess(
-          validateDeploymentStep(initialDeploymentFormState, step),
-        ),
-      ).toBe(true);
-    }
+    expect(snapshot.state).toEqual({
+      step: "size",
+      instanceType: DefaultInstanceType,
+      exposure: "caddy",
+      tlsMode: "http",
+      hostname: "",
+      dnsMode: "manual",
+      hostedZoneId: "",
+      region: "",
+    });
+    expect(snapshot.state).toEqual(initialDeploymentFormState);
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(snapshot.submitState.status).toBe("idle");
+    expect(controller.getSnapshot()).toBe(snapshot);
+
+    const view = deploymentFormView(snapshot);
+    expect(view.state).toBe(snapshot.state);
+    expect(view.hostnameError).toBeUndefined();
+    expect(view.hostedZoneIdError).toBeUndefined();
+    expect(view.regionError).toBeUndefined();
+    expect(view.otherStepErrors).toEqual([]);
+    expect(view.submitting).toBe(false);
+    expect(view.submitFailure).toBeUndefined();
+  });
+
+  it("moves forward through Size → Access → Region → Review and back preserving values", () => {
+    const controller = createDeploymentForm();
+    controller.selectInstanceType("t3.large");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("access");
+
+    controller.selectAccessMode("domain");
+    controller.setHostname("opencode.example.com");
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId("Z1234567890ABC");
+    controller.next();
+    const regionState = controller.getSnapshot().state;
+    expect(regionState.step).toBe("region");
+    expect(regionState.instanceType).toBe("t3.large");
+    expect(regionState.tlsMode).toBe("auto");
+    expect(regionState.hostname).toBe("opencode.example.com");
+    expect(regionState.dnsMode).toBe("route53");
+    expect(regionState.hostedZoneId).toBe("Z1234567890ABC");
+
+    controller.setRegion("eu-west-1");
+    controller.next();
+    const reviewSnapshot = controller.getSnapshot();
+    expect(reviewSnapshot.state.step).toBe("review");
+    expect(reviewSnapshot.state.region).toBe("eu-west-1");
+    expect(reviewSnapshot.state.instanceType).toBe("t3.large");
+
+    controller.next();
+    expect(controller.getSnapshot()).toBe(reviewSnapshot);
+
+    controller.back();
+    expect(controller.getSnapshot().state.step).toBe("region");
+    expect(controller.getSnapshot().state.region).toBe("eu-west-1");
+    controller.back();
+    expect(controller.getSnapshot().state.step).toBe("access");
+    expect(controller.getSnapshot().state.hostname).toBe(
+      "opencode.example.com",
+    );
+    expect(controller.getSnapshot().state.hostedZoneId).toBe("Z1234567890ABC");
+    controller.back();
+    const sizeState = controller.getSnapshot().state;
+    expect(sizeState.step).toBe("size");
+    expect(sizeState.instanceType).toBe("t3.large");
+  });
+
+  it("blocks next on an invalid size step without advancing", () => {
+    const controller = createDeploymentForm();
+    controller.selectInstanceType("not an instance");
+    controller.next();
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("size");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "instanceType", message: invalidInstanceTypeMessage },
+    ]);
+    expect(deploymentFormView(snapshot).otherStepErrors).toEqual([
+      { field: "instanceType", message: invalidInstanceTypeMessage },
+    ]);
+    expect(snapshot.submitState.status).toBe("idle");
+  });
+
+  it("blocks next on the review step when review validation fails", () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    controller.setRegion("not-a-region");
+    controller.next();
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("review");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "region", message: invalidRegionMessage },
+    ]);
+    expect(deploymentFormView(snapshot).regionError).toBe(invalidRegionMessage);
+  });
+
+  it("keeps snapshot identity until state changes and notifies subscribers until they unsubscribe", () => {
+    const controller = createDeploymentForm();
+    const initialSnapshot = controller.getSnapshot();
+    expect(controller.getSnapshot()).toBe(initialSnapshot);
+
+    let firstCalls = 0;
+    let secondCalls = 0;
+    const unsubscribeFirst = controller.subscribe(() => {
+      firstCalls += 1;
+    });
+    const unsubscribeSecond = controller.subscribe(() => {
+      secondCalls += 1;
+    });
+
+    controller.setHostname("opencode.example.com");
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(1);
+    const hostnameSnapshot = controller.getSnapshot();
+    expect(hostnameSnapshot).not.toBe(initialSnapshot);
+    expect(controller.getSnapshot()).toBe(hostnameSnapshot);
+    expect(hostnameSnapshot.state.hostname).toBe("opencode.example.com");
+
+    controller.setHostname("opencode.example.com");
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(1);
+    expect(controller.getSnapshot()).toBe(hostnameSnapshot);
+
+    controller.next();
+    expect(firstCalls).toBe(2);
+    expect(secondCalls).toBe(2);
+    const accessSnapshot = controller.getSnapshot();
+    expect(accessSnapshot.state.step).toBe("access");
+
+    unsubscribeFirst();
+    controller.setHostname("changed.example.com");
+    expect(firstCalls).toBe(2);
+    expect(secondCalls).toBe(3);
+    expect(controller.getSnapshot().state.hostname).toBe("changed.example.com");
+
+    unsubscribeSecond();
+    controller.setHostname("again.example.com");
+    expect(firstCalls).toBe(2);
+    expect(secondCalls).toBe(3);
   });
 });
 
-describe("access step", () => {
+describe("deployment form validation", () => {
   it("offers Caddy HTTP and Caddy Domain with manual DNS as the domain default", () => {
     expect(AccessModes).toEqual(["http", "domain"]);
-    expect(initialDeploymentFormState.exposure).toBe("caddy");
-    expect(initialDeploymentFormState.tlsMode).toBe("http");
-    expect(initialDeploymentFormState.dnsMode).toBe("manual");
-    expect(accessModeOf(initialDeploymentFormState)).toBe("http");
+    const controller = createDeploymentForm();
+    const initial = controller.getSnapshot().state;
+    expect(initial.exposure).toBe("caddy");
+    expect(initial.tlsMode).toBe("http");
+    expect(initial.dnsMode).toBe("manual");
+    expect(accessModeOf(initial)).toBe("http");
 
-    const domain = selectAccessMode(initialDeploymentFormState, "domain");
+    controller.selectAccessMode("domain");
+    const domain = controller.getSnapshot().state;
     expect(accessModeOf(domain)).toBe("domain");
     expect(domain.exposure).toBe("caddy");
     expect(domain.tlsMode).toBe("auto");
     expect(domain.dnsMode).toBe("manual");
 
-    const http = selectAccessMode(domain, "http");
+    controller.selectAccessMode("http");
+    const http = controller.getSnapshot().state;
     expect(accessModeOf(http)).toBe("http");
     expect(http.tlsMode).toBe("http");
   });
 
-  it("requires a valid hostname for Caddy Domain with field-level guidance", () => {
-    const missingHostname = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: "   ",
-    });
-    const missingErrors = expectFailure(
-      validateDeploymentStepFields(missingHostname, "access"),
-    );
-    expect(missingErrors.some((error) => error.field === "hostname")).toBe(
-      true,
-    );
-    expect(fieldErrorFor(missingErrors, "hostname")).toContain("hostname");
-    expect(expectFailure(validateDeploymentStep(missingHostname))).toContain(
-      "hostname",
-    );
-    expect(expectFailure(advanceDeploymentForm(missingHostname))).toContain(
-      "hostname",
-    );
-    expect(expectFailure(buildDeploymentRequest(missingHostname))).toContain(
-      "hostname",
+  it("requires a hostname for Caddy Domain and distinguishes missing from invalid values", () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "access");
+    controller.selectAccessMode("domain");
+    controller.next();
+
+    let snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("access");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostname", message: missingHostnameMessage },
+    ]);
+    expect(deploymentFormView(snapshot).hostnameError).toBe(
+      missingHostnameMessage,
     );
 
-    const invalidHostname = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: "https://opencode.example.com",
-    });
-    const invalidErrors = expectFailure(
-      validateDeploymentStepFields(invalidHostname, "access"),
+    controller.setHostname("https://opencode.example.com");
+    expect(controller.getSnapshot().fieldErrors).toEqual([]);
+    controller.next();
+    snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("access");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostname", message: invalidHostnameMessage },
+    ]);
+    expect(deploymentFormView(snapshot).hostnameError).toBe(
+      invalidHostnameMessage,
     );
-    expect(fieldErrorFor(invalidErrors, "hostname")).toContain("bare");
-    expect(
-      expectFailure(validateDeploymentStep(invalidHostname, "review")),
-    ).toContain("hostname");
   });
 
-  it("maps Caddy Domain with manual DNS and omits any hosted zone ID", () => {
-    const domain = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: " opencode.example.com ",
-      dnsMode: "manual",
-      hostedZoneId: "Z1234567890ABC",
-    });
+  it.each(invalidHostnameCases)(
+    "rejects a Caddy Domain hostname with %s",
+    (_label, hostname) => {
+      const controller = createDeploymentForm();
+      advanceToStep(controller, "access");
+      controller.selectAccessMode("domain");
+      controller.setHostname(hostname);
+      controller.next();
 
-    expect(
-      Result.isSuccess(validateDeploymentStepFields(domain, "access")),
-    ).toBe(true);
-    const request = expectSuccess(buildDeploymentRequest(domain));
-    expect(request).toEqual({
+      const snapshot = controller.getSnapshot();
+      expect(snapshot.state.step).toBe("access");
+      expect(snapshot.fieldErrors).toEqual([
+        { field: "hostname", message: invalidHostnameMessage },
+      ]);
+      expect(deploymentFormView(snapshot).hostnameError).toBe(
+        invalidHostnameMessage,
+      );
+    },
+  );
+
+  it("requires a Route 53 hosted zone ID and distinguishes missing from invalid values", () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "access");
+    controller.selectAccessMode("domain");
+    controller.setHostname("opencode.example.com");
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId(" ");
+    controller.next();
+
+    let snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("access");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostedZoneId", message: missingHostedZoneIdMessage },
+    ]);
+    expect(deploymentFormView(snapshot).hostedZoneIdError).toBe(
+      missingHostedZoneIdMessage,
+    );
+
+    controller.setHostedZoneId("not-a-zone");
+    controller.next();
+    snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("access");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostedZoneId", message: invalidHostedZoneIdMessage },
+    ]);
+    expect(deploymentFormView(snapshot).hostedZoneIdError).toBe(
+      invalidHostedZoneIdMessage,
+    );
+  });
+
+  it("maps Caddy Domain with manual DNS and omits any hosted zone ID", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "access");
+    controller.selectAccessMode("domain");
+    controller.setHostname(" opencode.example.com ");
+    controller.setDnsMode("manual");
+    controller.setHostedZoneId("Z1234567890ABC");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("region");
+
+    advanceToStep(controller, "review");
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]).toEqual({
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "auto",
       hostname: "opencode.example.com",
       dnsMode: "manual",
     });
-    expect(request).not.toHaveProperty("hostedZoneId");
+    expect(requests[0]).not.toHaveProperty("hostedZoneId");
   });
 
-  it("requires a Route 53 hosted zone ID when Route 53 DNS is selected", () => {
-    const missingZone = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: "opencode.example.com",
-      dnsMode: "route53",
-      hostedZoneId: " ",
-    });
-    const missingErrors = expectFailure(
-      validateDeploymentStepFields(missingZone, "access"),
-    );
-    expect(fieldErrorFor(missingErrors, "hostedZoneId")).toContain(
-      "Route 53 hosted zone ID",
-    );
-    expect(expectFailure(validateDeploymentStep(missingZone))).toContain(
-      "hostedZoneId",
-    );
-    expect(
-      expectFailure(validateDeploymentStep(missingZone, "review")),
-    ).toContain("hostedZoneId");
-    expect(expectFailure(advanceDeploymentForm(missingZone))).toContain(
-      "hostedZoneId",
-    );
-    expect(expectFailure(buildDeploymentRequest(missingZone))).toContain(
-      "hostedZoneId",
-    );
+  it("maps Caddy Domain with Route 53 DNS and sends the trimmed hosted zone ID", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "access");
+    controller.selectAccessMode("domain");
+    controller.setHostname(" opencode.example.com ");
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId(" Z1234567890ABC ");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("region");
 
-    const invalidZone = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: "opencode.example.com",
-      dnsMode: "route53",
-      hostedZoneId: "not-a-zone",
-    });
-    const invalidErrors = expectFailure(
-      validateDeploymentStepFields(invalidZone, "access"),
-    );
-    expect(fieldErrorFor(invalidErrors, "hostedZoneId")).toContain(
-      "Z1234567890ABC",
-    );
-    expect(expectFailure(buildDeploymentRequest(invalidZone))).toContain(
-      "hostedZoneId",
-    );
-
-    const route53 = withFormState({
-      step: "access",
-      tlsMode: "auto",
-      hostname: " opencode.example.com ",
-      dnsMode: "route53",
-      hostedZoneId: " Z1234567890ABC ",
-    });
-    expect(
-      Result.isSuccess(validateDeploymentStepFields(route53, "access")),
-    ).toBe(true);
-    expect(expectSuccess(buildDeploymentRequest(route53))).toEqual({
+    advanceToStep(controller, "review");
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]).toEqual({
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "auto",
@@ -390,42 +558,62 @@ describe("access step", () => {
     });
   });
 
-  it("ignores domain-only fields and accepts Caddy HTTP state updates", () => {
-    const domain = selectAccessMode(initialDeploymentFormState, "domain");
-    const configured = setAccessHostedZoneId(
-      setAccessDnsMode(
-        setAccessHostname(domain, "opencode.example.com"),
-        "route53",
-      ),
-      "Z1234567890ABC",
-    );
-    const http = selectAccessMode(configured, "http");
+  it("ignores stale invalid domain fields when Caddy HTTP is selected", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "access");
+    controller.selectAccessMode("domain");
+    controller.setHostname("https://bad host");
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId("bad-zone");
+    controller.selectAccessMode("http");
 
-    expect(Result.isSuccess(validateDeploymentStepFields(http, "access"))).toBe(
-      true,
-    );
-    expect(expectSuccess(buildDeploymentRequest(http))).toEqual({
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("region");
+    expect(controller.getSnapshot().fieldErrors).toEqual([]);
+    expect(
+      deploymentFormView(controller.getSnapshot()).hostnameError,
+    ).toBeUndefined();
+
+    advanceToStep(controller, "review");
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]).toEqual({
       instanceType: DefaultInstanceType,
       exposure: "caddy",
       tlsMode: "http",
     });
   });
 
+  it("trims whitespace before validating and submitting", async () => {
+    const controller = createDeploymentForm();
+    controller.selectInstanceType(" t3.large ");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("access");
+    advanceToStep(controller, "review");
+    controller.setRegion(" eu-west-1 ");
+
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]).toEqual({
+      instanceType: "t3.large",
+      exposure: "caddy",
+      tlsMode: "http",
+      region: "eu-west-1",
+    });
+  });
+
   it("summarizes access for review with conditional DNS details", () => {
-    expect(summarizeDeploymentAccess(initialDeploymentFormState)).toEqual({
+    const controller = createDeploymentForm();
+    expect(summarizeDeploymentAccess(controller.getSnapshot().state)).toEqual({
       mode: "http",
       heading: "Caddy HTTP",
       exposure: "caddy",
       tlsMode: "http",
     });
 
-    const manual = withFormState({
-      tlsMode: "auto",
-      hostname: " opencode.example.com ",
-      dnsMode: "manual",
-      hostedZoneId: "Z1234567890ABC",
-    });
-    expect(summarizeDeploymentAccess(manual)).toEqual({
+    controller.selectAccessMode("domain");
+    controller.setHostname(" opencode.example.com ");
+    controller.setDnsMode("manual");
+    controller.setHostedZoneId("Z1234567890ABC");
+    expect(summarizeDeploymentAccess(controller.getSnapshot().state)).toEqual({
       mode: "domain",
       heading: "Caddy Domain",
       exposure: "caddy",
@@ -434,13 +622,9 @@ describe("access step", () => {
       dnsMode: "manual",
     });
 
-    const route53 = withFormState({
-      tlsMode: "auto",
-      hostname: "opencode.example.com",
-      dnsMode: "route53",
-      hostedZoneId: " Z1234567890ABC ",
-    });
-    expect(summarizeDeploymentAccess(route53)).toEqual({
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId(" Z1234567890ABC ");
+    expect(summarizeDeploymentAccess(controller.getSnapshot().state)).toEqual({
       mode: "domain",
       heading: "Caddy Domain",
       exposure: "caddy",
@@ -450,128 +634,753 @@ describe("access step", () => {
       hostedZoneId: "Z1234567890ABC",
     });
   });
-});
 
-describe("region step", () => {
-  it("uses the account default and omits region for a blank selection", () => {
-    const defaultRegion = withFormState({
-      step: "region",
-      region: "   ",
-    });
+  it("accepts a blank region as the account default and omits it from the request", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "region");
+    controller.setRegion("   ");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("review");
+
     expect(
-      Result.isSuccess(validateDeploymentStepFields(defaultRegion, "region")),
-    ).toBe(true);
-    const request = expectSuccess(buildDeploymentRequest(defaultRegion));
-    expect(request).not.toHaveProperty("region");
-    expect(summarizeDeploymentRegion(defaultRegion, "us-east-1")).toEqual({
+      summarizeDeploymentRegion(controller.getSnapshot().state, "us-east-1"),
+    ).toEqual({
       mode: "default",
       heading: "Account default",
       region: "us-east-1",
     });
+
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]).toEqual({
+      instanceType: DefaultInstanceType,
+      exposure: "caddy",
+      tlsMode: "http",
+    });
+    expect(requests[0]).not.toHaveProperty("region");
   });
 
-  it("accepts an explicit region override and sends it trimmed", () => {
-    const overridden = setDeploymentRegion(
-      withFormState({ step: "region" }),
-      " eu-west-1 ",
-    );
+  it("trims an explicit region override and sends it in the request", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "region");
+    controller.setRegion(" eu-west-1 ");
+    controller.next();
+    expect(controller.getSnapshot().state.step).toBe("review");
+
     expect(
-      Result.isSuccess(validateDeploymentStepFields(overridden, "region")),
-    ).toBe(true);
-    expect(expectSuccess(buildDeploymentRequest(overridden)).region).toBe(
-      "eu-west-1",
-    );
-    expect(summarizeDeploymentRegion(overridden, "us-east-1")).toEqual({
+      summarizeDeploymentRegion(controller.getSnapshot().state, "us-east-1"),
+    ).toEqual({
       mode: "override",
       heading: "Explicit override",
       region: "eu-west-1",
     });
+
+    const { requests } = await submitCapturingRequest(controller);
+    expect(requests[0]?.region).toBe("eu-west-1");
+
+    controller.back();
+    controller.useDefaultRegion();
+    expect(controller.getSnapshot().state.step).toBe("region");
+    expect(controller.getSnapshot().state.region).toBe("");
   });
 
-  it("blocks invalid explicit regions with field-level guidance", () => {
-    const invalidRegion = withFormState({
-      step: "region",
-      region: "not-a-region",
-    });
-    const errors = expectFailure(
-      validateDeploymentStepFields(invalidRegion, "region"),
-    );
-    expect(fieldErrorFor(errors, "region")).toContain("us-east-1");
-    expect(
-      fieldErrorFor(validateRegionFields(invalidRegion), "region"),
-    ).toContain("us-east-1");
-    expect(expectFailure(validateDeploymentStep(invalidRegion))).toContain(
-      "region",
-    );
-    expect(expectFailure(advanceDeploymentForm(invalidRegion))).toContain(
-      "region",
-    );
-    expect(expectFailure(buildDeploymentRequest(invalidRegion))).toContain(
-      "region",
-    );
-    const reviewErrors = expectFailure(
-      validateDeploymentStepFields(
-        { ...invalidRegion, step: "review" },
-        "review",
-      ),
-    );
-    expect(fieldErrorFor(reviewErrors, "region")).toContain("us-east-1");
+  it("blocks progression and shows friendly guidance for an invalid explicit region", () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "region");
+    controller.setRegion("not-a-region");
+    controller.next();
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("region");
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "region", message: invalidRegionMessage },
+    ]);
+    expect(deploymentFormView(snapshot).regionError).toBe(invalidRegionMessage);
   });
 });
 
-describe("deployment form navigation", () => {
-  it("moves forward through Size → Access → Region → Review", () => {
-    const afterSize = expectSuccess(
-      advanceDeploymentForm(initialDeploymentFormState),
-    );
-    expect(afterSize.step).toBe("access");
+describe("deployment form error ownership", () => {
+  it("clears only the hostname error when the hostname changes", () => {
+    const controller = controllerWithAccessErrors();
+    expect(controller.getSnapshot().fieldErrors).toEqual([
+      { field: "hostname", message: missingHostnameMessage },
+      { field: "hostedZoneId", message: missingHostedZoneIdMessage },
+    ]);
 
-    const afterAccess = expectSuccess(advanceDeploymentForm(afterSize));
-    expect(afterAccess.step).toBe("region");
+    controller.setHostname("opencode.example.com");
 
-    const afterRegion = expectSuccess(advanceDeploymentForm(afterAccess));
-    expect(afterRegion.step).toBe("review");
-
-    expect(expectSuccess(advanceDeploymentForm(afterRegion)).step).toBe(
-      "review",
-    );
-    expect(nextDeploymentStep("review")).toBeUndefined();
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostedZoneId", message: missingHostedZoneIdMessage },
+    ]);
+    const view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBeUndefined();
+    expect(view.hostedZoneIdError).toBe(missingHostedZoneIdMessage);
   });
 
-  it("moves backward and preserves form values", () => {
-    const reviewState: DeploymentFormState = {
-      ...initialDeploymentFormState,
-      step: "review",
-    };
-    const regionState = retreatDeploymentForm(reviewState);
-    expect(regionState.step).toBe("region");
-    expect(regionState.instanceType).toBe(DefaultInstanceType);
-    expect(regionState.exposure).toBe("caddy");
-    expect(regionState.tlsMode).toBe("http");
+  it("clears only the hosted zone ID error when the hosted zone ID changes", () => {
+    const controller = controllerWithAccessErrors();
+    controller.setHostedZoneId("Z1234567890ABC");
 
-    const accessState = retreatDeploymentForm(regionState);
-    expect(accessState.step).toBe("access");
-    const sizeState = retreatDeploymentForm(accessState);
-    expect(sizeState.step).toBe("size");
-    expect(retreatDeploymentForm(sizeState).step).toBe("size");
-    expect(previousDeploymentStep("size")).toBeUndefined();
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "hostname", message: missingHostnameMessage },
+    ]);
+    const view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBe(missingHostnameMessage);
+    expect(view.hostedZoneIdError).toBeUndefined();
   });
 
-  it("blocks progression when the current step is invalid", () => {
-    const invalidRegion: DeploymentFormState = {
-      ...initialDeploymentFormState,
-      step: "region",
-      region: "bad region",
-    };
-    const failure = expectFailure(advanceDeploymentForm(invalidRegion));
-    expect(failure).toContain("region");
-  });
-
-  it("targets the guarded deployment progress route", () => {
-    expect(deploymentProgressTarget("deployment-123")).toEqual({
-      to: "/deployments/$id",
-      params: { id: "deployment-123" },
+  it("clears only the region error and failed submit state when the region changes", async () => {
+    const controller = createDeploymentForm({
+      initialState: withFormState({
+        step: "review",
+        region: "not-a-region",
+        instanceType: "not an instance",
+      }),
     });
+    await controller.submit({
+      createDeployment: async () => Result.succeed({ id: "dep-1" }),
+      onCreated: () => {},
+    });
+    const failedSnapshot = controller.getSnapshot();
+    expect(failedSnapshot.fieldErrors).toHaveLength(2);
+    expect(failedSnapshot.fieldErrors).toEqual(
+      expect.arrayContaining([
+        { field: "instanceType", message: invalidInstanceTypeMessage },
+        { field: "region", message: invalidRegionMessage },
+      ]),
+    );
+    expect(deploymentFormView(failedSnapshot).submitFailure?.kind).toBe(
+      "validation",
+    );
+
+    controller.setRegion("us-east-1");
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([
+      { field: "instanceType", message: invalidInstanceTypeMessage },
+    ]);
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    const view = deploymentFormView(snapshot);
+    expect(view.regionError).toBeUndefined();
+    expect(view.otherStepErrors).toEqual([
+      { field: "instanceType", message: invalidInstanceTypeMessage },
+    ]);
+    expect(view.submitFailure).toBeUndefined();
+  });
+
+  it("clears all step errors when the access mode changes", () => {
+    const controller = controllerWithAccessErrors();
+    controller.selectAccessMode("http");
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.state.tlsMode).toBe("http");
+    const view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBeUndefined();
+    expect(view.hostedZoneIdError).toBeUndefined();
+    expect(view.otherStepErrors).toEqual([]);
+  });
+
+  it("clears all step errors when the DNS mode changes", () => {
+    const controller = controllerWithAccessErrors();
+    controller.setDnsMode("manual");
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.state.dnsMode).toBe("manual");
+  });
+
+  it("clears all step errors when the instance size changes", () => {
+    const controller = controllerWithAccessErrors();
+    controller.selectInstanceType("t3.large");
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.state.instanceType).toBe("t3.large");
+  });
+
+  it("clears field errors and failed submit state when navigating back", async () => {
+    const controller = createDeploymentForm({
+      initialState: withFormState({ step: "review", region: "not-a-region" }),
+    });
+    await controller.submit({
+      createDeployment: async () => Result.succeed({ id: "dep-1" }),
+      onCreated: () => {},
+    });
+    const failed = controller.getSnapshot();
+    expect(failed.fieldErrors).toEqual([
+      { field: "region", message: invalidRegionMessage },
+    ]);
+    expect(failed.submitState.status).toBe("failed");
+    expect(deploymentFormView(failed).submitFailure?.kind).toBe("validation");
+
+    controller.back();
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("region");
+    expect(snapshot.state.region).toBe("not-a-region");
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(deploymentFormView(snapshot).submitFailure).toBeUndefined();
+  });
+});
+
+describe("deployment form submission", () => {
+  it("reports local validation failures inline without calling createDeployment and recovers on edit", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    controller.selectAccessMode("domain");
+    controller.setHostname("https://opencode.example.com");
+    let calls = 0;
+    const created: string[] = [];
+    const effects: DeploymentFormSubmitEffects = {
+      createDeployment: async () => {
+        calls += 1;
+        return Result.succeed({ id: "dep-1" });
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+
+    await controller.submit(effects);
+
+    expect(calls).toBe(0);
+    expect(created).toEqual([]);
+    let snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("review");
+    expect(snapshot.state.hostname).toBe("https://opencode.example.com");
+    expect(snapshot.submitState.status).toBe("failed");
+    if (snapshot.submitState.status !== "failed") {
+      throw new Error("expected failed submit state");
+    }
+    const failure = snapshot.submitState.failure;
+    expect(failure.kind).toBe("validation");
+    expect(failure.title).toBe("Check deployment settings");
+    expect(failure.message).toBe(
+      "Fix the invalid fields and retry. Your form values have been preserved.",
+    );
+    expect(failure.fieldErrors).toEqual([
+      { field: "hostname", message: invalidHostnameMessage },
+    ]);
+    expect(snapshot.fieldErrors).toEqual(failure.fieldErrors);
+    let view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBe(invalidHostnameMessage);
+    expect(view.submitting).toBe(false);
+    expect(view.submitFailure).toEqual(failure);
+
+    controller.setHostname("opencode.example.com");
+    snapshot = controller.getSnapshot();
+    expect(snapshot.fieldErrors).toEqual([]);
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBeUndefined();
+    expect(view.submitFailure).toBeUndefined();
+
+    await controller.submit(effects);
+    expect(calls).toBe(1);
+    expect(created).toEqual(["dep-1"]);
+    expect(controller.getSnapshot().submitState).toEqual(
+      initialDeploymentSubmitState,
+    );
+  });
+
+  it("returns the active submission promise and calls createDeployment once while pending", async () => {
+    const pending = deferred<Result.Result<{ readonly id: string }, unknown>>();
+    let calls = 0;
+    const created: string[] = [];
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    const effects: DeploymentFormSubmitEffects = {
+      createDeployment: () => {
+        calls += 1;
+        return pending.promise;
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+
+    const first = controller.submit(effects);
+    const second = controller.submit(effects);
+    expect(second).toBe(first);
+    expect(created).toEqual([]);
+
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    const pendingSnapshot = controller.getSnapshot();
+    expect(pendingSnapshot.submitState).toEqual({ status: "submitting" });
+    const pendingView = deploymentFormView(pendingSnapshot);
+    expect(pendingView.submitting).toBe(true);
+    expect(pendingView.submitFailure).toBeUndefined();
+
+    controller.selectInstanceType("t3.small");
+    controller.selectAccessMode("domain");
+    controller.setHostname("changed.example.com");
+    controller.setRegion("us-west-2");
+    controller.back();
+    controller.next();
+
+    expect(controller.getSnapshot()).toBe(pendingSnapshot);
+    expect(controller.getSnapshot().state.step).toBe("review");
+    expect(controller.getSnapshot().state.instanceType).toBe(
+      DefaultInstanceType,
+    );
+    expect(controller.getSnapshot().state.hostname).toBe("");
+    expect(controller.getSnapshot().state.region).toBe("");
+
+    pending.resolve(Result.succeed({ id: "dep-1" }));
+    await Promise.all([first, second]);
+
+    expect(calls).toBe(1);
+    expect(created).toEqual(["dep-1"]);
+    const finalSnapshot = controller.getSnapshot();
+    expect(finalSnapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(finalSnapshot.state.step).toBe("review");
+    expect(finalSnapshot.state.instanceType).toBe(DefaultInstanceType);
+    expect(finalSnapshot.state.hostname).toBe("");
+    expect(finalSnapshot.state.region).toBe("");
+    expect(deploymentFormView(finalSnapshot).submitting).toBe(false);
+  });
+
+  it("returns the active submission and ignores edits from a reentrant submitting listener", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    const stateBeforeSubmit = controller.getSnapshot().state;
+    let calls = 0;
+    const created: string[] = [];
+    const effects: DeploymentFormSubmitEffects = {
+      createDeployment: async () => {
+        calls += 1;
+        return Result.succeed({ id: "dep-1" });
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+    let reentered = false;
+    let notifications = 0;
+    let listenerSubmitting = false;
+    let listenerState: DeploymentFormState | undefined;
+    let listenerSubmission: Promise<void> | undefined;
+    const unsubscribe = controller.subscribe(() => {
+      notifications += 1;
+      const snapshot = controller.getSnapshot();
+      if (!reentered && snapshot.submitState.status === "submitting") {
+        reentered = true;
+        listenerSubmitting = deploymentFormView(snapshot).submitting;
+        listenerSubmission = controller.submit(effects);
+        controller.setHostname("changed.example.com");
+        controller.selectInstanceType("t3.small");
+        controller.setRegion("us-west-2");
+        controller.back();
+        controller.next();
+        listenerState = controller.getSnapshot().state;
+      }
+    });
+
+    const submission = controller.submit(effects);
+    expect(reentered).toBe(true);
+    expect(notifications).toBe(1);
+    expect(listenerSubmitting).toBe(true);
+    expect(listenerSubmission).toBe(submission);
+    expect(listenerState).toEqual(stateBeforeSubmit);
+    expect(controller.getSnapshot().state).toEqual(stateBeforeSubmit);
+
+    await Promise.resolve();
+    expect(calls).toBe(1);
+    expect(created).toEqual([]);
+    expect(deploymentFormView(controller.getSnapshot()).submitting).toBe(true);
+
+    await submission;
+    unsubscribe();
+
+    expect(calls).toBe(1);
+    expect(created).toEqual(["dep-1"]);
+    expect(notifications).toBe(2);
+    const finalSnapshot = controller.getSnapshot();
+    expect(finalSnapshot.state).toEqual(stateBeforeSubmit);
+    expect(finalSnapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(deploymentFormView(finalSnapshot).submitting).toBe(false);
+  });
+
+  it("ignores edits and navigation while a submission is pending", async () => {
+    const pending = deferred<Result.Result<{ readonly id: string }, unknown>>();
+    const controller = createDeploymentForm();
+    controller.selectInstanceType("t3.large");
+    advanceToStep(controller, "review");
+    controller.setRegion("eu-west-1");
+    const stateBeforeSubmit = controller.getSnapshot().state;
+    let notifications = 0;
+    const unsubscribe = controller.subscribe(() => {
+      notifications += 1;
+    });
+
+    const submission = controller.submit({
+      createDeployment: () => pending.promise,
+      onCreated: () => {},
+    });
+    const pendingSnapshot = controller.getSnapshot();
+    expect(notifications).toBe(1);
+    expect(pendingSnapshot.state).toEqual(stateBeforeSubmit);
+    expect(pendingSnapshot.submitState).toEqual({ status: "submitting" });
+
+    controller.selectInstanceType("t3.small");
+    controller.selectAccessMode("domain");
+    controller.setHostname("changed.example.com");
+    controller.setDnsMode("route53");
+    controller.setHostedZoneId("Z1234567890ABC");
+    controller.setRegion("us-west-2");
+    controller.useDefaultRegion();
+    controller.back();
+    controller.next();
+
+    expect(controller.getSnapshot()).toBe(pendingSnapshot);
+    expect(notifications).toBe(1);
+    expect(controller.getSnapshot().state).toEqual(stateBeforeSubmit);
+
+    pending.resolve(Result.succeed({ id: "dep-2" }));
+    await submission;
+    unsubscribe();
+    const finalSnapshot = controller.getSnapshot();
+    expect(finalSnapshot.state).toEqual(stateBeforeSubmit);
+    expect(finalSnapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(notifications).toBe(2);
+  });
+
+  it("keeps the submitting snapshot locked through onCreated and publishes idle after it returns", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    const requests: DeploymentRequest[] = [];
+    const created: string[] = [];
+    const createDeployment: DeploymentFormSubmitEffects["createDeployment"] =
+      async (request) => {
+        requests.push(request);
+        return Result.succeed({ id: `dep-${requests.length}` });
+      };
+    const firstEffects: DeploymentFormSubmitEffects = {
+      createDeployment,
+      onCreated: (id) => {
+        created.push(id);
+        const snapshot = controller.getSnapshot();
+        expect(snapshot.submitState).toEqual({ status: "submitting" });
+        const view = deploymentFormView(snapshot);
+        expect(view.submitting).toBe(true);
+        expect(view.submitFailure).toBeUndefined();
+        expect(snapshot.state.step).toBe("review");
+        expect(snapshot.state.hostname).toBe("");
+        expect(snapshot.state.instanceType).toBe(DefaultInstanceType);
+        expect(snapshot.state.region).toBe("");
+
+        controller.setHostname("ignored.example.com");
+        controller.selectInstanceType("t3.small");
+        controller.setRegion("us-west-2");
+        controller.back();
+        controller.next();
+
+        const afterIgnored = controller.getSnapshot();
+        expect(afterIgnored).toBe(snapshot);
+        expect(afterIgnored.submitState).toEqual({ status: "submitting" });
+        expect(afterIgnored.state.step).toBe("review");
+        expect(afterIgnored.state.hostname).toBe("");
+        expect(afterIgnored.state.instanceType).toBe(DefaultInstanceType);
+        expect(afterIgnored.state.region).toBe("");
+      },
+    };
+    const resubmitEffects: DeploymentFormSubmitEffects = {
+      createDeployment,
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+
+    await controller.submit(firstEffects);
+    expect(created).toEqual(["dep-1"]);
+    expect(requests).toHaveLength(1);
+    const afterSuccess = controller.getSnapshot();
+    expect(afterSuccess.state.step).toBe("review");
+    expect(afterSuccess.state.hostname).toBe("");
+    expect(afterSuccess.submitState).toEqual(initialDeploymentSubmitState);
+    expect(deploymentFormView(afterSuccess).submitting).toBe(false);
+
+    controller.setRegion("eu-west-1");
+    await controller.submit(resubmitEffects);
+
+    expect(created).toEqual(["dep-1", "dep-2"]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toHaveProperty("region");
+    expect(requests[1]?.region).toBe("eu-west-1");
+    expect(controller.getSnapshot().submitState).toEqual(
+      initialDeploymentSubmitState,
+    );
+  });
+
+  it("releases the lock and publishes idle when onCreated throws", async () => {
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    controller.setRegion("eu-west-1");
+    let calls = 0;
+    let onCreatedCalls = 0;
+    const submission = controller.submit({
+      createDeployment: async () => {
+        calls += 1;
+        return Result.succeed({ id: "dep-1" });
+      },
+      onCreated: () => {
+        onCreatedCalls += 1;
+        expect(controller.getSnapshot().submitState).toEqual({
+          status: "submitting",
+        });
+        expect(deploymentFormView(controller.getSnapshot()).submitting).toBe(
+          true,
+        );
+        throw new Error("onCreated failed");
+      },
+    });
+
+    await expect(submission).rejects.toThrow("onCreated failed");
+    expect(calls).toBe(1);
+    expect(onCreatedCalls).toBe(1);
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    expect(snapshot.state.step).toBe("review");
+    expect(snapshot.state.region).toBe("eu-west-1");
+    expect(deploymentFormView(snapshot).submitting).toBe(false);
+
+    controller.setRegion("us-west-2");
+    expect(controller.getSnapshot().state.region).toBe("us-west-2");
+    const requests: DeploymentRequest[] = [];
+    const created: string[] = [];
+    await controller.submit({
+      createDeployment: async (request) => {
+        requests.push(request);
+        return Result.succeed({ id: "dep-2" });
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.region).toBe("us-west-2");
+    expect(created).toEqual(["dep-2"]);
+    expect(controller.getSnapshot().submitState).toEqual(
+      initialDeploymentSubmitState,
+    );
+  });
+
+  it("keeps form values across connector failures, maps them with describeDeploymentFailure, and retries with current values", async () => {
+    const unreachable = new ConnectorUnreachable({ message: "unreachable" });
+    const timeout = new ConnectorTimeout({ message: "timed out" });
+    const outcomes: Array<Result.Result<{ readonly id: string }, unknown>> = [
+      Result.fail(unreachable),
+      Result.fail(timeout),
+      Result.succeed({ id: "dep-2" }),
+    ];
+    const requests: DeploymentRequest[] = [];
+    const created: string[] = [];
+    const controller = createDeploymentForm();
+    controller.selectInstanceType("t3.large");
+    advanceToStep(controller, "region");
+    controller.setRegion("eu-west-1");
+    advanceToStep(controller, "review");
+    const effects: DeploymentFormSubmitEffects = {
+      createDeployment: async (request) => {
+        requests.push(request);
+        const outcome = outcomes.shift();
+        if (outcome === undefined) {
+          throw new Error("unexpected submit");
+        }
+        return outcome;
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+
+    await controller.submit(effects);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toHaveProperty("region", "eu-west-1");
+    let snapshot = controller.getSnapshot();
+    expect(snapshot.state.step).toBe("review");
+    expect(snapshot.state.region).toBe("eu-west-1");
+    expect(snapshot.state.instanceType).toBe("t3.large");
+    expect(snapshot.fieldErrors).toEqual([]);
+    let view = deploymentFormView(snapshot);
+    expect(view.submitting).toBe(false);
+    expect(view.submitFailure).toEqual(describeDeploymentFailure(unreachable));
+    expect(view.submitFailure?.kind).toBe("unreachable");
+    expect(view.submitFailure?.message).toContain("Start the Local connector");
+    expect(created).toEqual([]);
+
+    controller.setRegion("us-west-2");
+    expect(
+      deploymentFormView(controller.getSnapshot()).submitFailure,
+    ).toBeUndefined();
+
+    await controller.submit(effects);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toHaveProperty("region", "us-west-2");
+    expect(requests[1]?.instanceType).toBe("t3.large");
+    snapshot = controller.getSnapshot();
+    expect(snapshot.state.region).toBe("us-west-2");
+    view = deploymentFormView(snapshot);
+    expect(view.submitFailure).toEqual(describeDeploymentFailure(timeout));
+    expect(view.submitFailure?.kind).toBe("timeout");
+    expect(view.submitFailure?.title).toContain("timed out");
+    expect(created).toEqual([]);
+
+    await controller.submit(effects);
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toEqual(requests[1]);
+    expect(created).toEqual(["dep-2"]);
+    snapshot = controller.getSnapshot();
+    expect(snapshot.state.region).toBe("us-west-2");
+    expect(snapshot.submitState).toEqual(initialDeploymentSubmitState);
+    view = deploymentFormView(snapshot);
+    expect(view.submitting).toBe(false);
+    expect(view.submitFailure).toBeUndefined();
+  });
+
+  it("reports an active deployment conflict without navigating and allows retry", async () => {
+    const conflict = new ConnectorConflict({
+      message: "A deployment is already queued or running",
+      kind: "active_operation",
+    });
+    const outcomes: Array<Result.Result<{ readonly id: string }, unknown>> = [
+      Result.fail(conflict),
+      Result.succeed({ id: "dep-3" }),
+    ];
+    const created: string[] = [];
+    const controller = createDeploymentForm();
+    advanceToStep(controller, "review");
+    const effects: DeploymentFormSubmitEffects = {
+      createDeployment: async () => {
+        const outcome = outcomes.shift();
+        if (outcome === undefined) {
+          throw new Error("unexpected submit");
+        }
+        return outcome;
+      },
+      onCreated: (id) => {
+        created.push(id);
+      },
+    };
+
+    await controller.submit(effects);
+
+    expect(created).toEqual([]);
+    const failedView = deploymentFormView(controller.getSnapshot());
+    expect(failedView.submitFailure).toEqual(
+      describeDeploymentFailure(conflict),
+    );
+    expect(failedView.submitFailure?.kind).toBe("conflict");
+    expect(failedView.submitFailure?.title).toContain("already active");
+    expect(failedView.submitFailure?.message).toContain("retry");
+    expect(failedView.submitFailure?.message).toContain("preserved");
+    expect(controller.getSnapshot().state.step).toBe("review");
+
+    await controller.submit(effects);
+
+    expect(created).toEqual(["dep-3"]);
+    expect(controller.getSnapshot().submitState).toEqual(
+      initialDeploymentSubmitState,
+    );
+    expect(
+      deploymentFormView(controller.getSnapshot()).submitFailure,
+    ).toBeUndefined();
+  });
+
+  it.each(thrownCreateDeploymentCases)(
+    "maps a createDeployment that %s to an unknown failure and releases the lock",
+    async (_label, createDeployment) => {
+      const controller = createDeploymentForm();
+      advanceToStep(controller, "review");
+      const stateBeforeSubmit = controller.getSnapshot().state;
+      const created: string[] = [];
+
+      await controller.submit({
+        createDeployment,
+        onCreated: (id) => {
+          created.push(id);
+        },
+      });
+
+      expect(created).toEqual([]);
+      const snapshot = controller.getSnapshot();
+      expect(snapshot.state).toEqual(stateBeforeSubmit);
+      expect(snapshot.submitState.status).toBe("failed");
+      const view = deploymentFormView(snapshot);
+      expect(view.submitting).toBe(false);
+      expect(view.submitFailure).toEqual(
+        describeDeploymentFailure(new Error("boom")),
+      );
+      expect(view.submitFailure?.kind).toBe("unknown");
+      expect(view.submitFailure?.title).toBe(
+        "Could not reach the Local connector",
+      );
+      expect(view.submitFailure?.message).toContain(
+        "Check that the Local connector is running, then retry.",
+      );
+      expect(view.submitFailure?.message).toContain(
+        "Your form values have been preserved.",
+      );
+
+      await controller.submit({
+        createDeployment: async () => Result.succeed({ id: "dep-after-error" }),
+        onCreated: (id) => {
+          created.push(id);
+        },
+      });
+
+      expect(created).toEqual(["dep-after-error"]);
+      expect(controller.getSnapshot().submitState).toEqual(
+        initialDeploymentSubmitState,
+      );
+      expect(
+        deploymentFormView(controller.getSnapshot()).submitFailure,
+      ).toBeUndefined();
+    },
+  );
+
+  it("partitions field and submit errors in deploymentFormView", async () => {
+    const controller = createDeploymentForm({
+      initialState: withFormState({
+        step: "review",
+        tlsMode: "auto",
+        hostname: "not a hostname",
+        dnsMode: "route53",
+        hostedZoneId: "bad-zone",
+        region: "bad-region",
+        instanceType: "not an instance",
+      }),
+    });
+    let calls = 0;
+    await controller.submit({
+      createDeployment: async () => {
+        calls += 1;
+        return Result.succeed({ id: "dep-1" });
+      },
+      onCreated: () => {},
+    });
+    expect(calls).toBe(0);
+    const snapshot = controller.getSnapshot();
+    const view = deploymentFormView(snapshot);
+    expect(view.hostnameError).toBe(invalidHostnameMessage);
+    expect(view.hostedZoneIdError).toBe(invalidHostedZoneIdMessage);
+    expect(view.regionError).toBe(invalidRegionMessage);
+    expect(view.otherStepErrors).toEqual([
+      { field: "instanceType", message: invalidInstanceTypeMessage },
+    ]);
+    expect(snapshot.fieldErrors).toHaveLength(4);
+    expect(view.submitting).toBe(false);
+    expect(view.submitFailure?.kind).toBe("validation");
+    expect(view.submitFailure?.fieldErrors).toEqual(snapshot.fieldErrors);
+    expect(view.state).toBe(snapshot.state);
   });
 });
 
@@ -629,207 +1438,11 @@ describe("deployment form errors", () => {
     expect(timeout.title).toContain("timed out");
     expect(timeout.message).toContain("Retry");
   });
-});
 
-const deferred = <A>() => {
-  let resolve: (value: A) => void = () => {};
-  const promise = new Promise<A>((settleResolve) => {
-    resolve = settleResolve;
-  });
-  return { promise, resolve };
-};
-
-const reviewFormState: DeploymentFormState = {
-  ...initialDeploymentFormState,
-  step: "review",
-  tlsMode: "auto",
-  hostname: "opencode.example.com",
-  instanceType: "t3.large",
-  region: "eu-west-1",
-};
-
-describe("deployment submission", () => {
-  it("prevents duplicate create requests while one is in flight", async () => {
-    const pending = deferred<Result.Result<{ readonly id: string }, unknown>>();
-    const states: DeploymentSubmitState[] = [];
-    const created: string[] = [];
-    let calls = 0;
-    const submitter = createDeploymentSubmitter({
-      createDeployment: () => {
-        calls += 1;
-        return pending.promise;
-      },
-      onChange: (state) => states.push(state),
-      onCreated: (id) => created.push(id),
+  it("targets the guarded deployment progress route", () => {
+    expect(deploymentProgressTarget("deployment-123")).toEqual({
+      to: "/deployments/$id",
+      params: { id: "deployment-123" },
     });
-
-    const first = submitter.submit(reviewFormState);
-    const second = submitter.submit(reviewFormState);
-
-    expect(calls).toBe(1);
-    expect(submitter.isSubmitting()).toBe(true);
-    expect(created).toEqual([]);
-    expect(states).toEqual([{ status: "submitting" }]);
-
-    pending.resolve(Result.succeed({ id: "dep-1" }));
-    await Promise.all([first, second]);
-
-    expect(calls).toBe(1);
-    expect(created).toEqual(["dep-1"]);
-    expect(submitter.isSubmitting()).toBe(false);
-    expect(submitter.getState()).toEqual(initialDeploymentSubmitState);
-  });
-
-  it("keeps form state after connector failures and retries from it", async () => {
-    const outcomes = [
-      Result.fail(new ConnectorUnreachable({ message: "unreachable" })),
-      Result.fail(new ConnectorTimeout({ message: "timed out" })),
-      Result.succeed({ id: "dep-2" }),
-    ];
-    const seenRequests: unknown[] = [];
-    const states: DeploymentSubmitState[] = [];
-    const created: string[] = [];
-    const submitter = createDeploymentSubmitter({
-      createDeployment: async (request) => {
-        seenRequests.push(request);
-        const next = outcomes.shift();
-        if (next === undefined) {
-          throw new Error("unexpected submit");
-        }
-        return next;
-      },
-      onChange: (state) => states.push(state),
-      onCreated: (id) => created.push(id),
-    });
-    const formSnapshot = { ...reviewFormState };
-
-    await submitter.submit(reviewFormState);
-    expect(seenRequests).toHaveLength(1);
-    expect(reviewFormState).toEqual(formSnapshot);
-    expect(submitter.getState().status).toBe("failed");
-    const firstFailure = submitter.getState();
-    if (firstFailure.status === "failed") {
-      expect(firstFailure.failure.kind).toBe("unreachable");
-      expect(firstFailure.failure.message).toContain(
-        "Start the Local connector",
-      );
-    } else {
-      throw new Error("expected failure state");
-    }
-
-    await submitter.submit(reviewFormState);
-    expect(seenRequests).toHaveLength(2);
-    const secondFailure = submitter.getState();
-    if (secondFailure.status === "failed") {
-      expect(secondFailure.failure.kind).toBe("timeout");
-      expect(secondFailure.failure.title).toContain("timed out");
-    } else {
-      throw new Error("expected failure state");
-    }
-
-    await submitter.submit(reviewFormState);
-    expect(seenRequests).toHaveLength(3);
-    expect(seenRequests[0]).toEqual(seenRequests[2]);
-    expect(created).toEqual(["dep-2"]);
-    expect(states.at(-1)).toEqual(initialDeploymentSubmitState);
-    expect(reviewFormState).toEqual(formSnapshot);
-  });
-
-  it("reports an active deployment conflict without navigating and allows retry", async () => {
-    const outcomes = [
-      Result.fail(
-        new ConnectorConflict({
-          message: "A deployment is already queued or running",
-          kind: "active_operation",
-        }),
-      ),
-      Result.succeed({ id: "dep-3" }),
-    ];
-    const created: string[] = [];
-    const submitter = createDeploymentSubmitter({
-      createDeployment: async () => {
-        const next = outcomes.shift();
-        if (next === undefined) {
-          throw new Error("unexpected submit");
-        }
-        return next;
-      },
-      onChange: () => {},
-      onCreated: (id) => created.push(id),
-    });
-
-    await submitter.submit(reviewFormState);
-    expect(created).toEqual([]);
-    const failed = submitter.getState();
-    if (failed.status !== "failed") {
-      throw new Error("expected failure state");
-    }
-    expect(failed.failure.kind).toBe("conflict");
-    expect(failed.failure.title).toContain("already active");
-    expect(failed.failure.message).toContain("retry");
-
-    await submitter.submit(reviewFormState);
-    expect(created).toEqual(["dep-3"]);
-    expect(submitter.getState()).toEqual(initialDeploymentSubmitState);
-  });
-
-  it("reports local validation failures inline without calling the connector", async () => {
-    const invalidState: DeploymentFormState = {
-      ...reviewFormState,
-      hostname: "Invalid Hostname",
-    };
-    const validationFailures: Array<readonly DeploymentFieldError[]> = [];
-    const created: string[] = [];
-    let calls = 0;
-    const submitter = createDeploymentSubmitter({
-      createDeployment: async () => {
-        calls += 1;
-        return Result.succeed({ id: "dep-4" });
-      },
-      onChange: () => {},
-      onCreated: (id) => created.push(id),
-      onValidationFailure: (errors) => validationFailures.push(errors),
-    });
-
-    await submitter.submit(invalidState);
-    expect(calls).toBe(0);
-    expect(created).toEqual([]);
-    expect(validationFailures).toHaveLength(1);
-    expect(
-      validationFailures[0]?.some((error) => error.field === "hostname"),
-    ).toBe(true);
-    const failed = submitter.getState();
-    if (failed.status !== "failed") {
-      throw new Error("expected failure state");
-    }
-    expect(failed.failure.kind).toBe("validation");
-    expect(failed.failure.title).toContain("Check deployment settings");
-    expect(failed.failure.message).toContain("preserved");
-    expect(
-      failed.failure.fieldErrors?.some((error) => error.field === "hostname"),
-    ).toBe(true);
-
-    await submitter.submit({
-      ...invalidState,
-      hostname: "opencode.example.com",
-    });
-    expect(calls).toBe(1);
-    expect(created).toEqual(["dep-4"]);
-  });
-
-  it("returns field errors from the final submit validation", () => {
-    const validation = validateDeploymentRequestForSubmit(reviewFormState);
-    expect(Result.isSuccess(validation)).toBe(true);
-
-    const invalid = validateDeploymentRequestForSubmit({
-      ...reviewFormState,
-      instanceType: "not an instance",
-    });
-    if (Result.isSuccess(invalid)) {
-      throw new Error("expected validation failure");
-    }
-    expect(
-      invalid.failure.some((error) => error.field === "instanceType"),
-    ).toBe(true);
   });
 });

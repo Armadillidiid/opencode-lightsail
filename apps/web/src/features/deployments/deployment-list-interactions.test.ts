@@ -1,22 +1,18 @@
-// @vitest-environment happy-dom
 import { RegistryContext } from "@effect/atom-react";
-import {
-  makeConnectorStorage,
-  type ConnectorKeyValueStorage,
-} from "@opencode-bazook/client-runtime";
 import type { DeploymentSummary } from "@opencode-bazook/contracts";
-import { Redacted } from "effect";
-import { AtomRegistry } from "effect/reactivity";
-import { act, createElement, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createConnectorAtoms } from "#/lib/connector.ts";
+import { deferred } from "../../../test/async.ts";
+import {
+  createConnectorTestHarness,
+  jsonResponse,
+  testConnectorToken as token,
+  type ConnectorTestHarness,
+} from "../../../test/connector-harness.ts";
+import { findButtonByText } from "../../../test/dom.ts";
+import { act, render, waitForText } from "../../../test/render.ts";
 import { DeploymentListView } from "./DeploymentListView.tsx";
 import { useDeploymentList } from "./hooks/use-deployment-list.ts";
-
-Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-
-const token = "A".repeat(43);
 
 const summary = (
   id: string,
@@ -40,41 +36,7 @@ const summary = (
   ...overrides,
 });
 
-const jsonResponse = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-const deferred = <A>() => {
-  let resolve: (value: A) => void = () => {};
-  const promise = new Promise<A>((settleResolve) => {
-    resolve = settleResolve;
-  });
-  return { promise, resolve };
-};
-
-const makeFakeStorage = () => {
-  const data = new Map<string, string>();
-  const calls: string[] = [];
-  const storage: ConnectorKeyValueStorage = {
-    getItem: (key) => {
-      calls.push("get:" + key);
-      return data.get(key) ?? null;
-    },
-    setItem: (key, value) => {
-      calls.push("set:" + key);
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      calls.push("remove:" + key);
-      data.delete(key);
-    },
-  };
-  return { storage, data, calls };
-};
-
-type ConnectorAtoms = ReturnType<typeof createConnectorAtoms>;
+type ConnectorAtoms = ConnectorTestHarness["atoms"];
 
 const ListProbe = ({
   atom,
@@ -95,120 +57,9 @@ const ListProbe = ({
   });
 };
 
-interface RecordedRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly authorization: string | null;
-}
-
-const createListHarness = (
-  handler: (request: RecordedRequest) => Response | Promise<Response>,
-) => {
-  const fake = makeFakeStorage();
-  makeConnectorStorage(fake.storage).save({
-    token: Redacted.make(token),
-    port: 48456,
-  });
-  fake.calls.length = 0;
-  const requests: RecordedRequest[] = [];
-  const fetchImpl: typeof globalThis.fetch = async (input, init) => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    const request: RecordedRequest = {
-      method: init?.method ?? "GET",
-      url,
-      authorization: new Headers(init?.headers).get("authorization"),
-    };
-    requests.push(request);
-    return handler(request);
-  };
-  const atoms = createConnectorAtoms({
-    sessionStorage: fake.storage,
-    fetch: fetchImpl,
-  });
-  const registry = AtomRegistry.make();
-  return { atoms, registry, fake, requests };
-};
-
-const render = async (
-  element: ReactNode,
-): Promise<{
-  readonly container: HTMLElement;
-  readonly unmount: () => Promise<void>;
-}> => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(element);
-  });
-  let unmounted = false;
-  return {
-    container,
-    unmount: async () => {
-      if (unmounted) {
-        return;
-      }
-      unmounted = true;
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
-    },
-  };
-};
-
-const flush = async () => {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-};
-
-const waitForText = async (
-  container: HTMLElement,
-  text: string,
-): Promise<void> => {
-  const deadline = Date.now() + 1_000;
-  while (!container.textContent.includes(text) && Date.now() < deadline) {
-    await flush();
-  }
-  expect(container.textContent).toContain(text);
-};
-
-const findButton = (
-  container: HTMLElement,
-  label: string,
-): HTMLButtonElement => {
-  const button = [...container.querySelectorAll("button")].find((candidate) =>
-    candidate.textContent.includes(label),
-  );
-  if (button === undefined) {
-    throw new Error("Button not found: " + label);
-  }
-  return button;
-};
-
-const renderedCleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-  while (renderedCleanups.length > 0) {
-    const cleanup = renderedCleanups.pop();
-    await cleanup?.();
-  }
+afterEach(() => {
   vi.restoreAllMocks();
 });
-
-const renderTracked = async (element: ReactNode) => {
-  const rendered = await render(element);
-  renderedCleanups.push(rendered.unmount);
-  return rendered;
-};
 
 describe("deployment list interactions", () => {
   it("loads deployment summaries, renders rows, and opens row and create actions", async () => {
@@ -222,13 +73,13 @@ describe("deployment list interactions", () => {
       "2026-02-01T00:00:00.000Z",
       { status: "succeeded", phase: "finalizing" },
     );
-    const { atoms, registry, requests } = createListHarness(
+    const { atoms, registry, requests } = createConnectorTestHarness(
       () => pending.promise,
     );
     const onCreate = vi.fn();
     const onOpenDeployment = vi.fn();
     try {
-      const { container } = await renderTracked(
+      await using screen = await render(
         createElement(
           RegistryContext.Provider,
           { value: registry },
@@ -239,6 +90,7 @@ describe("deployment list interactions", () => {
           }),
         ),
       );
+      const { container } = screen;
       expect(container.textContent).toContain("Loading deployments");
       expect(requests).toHaveLength(1);
       expect(requests[0]?.url).toBe("http://127.0.0.1:48456/deployments");
@@ -268,7 +120,7 @@ describe("deployment list interactions", () => {
       expect(onOpenDeployment).toHaveBeenCalledWith(newer.id);
 
       await act(async () => {
-        findButton(container, "New deployment").click();
+        findButtonByText(container, "New deployment").click();
       });
       expect(onCreate).toHaveBeenCalledTimes(1);
     } finally {
@@ -283,7 +135,7 @@ describe("deployment list interactions", () => {
       { status: "succeeded", phase: "finalizing" },
     );
     let calls = 0;
-    const { atoms, registry, requests } = createListHarness(() => {
+    const { atoms, registry, requests } = createConnectorTestHarness(() => {
       calls += 1;
       if (calls === 1) {
         return new Response("boom", { status: 500 });
@@ -291,7 +143,7 @@ describe("deployment list interactions", () => {
       return jsonResponse([recovered]);
     });
     try {
-      const { container } = await renderTracked(
+      await using screen = await render(
         createElement(
           RegistryContext.Provider,
           { value: registry },
@@ -302,11 +154,12 @@ describe("deployment list interactions", () => {
           }),
         ),
       );
+      const { container } = screen;
       await waitForText(container, "Could not load deployments");
       expect(requests).toHaveLength(1);
 
       await act(async () => {
-        findButton(container, "Retry").click();
+        findButtonByText(container, "Retry").click();
       });
       await waitForText(container, recovered.id);
       expect(requests).toHaveLength(2);
@@ -328,12 +181,14 @@ describe("deployment list interactions", () => {
       "2026-02-01T00:00:00.000Z",
     );
     let calls = 0;
-    const { atoms, registry, fake, requests } = createListHarness(() => {
-      calls += 1;
-      return jsonResponse(calls === 1 ? [first] : [second]);
-    });
+    const { atoms, registry, fake, requests } = createConnectorTestHarness(
+      () => {
+        calls += 1;
+        return jsonResponse(calls === 1 ? [first] : [second]);
+      },
+    );
     try {
-      const firstRender = await render(
+      await using firstRender = await render(
         createElement(
           RegistryContext.Provider,
           { value: registry },
@@ -348,7 +203,7 @@ describe("deployment list interactions", () => {
       expect(requests).toHaveLength(1);
       await firstRender.unmount();
 
-      const secondRender = await renderTracked(
+      await using secondRender = await render(
         createElement(
           RegistryContext.Provider,
           { value: registry },

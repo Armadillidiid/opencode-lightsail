@@ -1,10 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import type { GetParameterCommand } from "@aws-sdk/client-ssm";
-import {
-  createSsmSecretsAdapter,
-  parseOpenCodePassword,
-} from "../src/deployments/ssm.ts";
+import { createSsmSecretsAdapter } from "../src/deployments/ssm.ts";
 
 const input = {
   region: "eu-west-2",
@@ -163,18 +160,4 @@ describe("SSM secrets adapter", () => {
         }
       }),
   );
-});
-
-describe("parseOpenCodePassword", () => {
-  it("parses only the first OPENCODE_PASSWORD line and strips CR", () => {
-    assert.strictEqual(
-      parseOpenCodePassword(
-        "PROVIDER_KEY=abc\r\nOPENCODE_PASSWORD=generated-pass\r\nOTHER=1\nOPENCODE_PASSWORD=second",
-      ),
-      "generated-pass",
-    );
-    assert.isUndefined(parseOpenCodePassword("PROVIDER_KEY=only"));
-    assert.isUndefined(parseOpenCodePassword("OPENCODE_PASSWORD="));
-    assert.isUndefined(parseOpenCodePassword("OPENCODE_PASSWORD=\r\n"));
-  });
 });

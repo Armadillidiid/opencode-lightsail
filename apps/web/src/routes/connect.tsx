@@ -1,6 +1,5 @@
 import { Navigate, createFileRoute } from "@tanstack/react-router";
 import { Spinner } from "#/components/ui/spinner.tsx";
-import { connectHandoffRedirect } from "#/features/connector/route-gate.ts";
 import { useConnector } from "#/features/connector/use-connector.ts";
 
 export const Route = createFileRoute("/connect")({
@@ -8,8 +7,8 @@ export const Route = createFileRoute("/connect")({
 });
 
 function ConnectHandoffRoute() {
-  const { state } = useConnector();
-  const redirectTo = connectHandoffRedirect(state);
+  const { state, lifecycle } = useConnector();
+  const redirectTo = lifecycle.route.connectHandoffRedirect;
 
   if (redirectTo !== undefined) {
     return <Navigate to="/" replace />;

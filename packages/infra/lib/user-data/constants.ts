@@ -3,6 +3,7 @@ export const TAILSCALE_BOOTSTRAP_ASSET = "bootstrap-tailscale.sh";
 export const TAILSCALE_SETUP_SCRIPT_ASSET = "tailscale-setup.sh";
 export const COMMON_HELPER_ASSET = "opencode-common.sh";
 export const CLOUDFORMATION_SIGNAL_ASSET = "cloudformation-signal.sh";
+export const USER_DATA_STUB_ASSET = "user-data-stub.sh";
 /** Placeholder comment in bootstrap.sh replaced with opencode-common.sh source. */
 export const COMMON_HELPERS_PLACEHOLDER = "# __COMMON_HELPERS__";
 /** Placeholder comment in bootstraps and the user-data stub replaced with the shared signal fragment. */

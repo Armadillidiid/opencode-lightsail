@@ -60,3 +60,14 @@ New dependencies should be added to the root `pnpm-workspace.yaml` catalog and r
 ## Tooling
 
 Lint, format, typecheck, and tests are configured at the repo root. Web UI components in `src/components/ui/` are excluded from oxlint (but still formatted). Use root scripts and filters rather than adding local tool configurations.
+
+## Interaction test helpers
+
+Renderer interaction tests use `// @vitest-environment happy-dom` and the shared helpers in `test/`:
+
+- `test/render.ts` exports a disposable `render` screen, `act`, `flush`, `waitFor`, and `waitForText`. Hold a screen with `await using screen = await render(element)` so React unmounts and the container is removed even when a test fails.
+- `test/connector-harness.ts` creates fake connector storage, saves a test session, records fetch requests, and returns connector atoms with an `AtomRegistry`; tests still dispose their registry in `finally`.
+- `test/async.ts` provides deferred promises.
+- `test/dom.ts` and `test/alert-dialog.ts` provide shared button, input, and alert-dialog interaction helpers.
+
+Keep scenario-specific fixtures, assertions, and domain setup local to each test file.

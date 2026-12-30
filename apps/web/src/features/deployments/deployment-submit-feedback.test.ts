@@ -1,4 +1,4 @@
-import { ConnectorConflict } from "@opencode-bazook/client-runtime";
+import { ConnectorConflict } from "@opencode-bazook/client-runtime/connector/failure";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";

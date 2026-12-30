@@ -34,7 +34,15 @@ export interface SsmSecretsAdapter {
 export class SsmSecrets extends Context.Service<
   SsmSecrets,
   SsmSecretsAdapter
->()("opencode-bazook/server/SsmSecrets") {}
+>()("opencode-bazook/server/SsmSecrets") {
+  static readonly layer: Layer.Layer<SsmSecrets> = Layer.effect(
+    SsmSecrets,
+    Effect.acquireRelease(
+      Effect.sync(() => createSsmSecretsAdapter()),
+      (adapter) => adapter.dispose?.() ?? Effect.void,
+    ),
+  );
+}
 
 export interface SecretsParameterResponseLike {
   readonly Parameter?:
@@ -152,30 +160,4 @@ export const createSsmSecretsAdapter = (
     ),
     dispose,
   };
-};
-
-export const SsmSecretsLive: Layer.Layer<SsmSecrets> = Layer.effect(
-  SsmSecrets,
-  Effect.acquireRelease(
-    Effect.sync(() => createSsmSecretsAdapter()),
-    (adapter) => adapter.dispose?.() ?? Effect.void,
-  ),
-);
-
-const passwordLinePrefix = "OPENCODE_PASSWORD=";
-
-/**
- * Parse only the OPENCODE_PASSWORD= line from the Secrets parameter value,
- * matching read_opencode_password in opencode-common.sh (first matching line,
- * CR stripped). Returns undefined when the line is absent or empty.
- */
-export const parseOpenCodePassword = (value: string): string | undefined => {
-  const line = value
-    .split("\n")
-    .find((entry) => entry.startsWith(passwordLinePrefix));
-  if (line === undefined) {
-    return undefined;
-  }
-  const password = line.slice(passwordLinePrefix.length).replaceAll("\r", "");
-  return password.length === 0 ? undefined : password;
 };

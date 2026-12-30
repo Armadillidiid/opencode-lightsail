@@ -5,7 +5,7 @@ import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
 export const ConnectorUnauthorizedReason = Schema.Literals([
   "missing_credential",
   "invalid_credential",
-]);
+]).annotate({ identifier: "Connector.UnauthorizedReason" });
 export type ConnectorUnauthorizedReason =
   typeof ConnectorUnauthorizedReason.Type;
 
@@ -13,7 +13,7 @@ export const ConnectorForbiddenReason = Schema.Literals([
   "host_not_allowed",
   "origin_not_allowed",
   "request_site_not_allowed",
-]);
+]).annotate({ identifier: "Connector.ForbiddenReason" });
 export type ConnectorForbiddenReason = typeof ConnectorForbiddenReason.Type;
 
 export class ConnectorUnauthorized extends Schema.TaggedError<ConnectorUnauthorized>()(

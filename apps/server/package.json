@@ -24,7 +24,7 @@
     "build": "vite build --config vite.build.config.ts",
     "prepack": "pnpm run build",
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
-    "test": "vitest run",
+    "test": "vitest run --config ../../vitest.config.ts --project server",
     "test:bin": "node scripts/smoke-packed-bin.ts",
     "test:bin:artifact": "node scripts/smoke-packed-bin.ts --artifact-only"
   },

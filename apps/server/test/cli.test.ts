@@ -10,14 +10,11 @@ import {
   isAffirmativeAnswer,
   promptClackConfirm,
   promptConfirm,
-} from "../src/auth/consent.ts";
-import {
-  buildHandoffUrl,
-  cliUsage,
-  makeServerTeardown,
-  parseCliArgs,
-  runCli,
-} from "../src/cli.ts";
+} from "../src/auth/terminal-prompts.ts";
+import { cliUsage, parseCliArgs } from "../src/cli/args.ts";
+import { buildHandoffUrl } from "../src/cli/handoff.ts";
+import { makeServerTeardown } from "../src/cli/server-process.ts";
+import { runCli } from "../src/cli.ts";
 import {
   createOutput,
   makeDeps,

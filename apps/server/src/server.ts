@@ -1,6 +1,11 @@
 import { NodeHttpServer } from "@effect/platform-node";
-import { Effect, Layer, Redacted } from "effect";
-import { HttpRouter } from "effect/http";
+import { Effect, Layer, Redacted, type FileSystem, type Path } from "effect";
+import {
+  type Etag,
+  type HttpPlatform,
+  HttpRouter,
+  type HttpServerError,
+} from "effect/http";
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 import { createServer } from "node:http";
 import {
@@ -21,20 +26,22 @@ import { ConnectorVersion } from "./version.ts";
 import { ConnectorAuthLive } from "./auth/middleware.ts";
 import { ConnectorToken } from "./auth/token.ts";
 import { AwsIdentity, type AwsIdentityService } from "./aws/identity.ts";
-import { CdkToolkitLive } from "./deployments/cdk-toolkit.ts";
-import {
-  DeploymentService,
-  DeploymentServiceLive,
-} from "./deployments/service.ts";
-import { SsmSecretsLive } from "./deployments/ssm.ts";
+import { DeploymentService } from "./deployments/service.ts";
 import { ConnectorConfig, type ConnectorConfigService } from "./config.ts";
-import { defectResponseLayer, schemaErrorLayer } from "./http/errors.ts";
+import {
+  toConnectorCreateDeploymentError,
+  toConnectorDeleteDeploymentError,
+  toConnectorNotFound,
+  toConnectorRevealDeploymentPasswordError,
+} from "./http/errors.ts";
+import { schemaErrorLayer } from "./http/failed-request.ts";
 import {
   HeaderRedactionLive,
   RedactedLoggerLive,
   UrlRedactionLive,
 } from "./http/logging.ts";
 import { nodeRawRequestTarget } from "./http/request-target-adapters.ts";
+import type { RawRequestTargetReader } from "./http/request-target.ts";
 import {
   makeConnectorSecurityLayer,
   makeConnectorSecurityPolicy,
@@ -88,7 +95,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
           yield* ConnectorPrincipal;
           const identity = yield* AwsIdentity;
           const deployments = yield* DeploymentService;
-          return yield* deployments.create(payload, identity);
+          return yield* deployments
+            .create(payload, identity)
+            .pipe(Effect.mapError(toConnectorCreateDeploymentError));
         },
       ),
       listDeployments: Effect.fn("ConnectorHandlers.listDeployments")(
@@ -112,7 +121,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
         > {
           yield* ConnectorPrincipal;
           const deployments = yield* DeploymentService;
-          return yield* deployments.delete(params.id);
+          return yield* deployments
+            .delete(params.id)
+            .pipe(Effect.mapError(toConnectorDeleteDeploymentError));
         },
       ),
       getDeployment: Effect.fn("ConnectorHandlers.getDeployment")(function* ({
@@ -125,9 +136,13 @@ export const ConnectorHandlers = HttpApiBuilder.group(
       > {
         yield* ConnectorPrincipal;
         const deployments = yield* DeploymentService;
-        return yield* deployments.get(params.id, {
-          ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
-        });
+        return yield* deployments
+          .get(params.id, {
+            ...(query.afterSeq === undefined
+              ? {}
+              : { afterSeq: query.afterSeq }),
+          })
+          .pipe(Effect.mapError(toConnectorNotFound));
       }),
       revealDeploymentPassword: Effect.fn(
         "ConnectorHandlers.revealDeploymentPassword",
@@ -140,7 +155,9 @@ export const ConnectorHandlers = HttpApiBuilder.group(
       > {
         yield* ConnectorPrincipal;
         const deployments = yield* DeploymentService;
-        const body = yield* deployments.revealPassword(params.id);
+        const body = yield* deployments
+          .revealPassword(params.id)
+          .pipe(Effect.mapError(toConnectorRevealDeploymentPasswordError));
         return HttpApiSchema.withHeaders({
           body,
           headers: { "cache-control": "no-store" },
@@ -158,43 +175,91 @@ export const ApiLive = HttpApiBuilder.layer(Api).pipe(
   Layer.provide([SystemLive, ConnectorApiLive]),
 );
 
-export const SecurityLive = Layer.unwrap(
-  Effect.map(ConnectorConfig, (config) =>
-    makeConnectorSecurityLayer(
-      makeConnectorSecurityPolicy({
-        host: config.host,
-        port: config.port,
-        allowedOrigins: config.allowedOrigins,
-      }),
-      nodeRawRequestTarget,
+const makeSecurityLive = (
+  rawRequestTarget: RawRequestTargetReader,
+): Layer.Layer<never, never, ConnectorConfig | HttpRouter.HttpRouter> =>
+  Layer.unwrap(
+    Effect.map(ConnectorConfig, (config) =>
+      makeConnectorSecurityLayer(
+        makeConnectorSecurityPolicy({
+          host: config.host,
+          port: config.port,
+          allowedOrigins: config.allowedOrigins,
+        }),
+        rawRequestTarget,
+      ),
     ),
-  ),
-);
+  );
 
-export const AppLive = Layer.mergeAll(
-  ApiLive,
-  SecurityLive,
-  defectResponseLayer,
-  UrlRedactionLive,
-  HeaderRedactionLive,
-  RedactedLoggerLive,
-);
+export const SecurityLive = makeSecurityLive(nodeRawRequestTarget);
+
+const makeAppLive = (rawRequestTarget: RawRequestTargetReader) =>
+  Layer.mergeAll(
+    ApiLive,
+    makeSecurityLive(rawRequestTarget),
+    UrlRedactionLive,
+    HeaderRedactionLive,
+    RedactedLoggerLive,
+  );
+
+export const AppLive = makeAppLive(nodeRawRequestTarget);
+
+export interface AppLayerOptions {
+  readonly token: string | Redacted.Redacted<string>;
+  readonly config: ConnectorConfigService;
+  readonly identity: AwsIdentityService;
+  /**
+   * Replaceable DeploymentService layer. Defaults to the production
+   * DeploymentService backed by the CDK Toolkit and SSM Secrets adapters.
+   */
+  readonly deploymentService?: Layer.Layer<DeploymentService>;
+  /**
+   * Request-target reader used by the global security middleware. Production
+   * defaults to the Node raw request target; in-process web handlers use
+   * webRawRequestTarget.
+   */
+  readonly rawRequestTarget?: RawRequestTargetReader;
+}
+
+export type AppLayer = Layer.Layer<
+  never,
+  never,
+  | Etag.Generator
+  | FileSystem.FileSystem
+  | HttpPlatform.HttpPlatform
+  | HttpRouter.HttpRouter
+  | Path.Path
+>;
+
+/**
+ * Compose the connector HTTP app with explicit token, config, identity, and
+ * replaceable DeploymentService layers. Production supplies the default
+ * DeploymentService stack; tests inject deterministic service layers.
+ */
+export const makeAppLayer = ({
+  token,
+  config,
+  identity,
+  deploymentService = DeploymentService.layer,
+  rawRequestTarget = nodeRawRequestTarget,
+}: AppLayerOptions): AppLayer =>
+  makeAppLive(rawRequestTarget).pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(AwsIdentity.layerOf(identity), deploymentService),
+    ),
+    Layer.provide(ConnectorToken.layerOf(token)),
+    Layer.provide(Layer.succeed(ConnectorConfig, config)),
+  );
 
 /** Serve the API on the already-resolved connector config. */
 export const makeServerLiveForToken = (
   token: string | Redacted.Redacted<string>,
   config: ConnectorConfigService,
   identity: AwsIdentityService,
-) =>
-  HttpRouter.serve(AppLive).pipe(
-    Layer.provide(
-      DeploymentServiceLive.pipe(
-        Layer.provide(Layer.mergeAll(CdkToolkitLive, SsmSecretsLive)),
-      ),
-    ),
-    Layer.provide(AwsIdentity.layerOf(identity)),
-    Layer.provide(ConnectorToken.layerOf(token)),
-    Layer.provide(Layer.succeed(ConnectorConfig, config)),
+): Layer.Layer<never, HttpServerError.ServeError, never> =>
+  HttpRouter.serve(makeAppLayer({ token, config, identity }), {
+    disableLogger: true,
+  }).pipe(
     Layer.provide(
       NodeHttpServer.layer(createServer, {
         host: config.host,

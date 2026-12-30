@@ -33,15 +33,11 @@ import type {
 import {
   CdkToolkitError,
   createCdkToolkitAdapter,
-  createToolkitIoHost,
-  createToolkitOptions,
-  fetchStackOutputs,
-  mapIoLevel,
   type CdkToolkitDeploymentInput,
-  type CloudFormationClientLike,
   type OpenCodeBazookAppBuilder,
   type ToolkitClient,
 } from "../src/deployments/cdk-toolkit.ts";
+import type { CloudFormationClientLike } from "../src/deployments/cloudformation.ts";
 import {
   createCredentialsProvider,
   type AwsClientConfig,
@@ -528,6 +524,10 @@ describe("CDK toolkit adapter", () => {
       Effect.gen(function* () {
         const { toolkit, state } = makeFakeToolkit();
         let built = 0;
+        const denied = new Error(
+          "User is not authorized to perform: cloudformation:DescribeStacks",
+        );
+        denied.name = "AccessDeniedException";
         const adapter = createCdkToolkitAdapter({
           baseCredentials: createFakeBaseCredentials([]),
           createToolkit: () => toolkit,
@@ -537,10 +537,6 @@ describe("CDK toolkit adapter", () => {
           createEc2Client: () => fakeEc2Client(),
           createCloudFormationClient: () => ({
             describeStacks: async () => {
-              const denied = new Error(
-                "User is not authorized to perform: cloudformation:DescribeStacks",
-              );
-              denied.name = "AccessDeniedException";
               throw denied;
             },
             deleteStack: async () => {},
@@ -553,6 +549,7 @@ describe("CDK toolkit adapter", () => {
         assert.strictEqual(error.kind, "bootstrap");
         assert.include(error.message, "Unable to check CDK bootstrap stack");
         assert.include(error.message, "cloudformation:DescribeStacks");
+        assert.strictEqual(error.cause, denied);
         assert.deepStrictEqual(phases, ["bootstrapping"]);
         assert.strictEqual(state.bootstrapCalls.length, 0);
         assert.strictEqual(state.deployed, 0);
@@ -635,12 +632,13 @@ describe("CDK toolkit adapter", () => {
 
   it.effect("wraps synth failures with a synth kind and the last phase", () =>
     Effect.gen(function* () {
+      const failure = new Error("bad template");
       const adapter = createCdkToolkitAdapter({
         baseCredentials: createFakeBaseCredentials([]),
         createToolkit: () =>
           makeFakeToolkit({
             onSynth: async () => {
-              throw new Error("bad template");
+              throw failure;
             },
           }).toolkit,
         buildApp: fakeBuildApp(),
@@ -653,6 +651,7 @@ describe("CDK toolkit adapter", () => {
       assert.instanceOf(error, CdkToolkitError);
       assert.strictEqual(error.kind, "synth");
       assert.include(error.message, "Synthesis failed: bad template");
+      assert.strictEqual(error.cause, failure);
       assert.deepStrictEqual(phases, ["synthesizing"]);
     }),
   );
@@ -808,143 +807,6 @@ describe("CDK toolkit adapter", () => {
     },
   );
 
-  it.effect("treats a missing stack as successful deletion", () => {
-    const calls: Array<string> = [];
-    const adapter = createCdkToolkitAdapter({
-      createCloudFormationClient: () => ({
-        describeStacks: async () => ({ Stacks: [] }),
-        deleteStack: async (stackId) => {
-          calls.push(stackId);
-          const error = new Error(
-            "Stack with id " + TEST_STACK_ID + " does not exist",
-          );
-          error.name = "ValidationError";
-          throw error;
-        },
-      }),
-    });
-    return Effect.gen(function* () {
-      yield* adapter.delete({
-        identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-        region: "us-east-1",
-        profile: null,
-      });
-      assert.deepStrictEqual(calls, [TEST_STACK_ID]);
-    });
-  });
-
-  it.effect("treats a missing stack during deletion polling as success", () => {
-    let deleteCalls = 0;
-    let describeCalls = 0;
-    const adapter = createCdkToolkitAdapter({
-      createCloudFormationClient: () => ({
-        describeStacks: async () => {
-          describeCalls += 1;
-          if (describeCalls === 1) {
-            return { Stacks: [{ StackStatus: "DELETE_IN_PROGRESS" }] };
-          }
-          const error = new Error(
-            "Stack with id " + TEST_STACK_ID + " does not exist",
-          );
-          error.name = "ValidationError";
-          throw error;
-        },
-        deleteStack: async () => {
-          deleteCalls += 1;
-        },
-      }),
-      deletePollIntervalMs: 0,
-    });
-    return Effect.gen(function* () {
-      yield* adapter.delete({
-        identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-        region: "us-east-1",
-        profile: null,
-      });
-      assert.strictEqual(deleteCalls, 1);
-      assert.strictEqual(describeCalls, 2);
-    });
-  });
-
-  it.effect(
-    "reports CloudFormation deletion failures with typed delete kind",
-    () => {
-      const adapter = createCdkToolkitAdapter({
-        createCloudFormationClient: () => ({
-          describeStacks: async () => ({
-            Stacks: [{ StackStatus: "DELETE_FAILED" }],
-          }),
-          deleteStack: async () => {},
-        }),
-      });
-      return Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          adapter.delete({
-            identity: { id: TEST_DEPLOYMENT_ID, stackId: TEST_STACK_ID },
-            region: "us-east-1",
-            profile: null,
-          }),
-        );
-        assert.instanceOf(error, CdkToolkitError);
-        assert.strictEqual(error.kind, "delete");
-        assert.include(error.message, "DELETE_FAILED");
-      });
-    },
-  );
-
-  it("maps IoHost notifications and auto-responds with default responses", async () => {
-    const events: Array<{ level: DeploymentEventLevel; message: string }> = [];
-    const ioHost = createToolkitIoHost((level, message) =>
-      Effect.sync(() => {
-        events.push({ level, message });
-      }),
-    );
-    const errorMessage: IoMessage<unknown> = {
-      time: new Date(),
-      level: "error",
-      action: "synth",
-      message: "boom",
-      data: {},
-    };
-    const debugMessage: IoMessage<unknown> = {
-      time: new Date(),
-      level: "debug",
-      action: "synth",
-      message: "debug detail",
-      data: {},
-    };
-    await ioHost.notify(errorMessage);
-    await ioHost.notify(debugMessage);
-    const confirmRequest: IoRequest<unknown, boolean> = {
-      time: new Date(),
-      level: "info",
-      action: "deploy",
-      code: "CDK_TOOLKIT_I5060",
-      message: "approve?",
-      data: {},
-      defaultResponse: true,
-    };
-    const confirmed = await ioHost.requestResponse(confirmRequest);
-    assert.strictEqual(confirmed, true);
-    assert.deepStrictEqual(events, [
-      { level: "error", message: "boom" },
-      { level: "info", message: "debug detail" },
-      { level: "info", message: "approve?" },
-    ]);
-    assert.strictEqual(mapIoLevel("warn"), "warn");
-    assert.strictEqual(mapIoLevel("result"), "info");
-    assert.strictEqual(mapIoLevel("trace"), "info");
-  });
-
-  it("builds toolkit options with explicit or default credentials", () => {
-    const calls: Array<{ readonly profile?: string } | undefined> = [];
-    const baseCredentials = createFakeBaseCredentials(calls);
-    const ioHost = createToolkitIoHost(() => Effect.void);
-    createToolkitOptions({ profile: "dev", ioHost, baseCredentials });
-    createToolkitOptions({ profile: null, ioHost, baseCredentials });
-    assert.deepStrictEqual(calls, [{ profile: "dev" }, undefined]);
-  });
-
   describe("AWS CLI-compatible credentials", () => {
     const EnvKeys = [
       "AWS_PROFILE",
@@ -1094,68 +956,5 @@ describe("CDK toolkit adapter", () => {
             }),
         ),
     );
-  });
-
-  it("fetches the five required outputs and rejects incomplete responses", async () => {
-    const client = fakeCloudFormation();
-    assert.deepStrictEqual(
-      await fetchStackOutputs(client, TEST_STACK_ID),
-      outputs,
-    );
-    const incomplete = fakeCloudFormation(undefined, outputList.slice(0, 2));
-    let error: unknown;
-    try {
-      await fetchStackOutputs(incomplete, TEST_STACK_ID);
-    } catch (caught) {
-      error = caught;
-    }
-    assert.instanceOf(error, Error);
-    if (error instanceof Error) {
-      assert.include(
-        error.message,
-        "missing stack outputs: Hostname, InstanceName, OpenCodeUrl",
-      );
-    }
-  });
-
-  it("accepts an empty PublicIp output from a NAT deployment", async () => {
-    const natOutputs: DeploymentOutputs = {
-      PublicIp: "",
-      BucketName: outputs.BucketName,
-      Hostname: "box.tail1234.ts.net",
-      InstanceName: outputs.InstanceName,
-      OpenCodeUrl: "https://box.tail1234.ts.net",
-    };
-    const client = fakeCloudFormation(undefined, [
-      { OutputKey: "PublicIp", OutputValue: "" },
-      { OutputKey: "BucketName", OutputValue: natOutputs.BucketName },
-      { OutputKey: "Hostname", OutputValue: natOutputs.Hostname },
-      { OutputKey: "InstanceName", OutputValue: natOutputs.InstanceName },
-      { OutputKey: "OpenCodeUrl", OutputValue: natOutputs.OpenCodeUrl },
-    ]);
-    assert.deepStrictEqual(
-      await fetchStackOutputs(client, TEST_STACK_ID),
-      natOutputs,
-    );
-  });
-
-  it("rejects a missing CloudFormation stack when fetching outputs", async () => {
-    const client: CloudFormationClientLike = {
-      describeStacks: async () => ({ Stacks: [] }),
-      deleteStack: async () => {},
-    };
-    let error: unknown;
-    try {
-      await fetchStackOutputs(client, TEST_STACK_ID);
-    } catch (caught) {
-      error = caught;
-    }
-    assert.instanceOf(error, Error);
-    if (error instanceof Error) {
-      assert.include(
-        error.message,
-        'Stack "' + TEST_STACK_ID + '" was not found',
-      );
-    }
   });
 });

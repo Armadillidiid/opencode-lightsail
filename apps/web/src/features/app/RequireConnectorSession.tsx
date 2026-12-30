@@ -1,7 +1,6 @@
 import { Navigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Spinner } from "#/components/ui/spinner.tsx";
-import { protectedRouteAccess } from "#/features/connector/route-gate.ts";
 import { useConnector } from "#/features/connector/use-connector.ts";
 
 /**
@@ -10,8 +9,8 @@ import { useConnector } from "#/features/connector/use-connector.ts";
  * otherwise gate back to the root Connect gate.
  */
 export function RequireConnectorSession({ children }: { children: ReactNode }) {
-  const { state } = useConnector();
-  const access = protectedRouteAccess(state);
+  const { lifecycle } = useConnector();
+  const access = lifecycle.route.protectedAccess;
 
   if (access === "pending") {
     return (

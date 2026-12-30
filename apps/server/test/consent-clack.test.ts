@@ -6,26 +6,28 @@ import {
   clackProfileMessage,
   consentPrompt,
   consentWarning,
-  createClackAuthSpinner,
-  isInteractiveTerminal,
-  normalizeAwsProfile,
   promptClackConfirm,
   promptClackProfile,
   promptConsent,
-  shouldUseColor,
+  showClackConsentIntro,
+} from "../src/auth/terminal-prompts.ts";
+import {
+  createClackAuthSpinner,
   showClackAuthenticated,
   showClackConnectBox,
   showClackConnectionStatus,
-  showClackConsentIntro,
   showClackLoginWarning,
   showClackServerExited,
+} from "../src/auth/terminal-status.ts";
+import {
+  isInteractiveTerminal,
+  shouldUseColor,
   styleBoldUnderlineCyan,
   styleCyan,
   styleDim,
   styleGreen,
   styleOrange,
-  withClackAuthSpinner,
-} from "../src/auth/consent.ts";
+} from "../src/auth/terminal-style.ts";
 
 const escape = "\u001b";
 const orangeAnsi = (text: string): string =>
@@ -249,14 +251,6 @@ describe("clack consent prompt", () => {
     assert.strictEqual(cancelled, undefined);
   });
 
-  it("normalizes AWS profile input", () => {
-    assert.strictEqual(normalizeAwsProfile(" work "), "work");
-    assert.strictEqual(normalizeAwsProfile(""), undefined);
-    assert.strictEqual(normalizeAwsProfile("default"), "default");
-    assert.strictEqual(normalizeAwsProfile("DEFAULT"), "DEFAULT");
-    assert.strictEqual(normalizeAwsProfile(undefined), undefined);
-  });
-
   it("uses the explicit line fallback on non-interactive streams", async () => {
     const input = new PassThrough();
     const output = createOutput();
@@ -357,45 +351,6 @@ describe("clack auth status helpers", () => {
       output.text(),
       "Authenticated as: arn:aws:iam::123456789012:user/operator",
     );
-  });
-
-  it("ties spinner completion to a Promise in withClackAuthSpinner", async () => {
-    const events: string[] = [];
-    const tty = createTtyOutput();
-    const result = await withClackAuthSpinner(
-      { output: tty.stream, spinnerFactory: () => makeFakeSpinner(events) },
-      async () => 42,
-    );
-    assert.strictEqual(result, 42);
-    assert.deepStrictEqual(events, [
-      "start:Checking AWS authentication...",
-      "clear",
-    ]);
-
-    const failureEvents: string[] = [];
-    let captured: unknown;
-    try {
-      await withClackAuthSpinner(
-        {
-          output: tty.stream,
-          spinnerFactory: () => makeFakeSpinner(failureEvents),
-        },
-        async () => {
-          throw new Error("auth failed");
-        },
-      );
-    } catch (error) {
-      captured = error;
-    }
-    assert.instanceOf(captured, Error);
-    assert.strictEqual(
-      captured instanceof Error ? captured.message : "",
-      "auth failed",
-    );
-    assert.deepStrictEqual(failureEvents, [
-      "start:Checking AWS authentication...",
-      "error:AWS authentication failed",
-    ]);
   });
 
   it("renders the orange login warning with a NO_COLOR fallback", () => {

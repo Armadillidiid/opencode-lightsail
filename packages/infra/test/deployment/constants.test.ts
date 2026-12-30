@@ -135,6 +135,7 @@ describe("deployment constants", () => {
       "bootstrap-tailscale.sh",
       "motd-tailscale.sh",
       "tailscale-setup.sh",
+      "user-data-stub.sh",
     ]) {
       const content = readAsset(asset);
       expect(content).not.toContain(String(DEPLOYMENT.port));
@@ -201,6 +202,10 @@ describe("deployment constants", () => {
       expect(readAsset("tailscale-setup.sh")).toContain(token);
     }
     expect(readAsset("tailscale-setup.sh")).not.toContain("__BUCKET__");
+    const stubTemplate = readAsset("user-data-stub.sh");
+    expect(stubTemplate).toContain("__USER_DATA_LOG__");
+    expect(stubTemplate).toContain("__BOOTSTRAP_PATH__");
+    expect(stubTemplate).toContain("__CLOUDFORMATION_SIGNAL_HELPERS__");
   });
 
   it("renders the shared deployment values into installed files", () => {

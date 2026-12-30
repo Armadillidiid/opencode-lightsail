@@ -1,5 +1,6 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import type { ConnectorCredentials } from "@opencode-bazook/client-runtime";
+import type { ConnectorCredentials } from "@opencode-bazook/client-runtime/connector/credentials";
+import { deriveConnectorLifecycle } from "@opencode-bazook/client-runtime/connector/lifecycle";
 import {
   authenticateConnectorAtom,
   connectorHealthPortAtom,
@@ -10,12 +11,6 @@ import {
   probeConnectorHealthAtom,
   revalidateConnectorAtom,
 } from "#/lib/connector.ts";
-import {
-  healthProbePort,
-  retryRevalidateArg,
-  shouldAutoRetry,
-  shouldProbeHealth,
-} from "#/lib/connector-policy.ts";
 
 export function useConnector() {
   const state = useAtomValue(connectorStateAtom);
@@ -27,34 +22,28 @@ export function useConnector() {
   const authenticateConnector = useAtomSet(authenticateConnectorAtom);
   const probeConnectorHealth = useAtomSet(probeConnectorHealthAtom);
   const setHealthPort = useAtomSet(connectorHealthPortAtom);
-  const probePort = healthProbePort(state, healthPort);
+  const lifecycle = deriveConnectorLifecycle(state, { healthPort });
 
   const retry = () => {
-    revalidateConnector(retryRevalidateArg(state));
+    revalidateConnector(lifecycle.retry.revalidateArg);
   };
 
   const check = () => {
-    if (state.status === "connected") {
-      revalidateConnector({
-        descriptor: state.descriptor,
-        port: state.port,
-      });
-      return;
-    }
-    if (shouldProbeHealth(state)) {
-      if (probePort !== undefined) {
-        probeConnectorHealth(probePort);
-      }
-      return;
-    }
-    if (shouldAutoRetry(state)) {
-      retry();
+    switch (lifecycle.check.kind) {
+      case "revalidate":
+        revalidateConnector(lifecycle.check.arg);
+        return;
+      case "probe-health":
+        probeConnectorHealth(lifecycle.check.port);
+        return;
+      case "none":
+        return;
     }
   };
 
   const probeHealth = () => {
-    if (probePort !== undefined) {
-      probeConnectorHealth(probePort);
+    if (lifecycle.health.probePort !== undefined) {
+      probeConnectorHealth(lifecycle.health.probePort);
     }
   };
 
@@ -62,6 +51,7 @@ export function useConnector() {
     state,
     healthState,
     attempts,
+    lifecycle,
     setHealthPort,
     retry,
     check,

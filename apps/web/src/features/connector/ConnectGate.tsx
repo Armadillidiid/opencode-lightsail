@@ -19,7 +19,6 @@ import { ConnectorHelpPanel } from "./ConnectorHelpPanel.tsx";
 import { ConnectorSetupCommand } from "./ConnectorSetupCommand.tsx";
 import { ConnectorStatusHeader } from "./ConnectorStatusHeader.tsx";
 import { ManualTokenForm } from "./ManualTokenForm.tsx";
-import { connectorStatePort } from "#/lib/connector-policy.ts";
 import { useCommandCopy } from "./use-command-copy.ts";
 import { useConnector } from "./use-connector.ts";
 import { useManualTokenForm } from "./use-manual-token-form.ts";
@@ -35,7 +34,7 @@ export function ConnectGate() {
     ? parsedPort.success
     : undefined;
   const connector = useConnector();
-  const { state, healthState, attempts, setHealthPort } = connector;
+  const { state, healthState, attempts, setHealthPort, lifecycle } = connector;
 
   useEffect(() => {
     setHealthPort(healthPort);
@@ -48,7 +47,7 @@ export function ConnectGate() {
     [setHealthPort],
   );
 
-  portInput.syncActivePort(connectorStatePort(state));
+  portInput.syncActivePort(lifecycle.port);
 
   const command = buildConnectorCommand(
     packageManager,
@@ -61,7 +60,7 @@ export function ConnectGate() {
     disconnect: connector.disconnect,
   });
 
-  const busy = state.status === "initializing" || state.status === "connecting";
+  const busy = lifecycle.inFlight;
   const actionHandlers = {
     check: connector.check,
     retry: connector.retry,

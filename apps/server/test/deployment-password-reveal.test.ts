@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Result } from "effect";
-import {
-  ConnectorNotFound,
-  ConnectorPasswordRevealUnavailable,
-} from "@opencode-bazook/contracts";
 import { CdkToolkitError } from "../src/deployments/cdk-toolkit.ts";
+import {
+  DeploymentNotFound,
+  RevealUnavailable,
+} from "../src/deployments/errors.ts";
 import type {
   SecretsParameterReadResult,
   SsmSecretsAdapter,
@@ -15,12 +15,11 @@ import {
   outputs,
   testSecretsParameterName,
   testStackId,
-  waitForSnapshot,
   withService,
 } from "./helpers/deployment.ts";
 
 describe("Deployment password reveal", () => {
-  it.live(
+  it.effect(
     "reads a new password after success, reveals it once, and keeps it out of snapshots and events",
     () => {
       const secret = "fresh-generated-password-123";
@@ -54,11 +53,10 @@ describe("Deployment password reveal", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -90,7 +88,7 @@ describe("Deployment password reveal", () => {
             const second = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(second, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(second, RevealUnavailable);
             assert.strictEqual(second.reason, "already_revealed");
             assert.notInclude(second.message, secret);
 
@@ -108,7 +106,7 @@ describe("Deployment password reveal", () => {
     },
   );
 
-  it.live("does not read or reveal an existing Secrets parameter", () => {
+  it.effect("does not read or reveal an existing Secrets parameter", () => {
     const calls: Array<boolean> = [];
     const ssm: SsmSecretsAdapter = {
       getSecretsParameter: (input) => {
@@ -127,11 +125,10 @@ describe("Deployment password reveal", () => {
             return outputs;
           }),
       },
-      (service) =>
+      (service, waitForSnapshot) =>
         Effect.gen(function* () {
           const created = yield* service.create(makeRequest(), identity);
           const succeeded = yield* waitForSnapshot(
-            service,
             created.id,
             (snapshot) => snapshot.status === "succeeded",
           );
@@ -142,7 +139,7 @@ describe("Deployment password reveal", () => {
           assert.deepStrictEqual(calls, [false]);
           assert.notInclude(JSON.stringify(succeeded), "existing-password");
           const error = yield* Effect.flip(service.revealPassword(created.id));
-          assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+          assert.instanceOf(error, RevealUnavailable);
           assert.strictEqual(error.reason, "existing_parameter");
         }),
       {},
@@ -150,7 +147,7 @@ describe("Deployment password reveal", () => {
     );
   });
 
-  it.live(
+  it.effect(
     "still succeeds when the Secrets parameter pre-check is denied",
     () => {
       const ssm: SsmSecretsAdapter = {
@@ -165,11 +162,10 @@ describe("Deployment password reveal", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -187,7 +183,7 @@ describe("Deployment password reveal", () => {
             const error = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(error, RevealUnavailable);
             assert.strictEqual(error.reason, "permission_denied");
           }),
         {},
@@ -196,7 +192,7 @@ describe("Deployment password reveal", () => {
     },
   );
 
-  it.live(
+  it.effect(
     "still succeeds when the post-success decrypted read is denied",
     () => {
       const calls: Array<boolean> = [];
@@ -218,11 +214,10 @@ describe("Deployment password reveal", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -240,7 +235,7 @@ describe("Deployment password reveal", () => {
     },
   );
 
-  it.live(
+  it.effect(
     "still succeeds with unavailable reveal when the Secrets read fails",
     () => {
       const ssm: SsmSecretsAdapter = {
@@ -262,11 +257,10 @@ describe("Deployment password reveal", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const created = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
-              service,
               created.id,
               (snapshot) => snapshot.status === "succeeded",
             );
@@ -278,7 +272,7 @@ describe("Deployment password reveal", () => {
             const error = yield* Effect.flip(
               service.revealPassword(created.id),
             );
-            assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+            assert.instanceOf(error, RevealUnavailable);
             assert.strictEqual(error.reason, "unavailable");
           }),
         {},
@@ -287,7 +281,7 @@ describe("Deployment password reveal", () => {
     },
   );
 
-  it.live("drops the password candidate when the deployment fails", () => {
+  it.effect("drops the password candidate when the deployment fails", () => {
     let postSuccessReads = 0;
     const ssm: SsmSecretsAdapter = {
       getSecretsParameter: (input) => {
@@ -314,11 +308,10 @@ describe("Deployment password reveal", () => {
             );
           }),
       },
-      (service) =>
+      (service, waitForSnapshot) =>
         Effect.gen(function* () {
           const created = yield* service.create(makeRequest(), identity);
           const failed = yield* waitForSnapshot(
-            service,
             created.id,
             (snapshot) => snapshot.status === "failed",
           );
@@ -329,7 +322,7 @@ describe("Deployment password reveal", () => {
           });
           assert.notInclude(JSON.stringify(failed), "must-not-be-held");
           const error = yield* Effect.flip(service.revealPassword(created.id));
-          assert.instanceOf(error, ConnectorPasswordRevealUnavailable);
+          assert.instanceOf(error, RevealUnavailable);
           assert.strictEqual(error.reason, "not_succeeded");
         }),
       {},
@@ -337,60 +330,59 @@ describe("Deployment password reveal", () => {
     );
   });
 
-  it.live("reveals a password atomically to only one concurrent caller", () => {
-    const secret = "concurrent-password-secret";
-    const ssm: SsmSecretsAdapter = {
-      getSecretsParameter: (input) =>
-        Effect.succeed(
-          input.withDecryption
-            ? { status: "found", value: "OPENCODE_PASSWORD=" + secret }
-            : { status: "not_found" },
-        ),
-    };
-    return withService(
-      {
-        deploy: (input) =>
+  it.effect(
+    "reveals a password atomically to only one concurrent caller",
+    () => {
+      const secret = "concurrent-password-secret";
+      const ssm: SsmSecretsAdapter = {
+        getSecretsParameter: (input) =>
+          Effect.succeed(
+            input.withDecryption
+              ? { status: "found", value: "OPENCODE_PASSWORD=" + secret }
+              : { status: "not_found" },
+          ),
+      };
+      return withService(
+        {
+          deploy: (input) =>
+            Effect.gen(function* () {
+              yield* input.onPhase("deploying");
+              return outputs;
+            }),
+        },
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
-            yield* input.onPhase("deploying");
-            return outputs;
-          }),
-      },
-      (service) =>
-        Effect.gen(function* () {
-          const created = yield* service.create(makeRequest(), identity);
-          yield* waitForSnapshot(
-            service,
-            created.id,
-            (snapshot) => snapshot.status === "succeeded",
-          );
-          const results = yield* Effect.all(
-            [
-              Effect.result(service.revealPassword(created.id)),
-              Effect.result(service.revealPassword(created.id)),
-              Effect.result(service.revealPassword(created.id)),
-            ],
-            { concurrency: "unbounded" },
-          );
-          const successes = results.filter(Result.isSuccess);
-          const failures = results.filter(Result.isFailure);
-          assert.strictEqual(successes.length, 1);
-          assert.strictEqual(failures.length, 2);
-          assert.strictEqual(successes[0]?.success.password, secret);
-          for (const failure of failures) {
-            assert.instanceOf(
-              failure.failure,
-              ConnectorPasswordRevealUnavailable,
+            const created = yield* service.create(makeRequest(), identity);
+            yield* waitForSnapshot(
+              created.id,
+              (snapshot) => snapshot.status === "succeeded",
             );
-            assert.strictEqual(failure.failure.reason, "already_revealed");
-            assert.notInclude(failure.failure.message, secret);
-          }
-        }),
-      {},
-      ssm,
-    );
-  });
+            const results = yield* Effect.all(
+              [
+                Effect.result(service.revealPassword(created.id)),
+                Effect.result(service.revealPassword(created.id)),
+                Effect.result(service.revealPassword(created.id)),
+              ],
+              { concurrency: "unbounded" },
+            );
+            const successes = results.filter(Result.isSuccess);
+            const failures = results.filter(Result.isFailure);
+            assert.strictEqual(successes.length, 1);
+            assert.strictEqual(failures.length, 2);
+            assert.strictEqual(successes[0]?.success.password, secret);
+            for (const failure of failures) {
+              assert.instanceOf(failure.failure, RevealUnavailable);
+              assert.strictEqual(failure.failure.reason, "already_revealed");
+              assert.notInclude(failure.failure.message, secret);
+            }
+          }),
+        {},
+        ssm,
+      );
+    },
+  );
 
-  it.live("returns not found when revealing an unknown deployment", () =>
+  it.effect("returns not found when revealing an unknown deployment", () =>
     withService(
       { deploy: () => Effect.die(new Error("must not run")) },
       (service) =>
@@ -398,13 +390,13 @@ describe("Deployment password reveal", () => {
           const error = yield* Effect.flip(
             service.revealPassword("missing-id"),
           );
-          assert.instanceOf(error, ConnectorNotFound);
-          assert.strictEqual(error.kind, "deployment");
+          assert.instanceOf(error, DeploymentNotFound);
+          assert.strictEqual(error.deploymentId, "missing-id");
         }),
     ),
   );
 
-  it.live(
+  it.effect(
     "releases single-flight after failure so a later deployment can run",
     () => {
       let attempts = 0;
@@ -425,11 +417,10 @@ describe("Deployment password reveal", () => {
               return outputs;
             }),
         },
-        (service) =>
+        (service, waitForSnapshot) =>
           Effect.gen(function* () {
             const first = yield* service.create(makeRequest(), identity);
             const failed = yield* waitForSnapshot(
-              service,
               first.id,
               (snapshot) => snapshot.status === "failed",
             );
@@ -438,7 +429,6 @@ describe("Deployment password reveal", () => {
 
             const second = yield* service.create(makeRequest(), identity);
             const succeeded = yield* waitForSnapshot(
-              service,
               second.id,
               (snapshot) => snapshot.status === "succeeded",
             );

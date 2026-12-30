@@ -13,7 +13,10 @@ import {
   HttpServerRespondable,
   HttpServerResponse,
 } from "effect/http";
-import { createErrorResponseLogger } from "./logging.ts";
+import {
+  composeMiddleware,
+  failedRequestMiddleware,
+} from "./failed-request.ts";
 import {
   isMalformedRawRequestTarget,
   type RawRequestTargetReader,
@@ -162,11 +165,9 @@ export const makeConnectorSecurityLayer = (
   rawTargetOf: RawRequestTargetReader,
 ): Layer.Layer<never, never, HttpRouter.HttpRouter> =>
   HttpRouter.middleware(
-    <E, R>(
-      httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
-    ) =>
-      createErrorResponseLogger(
-        createSecurityMiddleware(policy, rawTargetOf)(httpApp),
-      ),
+    composeMiddleware(
+      failedRequestMiddleware,
+      createSecurityMiddleware(policy, rawTargetOf),
+    ),
     { global: true },
   );

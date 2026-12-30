@@ -6,7 +6,8 @@ import {
   redactLogText,
   redactLogValue,
 } from "../src/redaction.ts";
-import { redactLogCause, RedactedLoggerLive } from "../src/http/logging.ts";
+import { redactLogCause } from "../src/http/failed-request.ts";
+import { RedactedLoggerLive } from "../src/http/logging.ts";
 
 describe("Log redaction", () => {
   it("redacts credential headers, bearer schemes, fields, and URL query values from text", () => {

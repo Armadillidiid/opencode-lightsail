@@ -6,7 +6,7 @@ import { Api, ConnectorAuth } from "@opencode-bazook/contracts";
 import { ConnectorToken } from "../src/auth/token.ts";
 import { AwsIdentity } from "../src/aws/identity.ts";
 import { DeploymentService } from "../src/deployments/service.ts";
-import { schemaErrorLayer } from "../src/http/errors.ts";
+import { schemaErrorLayer } from "../src/http/failed-request.ts";
 import { ApiLive, ConnectorApiLive } from "../src/server.ts";
 import { UnusedDeploymentService } from "./helpers/deployment.ts";
 

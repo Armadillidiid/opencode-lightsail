@@ -1,14 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber, Redacted } from "effect";
-import {
-  AwsAuthError,
-  type AwsCliResult,
-  type AwsCliRunOptions,
-  type AwsCliRunner,
-  type AwsProfilesLoader,
-} from "../src/aws/auth.ts";
+import type { AwsProfilesLoader } from "../src/aws/auth-plan.ts";
+import { AwsAuthError } from "../src/aws/auth-parsing.ts";
+import type {
+  AwsCliResult,
+  AwsCliRunOptions,
+  AwsCliRunner,
+} from "../src/aws/cli.ts";
 import type { AwsProfiles } from "../src/aws/profile.ts";
-import { cliUsage, parseCliArgs, runCli, runCliProgram } from "../src/cli.ts";
+import { cliUsage, parseCliArgs } from "../src/cli/args.ts";
+import { runCli, runCliProgram } from "../src/cli.ts";
 import { defaultIdentity, makeDeps, testToken } from "./helpers/cli.ts";
 
 const identityJson = JSON.stringify({

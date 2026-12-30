@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  deploymentFailureContext,
   deploymentOutputEntries,
-  deploymentPhaseLabel,
-  deploymentStatusLabel,
-  deploymentStatusVariant,
+  deploymentProgressPresentation,
   safeDeploymentUrl,
 } from "./deployment-presentation.ts";
 
@@ -16,24 +15,46 @@ const outputs = {
 };
 
 describe("deployment presentation", () => {
-  it("maps deployment statuses to labels and badge variants", () => {
-    expect(deploymentStatusLabel("queued")).toBe("Queued");
-    expect(deploymentStatusLabel("running")).toBe("Running");
-    expect(deploymentStatusLabel("succeeded")).toBe("Succeeded");
-    expect(deploymentStatusLabel("failed")).toBe("Failed");
+  it("maps deployment status and phase to one progress label with badge variant", () => {
+    const cases = [
+      ["queued", "queued", "Queued", "secondary"],
+      ["queued", "finalizing", "Queued", "secondary"],
+      ["running", "queued", "Starting up", "secondary"],
+      ["running", "bootstrapping", "Preparing AWS account", "secondary"],
+      ["running", "synthesizing", "Preparing deployment", "secondary"],
+      ["running", "deploying", "Creating your server", "secondary"],
+      ["running", "finalizing", "Finishing up", "secondary"],
+      ["succeeded", "queued", "Ready", "default"],
+      ["succeeded", "finalizing", "Ready", "default"],
+      ["failed", "queued", "Failed", "destructive"],
+      ["failed", "deploying", "Failed", "destructive"],
+    ] as const;
 
-    expect(deploymentStatusVariant("queued")).toBe("secondary");
-    expect(deploymentStatusVariant("running")).toBe("secondary");
-    expect(deploymentStatusVariant("succeeded")).toBe("default");
-    expect(deploymentStatusVariant("failed")).toBe("destructive");
+    for (const [status, phase, label, variant] of cases) {
+      expect(deploymentProgressPresentation(status, phase)).toEqual({
+        label,
+        variant,
+      });
+    }
   });
 
-  it("maps deployment phases to labels", () => {
-    expect(deploymentPhaseLabel("queued")).toBe("Queued");
-    expect(deploymentPhaseLabel("bootstrapping")).toBe("Bootstrapping");
-    expect(deploymentPhaseLabel("synthesizing")).toBe("Synthesizing");
-    expect(deploymentPhaseLabel("deploying")).toBe("Deploying");
-    expect(deploymentPhaseLabel("finalizing")).toBe("Finalizing");
+  it("maps deployment failure kinds to friendly context", () => {
+    expect(deploymentFailureContext("bootstrap")).toBe(
+      "Failed while preparing the AWS account.",
+    );
+    expect(deploymentFailureContext("synth")).toBe(
+      "Failed while preparing the deployment.",
+    );
+    expect(deploymentFailureContext("deploy")).toBe(
+      "Failed while creating your server.",
+    );
+    expect(deploymentFailureContext("outputs")).toBe(
+      "Your server was created, but its details could not be retrieved.",
+    );
+    expect(deploymentFailureContext("delete")).toBe(
+      "Failed while removing the deployment.",
+    );
+    expect(deploymentFailureContext(undefined)).toBeUndefined();
   });
 
   it("accepts only http and https deployment URLs", () => {

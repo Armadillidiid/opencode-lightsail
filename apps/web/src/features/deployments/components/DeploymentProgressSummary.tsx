@@ -1,8 +1,5 @@
 import type { DeploymentSnapshot } from "@opencode-bazook/contracts";
-import {
-  deploymentPhaseLabel,
-  deploymentStatusLabel,
-} from "../deployment-progress.ts";
+import { deploymentProgressPresentation } from "../deployment-progress.ts";
 import { SummaryItem } from "./SummaryItem.tsx";
 
 export interface DeploymentProgressSummaryProps {
@@ -14,16 +11,14 @@ export function DeploymentProgressSummary({
   snapshot,
   eventCount,
 }: DeploymentProgressSummaryProps) {
+  const progress = deploymentProgressPresentation(
+    snapshot.status,
+    snapshot.phase,
+  );
   return (
     <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-      <SummaryItem label="Status" valueClassName="font-medium">
-        {deploymentStatusLabel(snapshot.status)}
-      </SummaryItem>
-      <SummaryItem label="Current phase" valueClassName="font-medium">
-        {deploymentPhaseLabel(snapshot.phase)}{" "}
-        <span className="font-mono text-xs text-muted-foreground">
-          ({snapshot.phase})
-        </span>
+      <SummaryItem label="Progress" valueClassName="font-medium">
+        {progress.label}
       </SummaryItem>
       <SummaryItem label="Stack" valueClassName="font-mono text-[13px]">
         {snapshot.stackId}

@@ -1,4 +1,5 @@
 import type {
+  DeploymentErrorKind,
   DeploymentOutputs,
   DeploymentPhase,
   DeploymentStatus,
@@ -9,45 +10,61 @@ export type DeploymentStatusBadgeVariant =
   | "secondary"
   | "destructive";
 
-const deploymentStatusBadgeVariants: Record<
-  DeploymentStatus,
-  DeploymentStatusBadgeVariant
-> = {
-  succeeded: "default",
-  failed: "destructive",
-  queued: "secondary",
-  running: "secondary",
-};
+export interface DeploymentProgressPresentation {
+  readonly label: string;
+  readonly variant: DeploymentStatusBadgeVariant;
+}
 
-export const deploymentStatusVariant = (
-  status: DeploymentStatus,
-): DeploymentStatusBadgeVariant => deploymentStatusBadgeVariants[status];
-
-export const deploymentStatusLabel = (status: DeploymentStatus): string => {
-  switch (status) {
+const runningProgressPresentation = (
+  phase: DeploymentPhase,
+): DeploymentProgressPresentation => {
+  switch (phase) {
     case "queued":
-      return "Queued";
-    case "running":
-      return "Running";
-    case "succeeded":
-      return "Succeeded";
-    case "failed":
-      return "Failed";
+      return { label: "Starting up", variant: "secondary" };
+    case "bootstrapping":
+      return { label: "Preparing AWS account", variant: "secondary" };
+    case "synthesizing":
+      return { label: "Preparing deployment", variant: "secondary" };
+    case "deploying":
+      return { label: "Creating your server", variant: "secondary" };
+    case "finalizing":
+      return { label: "Finishing up", variant: "secondary" };
   }
 };
 
-export const deploymentPhaseLabel = (phase: DeploymentPhase): string => {
-  switch (phase) {
+export const deploymentProgressPresentation = (
+  status: DeploymentStatus,
+  phase: DeploymentPhase,
+): DeploymentProgressPresentation => {
+  switch (status) {
     case "queued":
-      return "Queued";
-    case "bootstrapping":
-      return "Bootstrapping";
-    case "synthesizing":
-      return "Synthesizing";
-    case "deploying":
-      return "Deploying";
-    case "finalizing":
-      return "Finalizing";
+      return { label: "Queued", variant: "secondary" };
+    case "running":
+      return runningProgressPresentation(phase);
+    case "succeeded":
+      return { label: "Ready", variant: "default" };
+    case "failed":
+      return { label: "Failed", variant: "destructive" };
+  }
+};
+
+export const deploymentFailureContext = (
+  kind: DeploymentErrorKind | undefined,
+): string | undefined => {
+  if (kind === undefined) {
+    return undefined;
+  }
+  switch (kind) {
+    case "bootstrap":
+      return "Failed while preparing the AWS account.";
+    case "synth":
+      return "Failed while preparing the deployment.";
+    case "deploy":
+      return "Failed while creating your server.";
+    case "outputs":
+      return "Your server was created, but its details could not be retrieved.";
+    case "delete":
+      return "Failed while removing the deployment.";
   }
 };
 

@@ -209,7 +209,64 @@ describe("deployment progress view error states", () => {
     expect(html).toContain("Live updates paused");
     expect(html).toContain("polling failed");
     expect(html).toContain("Deploying stack");
-    expect(html).toContain("Current phase");
+    expect(html).toContain("Creating your server");
+    expect(html).not.toContain("Current phase");
+    expect(html).not.toContain("(deploying)");
+  });
+
+  it("renders derived progress labels and friendly failure context without raw enums", () => {
+    const render = (current: DeploymentSnapshot): string =>
+      renderToStaticMarkup(
+        createElement(DeploymentProgressView, {
+          id: current.id,
+          progress: {
+            snapshot: current,
+            loading: false,
+            polling: false,
+            requestError: undefined,
+          },
+          onRetry: noop,
+          onBackToList: noop,
+          onNewDeployment: noop,
+          onRevealPassword: async () => ({ password: "revealed-secret" }),
+          onDelete: noop,
+        }),
+      );
+
+    const succeeded = render(
+      snapshot({ status: "succeeded", phase: "finalizing" }),
+    );
+    expect(succeeded).toContain("Ready");
+    expect(succeeded).not.toContain("Finalizing");
+    expect(succeeded).not.toContain("(finalizing)");
+    expect(succeeded).not.toContain("Current phase");
+
+    const running = render(
+      snapshot({ status: "running", phase: "finalizing" }),
+    );
+    expect(running).toContain("Finishing up");
+    expect(running).not.toContain("Finalizing");
+    expect(running).not.toContain("(finalizing)");
+    expect(running).not.toContain("Current phase");
+
+    const failed = render(
+      snapshot({
+        status: "failed",
+        phase: "deploying",
+        error: {
+          message: "Outputs missing",
+          kind: "outputs",
+        },
+      }),
+    );
+    expect(failed).toContain("Failed");
+    expect(failed).toContain(
+      "Your server was created, but its details could not be retrieved.",
+    );
+    expect(failed).not.toContain("Failure stage");
+    expect(failed).not.toContain("outputs");
+    expect(failed).not.toContain("(deploying)");
+    expect(failed).not.toContain("Current phase");
   });
 
   it("shows Delete only for deletable terminal deployments and renders deletion states", () => {

@@ -5,7 +5,10 @@ import type {
 import { RefreshCw } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert.tsx";
 import { deletionStateMessage, deletionStateTitle } from "../deletion.ts";
-import { mergeDeploymentEvents } from "../deployment-progress.ts";
+import {
+  deploymentFailureContext,
+  mergeDeploymentEvents,
+} from "../deployment-progress.ts";
 import { DeploymentEventsSection } from "./DeploymentEventsSection.tsx";
 import { DeploymentOutputsSection } from "./DeploymentOutputsSection.tsx";
 import { DeploymentPasswordRevealSection } from "./DeploymentPasswordRevealSection.tsx";
@@ -28,6 +31,7 @@ export function DeploymentProgressDetails({
   onRevealPassword,
 }: DeploymentProgressDetailsProps) {
   const events = mergeDeploymentEvents([], snapshot.events);
+  const failureContext = deploymentFailureContext(snapshot.error?.kind);
   return (
     <div className="space-y-5">
       {requestError !== undefined && (
@@ -76,11 +80,7 @@ export function DeploymentProgressDetails({
               {snapshot.error?.message ??
                 "The deployment failed without error details."}
             </p>
-            {snapshot.error?.kind !== undefined && (
-              <p className="font-mono text-xs">
-                Failure stage: {snapshot.error.kind}
-              </p>
-            )}
+            {failureContext !== undefined && <p>{failureContext}</p>}
           </AlertDescription>
         </Alert>
       )}

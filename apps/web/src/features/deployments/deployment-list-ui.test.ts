@@ -77,7 +77,7 @@ describe("deployment list view", () => {
     expect(html).not.toContain("Loading deployments");
   });
 
-  it("renders newest-first row cards with status, phase, stack, created time, id, and details links", () => {
+  it("renders newest-first row cards with derived progress, stack, created time, id, and details links", () => {
     const older = summary(
       "11111111-1111-1111-1111-111111111111",
       "2026-01-01T00:00:00.000Z",
@@ -102,10 +102,12 @@ describe("deployment list view", () => {
     });
 
     expect(html).toContain("New deployment");
-    expect(html).toContain("Succeeded");
-    expect(html).toContain("Finalizing");
+    expect(html).toContain("Ready");
     expect(html).toContain("Failed");
-    expect(html).toContain("Deploying");
+    expect(html).not.toContain("Finalizing");
+    expect(html).not.toContain("(finalizing)");
+    expect(html).not.toContain("Succeeded");
+    expect(html).not.toContain("Deploying");
     expect(html).toContain(newer.stackId);
     expect(html).toContain(newer.createdAt);
     expect(html).toContain(newer.id);
@@ -120,6 +122,37 @@ describe("deployment list view", () => {
     expect(html).toContain(
       'aria-label="Actions for deployment ' + older.id + '"',
     );
+  });
+
+  it("renders one derived progress badge per row without raw phase names", () => {
+    const running = summary(
+      "55555555-5555-5555-5555-555555555555",
+      "2026-05-01T00:00:00.000Z",
+      { status: "running", phase: "deploying" },
+    );
+    const queued = summary(
+      "66666666-6666-6666-6666-666666666666",
+      "2026-06-01T00:00:00.000Z",
+      { status: "queued", phase: "queued" },
+    );
+    const starting = summary(
+      "77777777-7777-7777-7777-777777777777",
+      "2026-07-01T00:00:00.000Z",
+      { status: "running", phase: "queued" },
+    );
+
+    const html = renderList({
+      deployments: [running, queued, starting],
+      loading: false,
+      requestError: undefined,
+    });
+
+    expect(html).toContain("Creating your server");
+    expect(html).toContain("Queued");
+    expect(html).toContain("Starting up");
+    expect(html).not.toContain("Deploying");
+    expect(html).not.toContain("(queued)");
+    expect(html).not.toContain("(deploying)");
   });
 
   it("renders a live Deleting state and spinner while deletion is in progress", () => {

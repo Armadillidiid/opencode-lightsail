@@ -69,7 +69,7 @@ const renderView = (progress: DeploymentProgressState): string =>
   );
 
 describe("deployment progress rendering", () => {
-  it("shows terminal failure details, phase, and status", () => {
+  it("shows terminal failure details with friendly failure context", () => {
     const html = renderView({
       snapshot: snapshot({
         status: "failed",
@@ -87,11 +87,13 @@ describe("deployment progress rendering", () => {
     });
 
     expect(html).toContain("Failed");
-    expect(html).toContain("Current phase");
-    expect(html).toContain("Deploying");
     expect(html).toContain("Deployment failed");
     expect(html).toContain("Bootstrap failed: credentials rejected");
-    expect(html).toContain("Failure stage: bootstrap");
+    expect(html).toContain("Failed while preparing the AWS account.");
+    expect(html).not.toContain("Current phase");
+    expect(html).not.toContain("Failure stage");
+    expect(html).not.toContain("Deploying");
+    expect(html).not.toContain("(deploying)");
   });
 
   it("renders successful deployment outputs with a clickable OpenCode URL", () => {
@@ -109,6 +111,10 @@ describe("deployment progress rendering", () => {
       requestError: undefined,
     });
 
+    expect(html).toContain("Ready");
+    expect(html).not.toContain("Finalizing");
+    expect(html).not.toContain("(finalizing)");
+    expect(html).not.toContain("Current phase");
     expect(html).toContain("Deployment outputs");
     expect(html).toContain('href="https://opencode.example.com"');
     expect(html).toContain('target="_blank"');
@@ -146,6 +152,9 @@ describe("deployment progress rendering", () => {
     expect(html.split("event-second")).toHaveLength(2);
     expect(html).toContain("#1");
     expect(html).toContain("#2");
+    expect(html).toContain("Preparing deployment");
+    expect(html).not.toContain("Synthesizing");
+    expect(html).not.toContain("(synthesizing)");
   });
 
   it("does not link unsafe OpenCode URLs", () => {
@@ -164,6 +173,9 @@ describe("deployment progress rendering", () => {
 
     expect(html).not.toContain('href="javascript:alert(1)"');
     expect(html).toContain("javascript:alert(1)");
+    expect(html).toContain("Ready");
+    expect(html).not.toContain("Finalizing");
+    expect(html).not.toContain("(finalizing)");
   });
 
   it("shows the initial loading state", () => {

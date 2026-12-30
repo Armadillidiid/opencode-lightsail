@@ -16,7 +16,7 @@ import { LoadingState } from "./components/LoadingState.tsx";
 import { RetryErrorAlert } from "./components/RetryErrorAlert.tsx";
 import { canDeleteDeployment, deletionStateLabel } from "./deletion.ts";
 import {
-  deploymentStatusVariant,
+  deploymentProgressPresentation,
   isDeploymentPollingComplete,
   type DeploymentProgressState,
 } from "./deployment-progress.ts";
@@ -46,6 +46,16 @@ export function DeploymentProgressView({
   const complete =
     snapshot !== undefined && isDeploymentPollingComplete(snapshot);
   const deletable = snapshot !== undefined && canDeleteDeployment(snapshot);
+  const snapshotProgress =
+    snapshot === undefined
+      ? undefined
+      : {
+          snapshot,
+          presentation: deploymentProgressPresentation({
+            status: snapshot.status,
+            phase: snapshot.phase,
+          }),
+        };
 
   return (
     <div className="flex flex-col gap-5">
@@ -96,7 +106,7 @@ export function DeploymentProgressView({
                 </CardDescription>
               </div>
             </div>
-            {snapshot !== undefined && (
+            {snapshotProgress !== undefined && (
               <div className="flex items-center gap-2">
                 {!complete && polling && (
                   <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -107,19 +117,21 @@ export function DeploymentProgressView({
                     Polling
                   </span>
                 )}
-                {snapshot.deletion.state !== "none" && (
+                {snapshotProgress.snapshot.deletion.state !== "none" && (
                   <Badge
                     variant={
-                      snapshot.deletion.state === "failed"
+                      snapshotProgress.snapshot.deletion.state === "failed"
                         ? "destructive"
                         : "secondary"
                     }
                   >
-                    {deletionStateLabel(snapshot.deletion.state)}
+                    {deletionStateLabel(
+                      snapshotProgress.snapshot.deletion.state,
+                    )}
                   </Badge>
                 )}
-                <Badge variant={deploymentStatusVariant(snapshot.status)}>
-                  {snapshot.status}
+                <Badge variant={snapshotProgress.presentation.variant}>
+                  {snapshotProgress.presentation.label}
                 </Badge>
               </div>
             )}

@@ -36,11 +36,7 @@ import {
   type DeploymentListState,
 } from "./deployment-list.ts";
 import { deploymentDetailsPath } from "./deployment-routes.ts";
-import {
-  deploymentPhaseLabel,
-  deploymentStatusLabel,
-  deploymentStatusVariant,
-} from "./deployment-progress.ts";
+import { deploymentProgressPresentation } from "./deployment-progress.ts";
 
 export interface DeploymentListViewProps {
   readonly state: DeploymentListState;
@@ -133,6 +129,10 @@ export function DeploymentListView({
           {deployments.map((deployment) => {
             const deletable = canDeleteDeploymentSummary(deployment);
             const deletion = deployment.deletion;
+            const progress = deploymentProgressPresentation({
+              status: deployment.status,
+              phase: deployment.phase,
+            });
             return (
               <li key={deployment.id}>
                 <div className="rounded-xl bg-card p-4 text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring/50">
@@ -152,19 +152,9 @@ export function DeploymentListView({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge
-                              variant={deploymentStatusVariant(
-                                deployment.status,
-                              )}
-                            >
-                              {deploymentStatusLabel(deployment.status)}
+                            <Badge variant={progress.variant}>
+                              {progress.label}
                             </Badge>
-                            <span className="font-medium">
-                              {deploymentPhaseLabel(deployment.phase)}
-                            </span>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              ({deployment.phase})
-                            </span>
                             {deletion.state === "deleting" && (
                               <Badge variant="secondary" className="gap-1">
                                 <Spinner

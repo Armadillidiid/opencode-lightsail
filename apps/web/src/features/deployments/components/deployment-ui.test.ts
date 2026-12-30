@@ -57,6 +57,24 @@ const renderAccess = (overrides: Partial<AccessStepProps> = {}): string =>
     }),
   );
 
+const renderProgressView = (current: DeploymentSnapshot): string =>
+  renderToStaticMarkup(
+    createElement(DeploymentProgressView, {
+      id: current.id,
+      progress: {
+        snapshot: current,
+        loading: false,
+        polling: false,
+        requestError: undefined,
+      },
+      onRetry: noop,
+      onBackToList: noop,
+      onNewDeployment: noop,
+      onRevealPassword: async () => ({ password: "revealed-secret" }),
+      onDelete: noop,
+    }),
+  );
+
 describe("deployment step components", () => {
   it("renders domain-only access fields with field-level error wiring", () => {
     const html = renderAccess();
@@ -215,25 +233,7 @@ describe("deployment progress view error states", () => {
   });
 
   it("renders derived progress labels and friendly failure context without raw enums", () => {
-    const render = (current: DeploymentSnapshot): string =>
-      renderToStaticMarkup(
-        createElement(DeploymentProgressView, {
-          id: current.id,
-          progress: {
-            snapshot: current,
-            loading: false,
-            polling: false,
-            requestError: undefined,
-          },
-          onRetry: noop,
-          onBackToList: noop,
-          onNewDeployment: noop,
-          onRevealPassword: async () => ({ password: "revealed-secret" }),
-          onDelete: noop,
-        }),
-      );
-
-    const succeeded = render(
+    const succeeded = renderProgressView(
       snapshot({ status: "succeeded", phase: "finalizing" }),
     );
     expect(succeeded).toContain("Ready");
@@ -241,7 +241,7 @@ describe("deployment progress view error states", () => {
     expect(succeeded).not.toContain("(finalizing)");
     expect(succeeded).not.toContain("Current phase");
 
-    const running = render(
+    const running = renderProgressView(
       snapshot({ status: "running", phase: "finalizing" }),
     );
     expect(running).toContain("Finishing up");
@@ -249,7 +249,7 @@ describe("deployment progress view error states", () => {
     expect(running).not.toContain("(finalizing)");
     expect(running).not.toContain("Current phase");
 
-    const failed = render(
+    const failed = renderProgressView(
       snapshot({
         status: "failed",
         phase: "deploying",
@@ -270,36 +270,20 @@ describe("deployment progress view error states", () => {
   });
 
   it("shows Delete only for deletable terminal deployments and renders deletion states", () => {
-    const render = (current: DeploymentSnapshot): string =>
-      renderToStaticMarkup(
-        createElement(DeploymentProgressView, {
-          id: current.id,
-          progress: {
-            snapshot: current,
-            loading: false,
-            polling: false,
-            requestError: undefined,
-          },
-          onRetry: noop,
-          onBackToList: noop,
-          onNewDeployment: noop,
-          onRevealPassword: async () => ({ password: "revealed-secret" }),
-          onDelete: noop,
-        }),
-      );
-
-    const running = render(snapshot());
+    const running = renderProgressView(snapshot());
     expect(running).not.toContain("Delete deployment");
 
-    const succeeded = render(
+    const succeeded = renderProgressView(
       snapshot({ status: "succeeded", phase: "finalizing" }),
     );
     expect(succeeded).toContain("Delete deployment");
 
-    const failed = render(snapshot({ status: "failed", phase: "deploying" }));
+    const failed = renderProgressView(
+      snapshot({ status: "failed", phase: "deploying" }),
+    );
     expect(failed).toContain("Delete deployment");
 
-    const deleting = render(
+    const deleting = renderProgressView(
       snapshot({
         status: "succeeded",
         phase: "finalizing",
@@ -315,7 +299,7 @@ describe("deployment progress view error states", () => {
     expect(deleting).toContain("2026-01-01T00:00:03.000Z");
     expect(deleting).not.toContain("Delete deployment");
 
-    const deleted = render(
+    const deleted = renderProgressView(
       snapshot({
         status: "succeeded",
         phase: "finalizing",
@@ -330,7 +314,7 @@ describe("deployment progress view error states", () => {
     expect(deleted).toContain("2026-01-01T00:00:04.000Z");
     expect(deleted).not.toContain("Delete deployment");
 
-    const deletionFailed = render(
+    const deletionFailed = renderProgressView(
       snapshot({
         status: "succeeded",
         phase: "finalizing",

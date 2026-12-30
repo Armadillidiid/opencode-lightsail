@@ -15,32 +15,35 @@ export interface DeploymentProgressPresentation {
   readonly variant: DeploymentStatusBadgeVariant;
 }
 
-const runningProgressPresentation = (
-  phase: DeploymentPhase,
-): DeploymentProgressPresentation => {
+export interface DeploymentProgressInput {
+  readonly status: DeploymentStatus;
+  readonly phase: DeploymentPhase;
+}
+
+const runningProgressLabel = (phase: DeploymentPhase): string => {
   switch (phase) {
     case "queued":
-      return { label: "Starting up", variant: "secondary" };
+      return "Starting up";
     case "bootstrapping":
-      return { label: "Preparing AWS account", variant: "secondary" };
+      return "Preparing AWS account";
     case "synthesizing":
-      return { label: "Preparing deployment", variant: "secondary" };
+      return "Preparing deployment";
     case "deploying":
-      return { label: "Creating your server", variant: "secondary" };
+      return "Creating your server";
     case "finalizing":
-      return { label: "Finishing up", variant: "secondary" };
+      return "Finishing up";
   }
 };
 
-export const deploymentProgressPresentation = (
-  status: DeploymentStatus,
-  phase: DeploymentPhase,
-): DeploymentProgressPresentation => {
+export const deploymentProgressPresentation = ({
+  status,
+  phase,
+}: DeploymentProgressInput): DeploymentProgressPresentation => {
   switch (status) {
     case "queued":
       return { label: "Queued", variant: "secondary" };
     case "running":
-      return runningProgressPresentation(phase);
+      return { label: runningProgressLabel(phase), variant: "secondary" };
     case "succeeded":
       return { label: "Ready", variant: "default" };
     case "failed":

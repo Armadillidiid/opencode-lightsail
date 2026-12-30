@@ -11,10 +11,10 @@ export function DeploymentProgressSummary({
   snapshot,
   eventCount,
 }: DeploymentProgressSummaryProps) {
-  const progress = deploymentProgressPresentation(
-    snapshot.status,
-    snapshot.phase,
-  );
+  const progress = deploymentProgressPresentation({
+    status: snapshot.status,
+    phase: snapshot.phase,
+  });
   return (
     <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
       <SummaryItem label="Progress" valueClassName="font-medium">
